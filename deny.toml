@@ -2,7 +2,8 @@
 # sources are checked offline. Known vulnerabilities are not checked here: the
 # dependency security standard puts the live audit in a CI workflow of its own,
 # on lockfile changes and on a schedule, so a new advisory does not block an
-# unrelated change. That workflow is not set up yet.
+# unrelated change. That workflow is .github/workflows/audit.yml, which runs
+# `cargo audit` and `pnpm audit`.
 
 [graph]
 all-features = true
