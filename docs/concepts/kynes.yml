@@ -1,11 +1,11 @@
 $schema: https://refinery.systems/ontology/concept
 description:
   - >-
-    Kynes is a delegated security system for operators who work through agents. An operator signs a token that states what one thread or workflow may do on their behalf. That holder passes narrower copies of the token to the agents it delegates to. Any agent can check a token against the operator's public key and read who granted what to whom.
+      Kynes is a delegated security system for operators who work through agents. An operator signs a token that states what one thread or workflow may do on their behalf. That holder passes narrower copies of the token to the agents it delegates to. Any agent can check a token against the operator's public key and read who granted what to whom.
   - >-
-    Tokens are Eclipse Biscuit tokens. Biscuit gives Kynes a signed root block, blocks that any holder can append without contacting the issuer, and verification with the public key alone.
+      Tokens are Eclipse Biscuit tokens. Biscuit gives Kynes a signed root block, blocks that any holder can append without contacting the issuer, and verification with the public key alone.
   - >-
-    In 0.1.0 a token is evidence and enforces nothing. It replaces authority that operators extend in prose, which a receiving agent cannot check.
+      In 0.1.0 a token is evidence and enforces nothing. It replaces authority that operators extend in prose, which a receiving agent cannot check.
 properties:
   operator-signed: >-
     Authority that starts with an operator, signed with a key only the Kynes service can use for them.

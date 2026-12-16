@@ -10,20 +10,33 @@ description: >-
   Identities. A subject, a holder and each end of a delegation is an identity: a kind and an id, written `<kind>:<id>`. The kinds are `t3-thread` (id: the T3 Code thread id), `dagu-workflow` (id: the DAG name; it stands for every run of that DAG), `dagu-run` (id: `<DAG name>/<run id>`) and `other` (id: any text). An identity matches a target when the two are equal, or when the target is `dagu-workflow:<name>` and the identity is `dagu-run:<name>/<run id>` with the same name.
 
   Authority block. The first block is signed with the operator's key and holds only these facts and at most one check. Every value is a string unless stated.
+
   `kynes(1)`: the format version, an integer. Exactly one.
+
   `issuer(<operator>)`: the operator's handle. Exactly one, equal to the handle in the wire form.
+
   `label(<text>)`: the operator's name for the token. Exactly one.
+
   `issued(<time>)`: when the token was signed, a Datalog date. Exactly one.
+
   `subject(<kind>, <id>)`: the identity the token is issued to. Exactly one.
+
   `grant(<name>, <value>)`: one per grant. The operator choice is the grant named `operator` whose value is the operator's handle. A grant name matches `[a-z0-9][a-z0-9-]*`. A value is any non-empty text.
+
   `delegable(<name>, <value>)`: one for each grant that may be passed on. It names a grant in the same block.
+
   `directive(<text>)`: one per directive. Text may hold any characters, including quotes and new lines.
+
   `expires(<time>)` together with the check `check if time($t), $t <= <time>`: present together when the token has a time to live, and both absent when it has none.
 
   Delegation block. Each later block records one delegation and holds only these facts and at most one check.
+
   `delegation(<from kind>, <from id>, <to kind>, <to id>)`: the delegating holder and the recipient. Exactly one.
+
   `keep(<name>, <value>)`: one for each grant the recipient keeps.
+
   `directive(<text>)`: one per directive the delegating holder adds.
+
   `expires(<time>)` together with the same check as in the authority block, when the delegation shortens the time to live.
 
   Building blocks. Every value that comes from a person or an environment is bound as a Datalog parameter, never spliced into Datalog source. A token may be sealed, as Biscuit defines, after which no block can be appended.
@@ -31,14 +44,23 @@ description: >-
   Holder identities. A verifier that runs for a holder learns its identities from the environment: `t3-thread:$T3CODE_THREAD_ID` when `T3CODE_THREAD_ID` is set and not empty; `dagu-run:$DAG_NAME/$DAG_RUN_ID` when both `DAG_NAME` and `DAG_RUN_ID` are set and not empty. Identities stated explicitly replace the detected ones. A holder may have several identities, and it holds a token when any of them matches.
 
   Verification. A verifier needs the token, the current time, a way to look up an operator's public key, optionally the list of revoked identifiers, and optionally the holder's identities. It applies these rules in order and stops at the first that fails, reporting that rule's reason.
+
   1. The string has the wire form and the Biscuit part parses. Reason: `malformed`.
+
   2. The operator in the wire form has a known public key. Reason: `unknown-operator`.
+
   3. The Biscuit signature chain verifies against that key. Reason: `bad-signature`.
+
   4. The authority block has the content defined above, with `kynes(1)`, and every later block has the content of a delegation block. Reasons: `unsupported-version` when the `kynes` fact holds another number, otherwise `malformed`.
+
   5. A Biscuit authorizer given the fact `time(<now>)` and the policy `allow if true` passes every check in every block. Reason: `expired`.
+
   6. No block's Biscuit revocation identifier is in the revoked list. Reason: `revoked`. When no list is available the rule is skipped and the result says revocation was not checked.
+
   7. The chain is unbroken. The first delegation's `from` matches the subject, and each later delegation's `from` matches the `to` of the one before it. Reason: `broken-chain`.
+
   8. The current recipient is the `to` of the last delegation, or the subject when there is none. When the holder's identities are known, one of them matches the current recipient. Reason: `not-holder`. When they are not known the rule is skipped and the result says the holder was not checked.
+
   9. Each grant the caller asked about is an effective grant. Reason: `grant-not-held`.
 
   Effective content. A verifier reads facts by the block that carries them; a fact counts only in the kind of block this specification gives it. With no delegation, the effective grants are every `grant` in the authority block. With one or more delegations, a grant is effective when the authority block has both its `grant` and its `delegable` fact and every delegation block has its `keep` fact. A `keep` that names any other grant has no effect. The effective directives are every `directive` in every block, each attributed to the operator or to the `from` of its delegation. The effective expiry is the earliest `expires` in any block, or none.
