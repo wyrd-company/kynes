@@ -1,12 +1,23 @@
 //! The command line: parsing arguments and rendering results as text or JSON.
+//!
+//! `docs/specifications/command-line.yml` is the contract, and
+//! `docs/specifications/command-line.cli.json` is its raw definition, which
+//! [`spec::spec`] derives from the definitions here.
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
 pub mod config;
+pub mod holder;
+mod render;
+pub mod spec;
 
 /// Kynes: a delegated security system.
+///
+/// An operator signs a token that grants authority to an agent thread or a
+/// workflow. `kynes verify` checks a token and says who granted what to whom;
+/// `kynes attenuate` passes part of it on.
 #[derive(Debug, Parser)]
-#[command(name = "kynes", version, about)]
+#[command(name = "kynes", version, about, disable_help_subcommand = true)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -14,7 +25,20 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Check a token and print who granted what to whom, what it holds and what binds its holder.
+    #[command(after_long_help = help_tail(&["verify"]))]
+    Verify(holder::VerifyArgs),
+    /// Pass a token on: append a delegation to a recipient and print the new token alone.
+    #[command(after_long_help = help_tail(&["attenuate"]))]
+    Attenuate(holder::AttenuateArgs),
+    /// Print the holder identities detected from the environment, one per line.
+    #[command(after_long_help = help_tail(&["whoami"]))]
+    Whoami(WhoamiArgs),
+    /// Print the agent skill that ships with this version of Kynes.
+    #[command(after_long_help = help_tail(&["skill"]))]
+    Skill,
     /// Run the service. For now it serves only the embedded web interface.
+    #[command(after_long_help = help_tail(&["serve"]))]
     Serve {
         /// The address to listen on.
         #[arg(long, default_value = "127.0.0.1:8080")]
@@ -25,4 +49,122 @@ pub enum Command {
         #[command(subcommand)]
         command: config::ConfigCommand,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct WhoamiArgs {
+    /// Print the identities as one JSON object.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// A command's path from `kynes`, such as `["config", "show"]`.
+pub type CommandPath = &'static [&'static str];
+
+/// An exit code and what it means.
+pub type ExitCode = (u8, &'static str);
+
+/// The exit codes each command documents, by its path from `kynes`. The help
+/// of each command lists them, and `command-line.cli.json` holds the same.
+pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
+    (
+        &["verify"],
+        &[
+            (0, "The token is valid and every grant asked about is held."),
+            (1, "The token is invalid; the reason is named on standard error and in the result."),
+            (2, "The command line or the configuration is wrong."),
+            (
+                3,
+                "The check could not be made: the service could not be reached, or --offline was given and the operator's key is not pinned.",
+            ),
+            (4, "The token is valid, and one or more grants asked about are not held; each is named on standard error and in the result."),
+        ],
+    ),
+    (
+        &["attenuate"],
+        &[
+            (0, "The delegation was appended; the new token is on standard output."),
+            (1, "The delegation was refused, or the token is invalid; the reason is named on standard error."),
+            (2, "The command line or the configuration is wrong, or no holder identity was detected or given."),
+            (
+                3,
+                "The check could not be made: the service could not be reached, or --offline was given and the operator's key is not pinned.",
+            ),
+        ],
+    ),
+    (&["whoami"], &[(0, "The identities were printed; there may be none."), (2, "The command line is wrong.")]),
+    (&["skill"], &[(0, "The skill was printed."), (2, "The command line is wrong.")]),
+    (&["serve"], &[(0, "The service stopped cleanly."), (1, "The service could not start or failed."), (2, "The command line is wrong.")]),
+    (&["config", "validate"], &[(0, "The configuration is valid."), (2, "The command line or the configuration is wrong.")]),
+    (&["config", "show"], &[(0, "The configuration was printed."), (2, "The command line or the configuration is wrong.")]),
+];
+
+/// An example of each command, by its path from `kynes`. The help of each
+/// command shows them, and `command-line.cli.json` holds the same.
+pub const EXAMPLES: &[(CommandPath, &[&str])] = &[
+    (
+        &["verify"],
+        &[
+            "KYNES_TOKEN=\"$token\" kynes verify --grant merge=wyrd-company/kynes",
+            "kynes verify --token-file token.txt --as t3-thread:4f1c --json",
+        ],
+    ),
+    (&["attenuate"], &["new_token=$(KYNES_TOKEN=\"$token\" kynes attenuate --to t3-thread:9a2e --keep merge=wyrd-company/kynes --ttl 2h)"]),
+    (&["whoami"], &["kynes whoami"]),
+    (&["skill"], &["kynes skill > SKILL.md"]),
+    (&["serve"], &["kynes serve --listen 0.0.0.0:8080"]),
+    (&["config", "validate"], &["kynes config validate --mode client"]),
+    (&["config", "show"], &["kynes config show --mode server --json"]),
+];
+
+/// The examples of the command at `path`.
+pub fn examples(path: &[&str]) -> &'static [&'static str] {
+    EXAMPLES.iter().find(|(at, _)| *at == path).map(|(_, examples)| *examples).unwrap_or(&[])
+}
+
+/// The exit codes of the command at `path`.
+pub fn exit_codes(path: &[&str]) -> &'static [ExitCode] {
+    EXIT_CODES.iter().find(|(at, _)| *at == path).map(|(_, codes)| *codes).unwrap_or(&[])
+}
+
+/// The end of a command's long help: its examples and exit codes.
+pub(crate) fn help_tail(path: &[&str]) -> String {
+    let mut text = String::from("Examples:");
+    for example in examples(path) {
+        text.push_str(&format!("\n  {example}"));
+    }
+    text.push_str("\n\nExit codes:");
+    for (code, meaning) in exit_codes(path) {
+        text.push_str(&format!("\n  {code}  {meaning}"));
+    }
+    text
+}
+
+/// `kynes whoami`.
+pub fn whoami(args: &WhoamiArgs) -> u8 {
+    let identities = crate::identity::detect(&holder::environment());
+    if args.json {
+        let identities: Vec<String> = identities.iter().map(ToString::to_string).collect();
+        println!("{}", serde_json::json!({ "identities": identities }));
+    } else {
+        for identity in &identities {
+            println!("{}", render::plain(&identity.to_string()));
+        }
+    }
+    if identities.is_empty() {
+        eprintln!(
+            "No holder identity was detected: T3CODE_THREAD_ID is not set, and DAG_NAME and DAG_RUN_ID are not both set. \
+             Pass --as <kind>:<id> to kynes verify or kynes attenuate to say who you are."
+        );
+    }
+    0
+}
+
+/// The agent skill, compiled into the binary so the two cannot drift apart.
+pub const SKILL: &str = include_str!("../skills/kynes/SKILL.md");
+
+/// `kynes skill`.
+pub fn skill() -> u8 {
+    print!("{SKILL}");
+    0
 }

@@ -152,8 +152,10 @@ impl From<ModeArg> for Mode {
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
     /// Check the configuration: each file, environment variable and flag on its own, then the merged result. Reads no secret.
+    #[command(after_long_help = super::help_tail(&["config", "validate"]))]
     Validate(Inspect),
     /// Print the merged configuration and where each value came from. Never prints a secret, and reads none.
+    #[command(after_long_help = super::help_tail(&["config", "show"]))]
     Show(Inspect),
 }
 
