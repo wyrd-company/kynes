@@ -1,6 +1,8 @@
 # An example /etc/kynes/server.yml. Every setting is described in the
 # configuration reference; settings left out take their defaults.
 
+# The container image sets KYNES_LISTEN_ADDRESS=0.0.0.0:8080 and
+# KYNES_STATE_DIR=/data in its environment, which override these two settings.
 listen-address: 0.0.0.0:8080
 public-url: https://kynes.example.com
 state-dir: /var/lib/kynes
