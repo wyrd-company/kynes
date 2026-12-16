@@ -107,17 +107,36 @@ impl Sessions {
         if !token::is_handle(operator) {
             return Err(SessionError::Handle(operator.to_owned()));
         }
-        let key = self.sealing_key().await?;
         let claims = Claims { operator: operator.to_owned(), expires: (now + LIFETIME).unix_timestamp() };
-        let mut sealed = serde_json::to_vec(&claims).map_err(|_| SessionError::Seal)?;
+        let sealed = self.seal(COOKIE, &serde_json::to_vec(&claims).map_err(|_| SessionError::Seal)?).await?;
+        let cookie = format!("{COOKIE}={sealed}; {}; Max-Age={}", self.attributes(), LIFETIME.whole_seconds());
+        HeaderValue::from_str(&cookie).map_err(|_| SessionError::Seal)
+    }
+
+    /// Encrypts `plain` for the cookie `name` with a fresh nonce, and returns the cookie's value. A value sealed for one cookie does not open as another.
+    pub(crate) async fn seal(&self, name: &str, plain: &[u8]) -> Result<String, SessionError> {
+        let key = self.sealing_key().await?;
+        let mut sealed = plain.to_vec();
         let mut nonce = [0u8; NONCE_LEN];
         SystemRandom::new().fill(&mut nonce).map_err(|_| SessionError::Seal)?;
-        key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(COOKIE.as_bytes()), &mut sealed)
+        key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(name.as_bytes()), &mut sealed)
             .map_err(|_| SessionError::Seal)?;
         let mut value = nonce.to_vec();
         value.extend_from_slice(&sealed);
-        let cookie = format!("{COOKIE}={}; {}; Max-Age={}", URL_SAFE_NO_PAD.encode(value), self.attributes(), LIFETIME.whole_seconds());
-        HeaderValue::from_str(&cookie).map_err(|_| SessionError::Seal)
+        Ok(URL_SAFE_NO_PAD.encode(value))
+    }
+
+    /// Decrypts the value of the cookie `name`, or returns `None` when it was sealed with another key or for another cookie, or altered.
+    pub(crate) async fn open(&self, name: &str, value: &str) -> Result<Option<Vec<u8>>, SessionError> {
+        let Ok(mut sealed) = URL_SAFE_NO_PAD.decode(value) else { return Ok(None) };
+        if sealed.len() < NONCE_LEN {
+            return Ok(None);
+        }
+        let key = self.sealing_key().await?;
+        let mut contents = sealed.split_off(NONCE_LEN);
+        let nonce = Nonce::try_assume_unique_for_key(&sealed).map_err(|_| SessionError::Seal)?;
+        let Ok(plain) = key.open_in_place(nonce, Aad::from(name.as_bytes()), &mut contents) else { return Ok(None) };
+        Ok(Some(plain.to_vec()))
     }
 
     /// The `Set-Cookie` header that ends a session.
@@ -131,16 +150,9 @@ impl Sessions {
 
     /// The signed-in operator named by the session cookie in `headers` at `now`, or `None` when there is no session, or it was sealed with another key, altered or has expired.
     pub async fn operator(&self, headers: &HeaderMap, now: OffsetDateTime) -> Result<Option<String>, SessionError> {
-        let Some(value) = cookie(headers) else { return Ok(None) };
-        let Ok(mut sealed) = URL_SAFE_NO_PAD.decode(value) else { return Ok(None) };
-        if sealed.len() < NONCE_LEN {
-            return Ok(None);
-        }
-        let key = self.sealing_key().await?;
-        let mut contents = sealed.split_off(NONCE_LEN);
-        let nonce = Nonce::try_assume_unique_for_key(&sealed).map_err(|_| SessionError::Seal)?;
-        let Ok(plain) = key.open_in_place(nonce, Aad::from(COOKIE.as_bytes()), &mut contents) else { return Ok(None) };
-        let Ok(claims) = serde_json::from_slice::<Claims>(plain) else { return Ok(None) };
+        let Some(value) = cookie(headers, COOKIE) else { return Ok(None) };
+        let Some(plain) = self.open(COOKIE, value).await? else { return Ok(None) };
+        let Ok(claims) = serde_json::from_slice::<Claims>(&plain) else { return Ok(None) };
         if claims.expires <= now.unix_timestamp() || !token::is_handle(&claims.operator) {
             return Ok(None);
         }
@@ -148,15 +160,15 @@ impl Sessions {
     }
 }
 
-/// The session cookie's value from the request's `Cookie` headers.
-fn cookie(headers: &HeaderMap) -> Option<&str> {
+/// The value of the cookie `name` from the request's `Cookie` headers.
+pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(name, _)| *name == COOKIE)
+        .find(|(found, _)| *found == name)
         .map(|(_, value)| value)
         .filter(|value| !value.is_empty())
 }
