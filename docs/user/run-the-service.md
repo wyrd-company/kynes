@@ -11,7 +11,7 @@ You need:
 - Docker, or another container runtime, on the host that runs the service.
 - An OpenBao server with a KV version 2 store, where the service keeps operators' private keys: see [Keep operators' keys in OpenBao](keep-keys-in-openbao.md).
 - An OpenID Connect provider that puts each operator's handle in a claim: see [Sign operators in with Pocket ID](sign-in-with-pocket-id.md) for the worked example.
-- The URL operators will open the service at. Serve it over HTTPS, through your reverse proxy, so session cookies are marked `Secure`.
+- The URL operators will open the service at. Serve it over HTTPS, through your reverse proxy, so session cookies are marked `Secure`. Set `public-url` to exactly that URL: the service accepts a request that changes state only from that origin.
 
 ## Write the configuration
 
@@ -72,11 +72,11 @@ docker run -d --name kynes \
   ghcr.io/wyrd-company/kynes
 ```
 
-The container runs `kynes serve` as a user that is not root. The service exits with a message that says why when OpenBao or the state directory cannot be used.
+The container runs `kynes serve` as a user that is not root. At start-up the service opens the state directory, reads the cookie key and signs in to OpenBao; when one of them fails, it exits with a message that says why. It prints `listening on` and its address once it is ready, and stops cleanly on an interrupt or terminate signal.
 
 ## Check that it runs
 
-The service answers `/healthz`, and lists the operators that have a keypair without sign-in:
+The service answers `/healthz` with `{"status":"ok"}`, and lists the operators that have a keypair, without sign-in:
 
 ```sh
 curl -fsS https://kynes.example.com/healthz

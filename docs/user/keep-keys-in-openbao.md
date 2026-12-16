@@ -100,11 +100,11 @@ vault:
       file: /run/secrets/kynes-openbao-token
 ```
 
-`BAO_ADDR` and `BAO_TOKEN`, and `VAULT_ADDR` and `VAULT_TOKEN`, set the address and a token when the configuration does not. For a server whose certificate your system does not trust, set `vault.ca-file` to a PEM file of its certificate authorities.
+`BAO_ADDR`, then `VAULT_ADDR`, sets `vault.address`, and `BAO_TOKEN`, then `VAULT_TOKEN`, sets token authentication. Like every environment variable, they override the configuration file, so leave them out of the service's environment unless they name the server it should use: authentication set in the file stays bound to the file's address, and the service refuses to start when the address comes from elsewhere. For a server whose certificate your system does not trust, set `vault.ca-file` to a PEM file of its certificate authorities.
 
 ## Check it
 
-Start the service as [Run the service](run-the-service.md) describes. It checks that it can authenticate to OpenBao and the state directory at start-up, and exits with a message that says why when it cannot. After an operator creates their keypair in the web interface, their key is in OpenBao:
+Start the service as [Run the service](run-the-service.md) describes. At start-up it opens the state directory, reads the cookie key and signs in to OpenBao, and exits with a message that says why when one of them fails. After an operator creates their keypair in the web interface, their key is in OpenBao:
 
 ```sh
 bao kv metadata get -mount=secret kynes/operators/<handle>
