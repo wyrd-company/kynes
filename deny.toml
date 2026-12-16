@@ -1,6 +1,8 @@
 # Dependency policy, checked by `task lint` through `cargo deny`. Licenses and
-# sources are checked offline. Known vulnerabilities are audited in CI by the
-# `audit` workflow, so a new advisory does not block an unrelated change.
+# sources are checked offline. Known vulnerabilities are not checked here: the
+# dependency security standard puts the live audit in a CI workflow of its own,
+# on lockfile changes and on a schedule, so a new advisory does not block an
+# unrelated change. That workflow is not set up yet.
 
 [graph]
 all-features = true

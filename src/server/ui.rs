@@ -1,6 +1,6 @@
 //! The embedded web interface: the output of `pnpm build` in `ui/`, served at `/`.
 //!
-//! Release builds embed the files in the binary. Debug builds read them from `ui/dist`, so a rebuilt interface shows up without recompiling. The interface routes in the browser, so any path that is not a file in `assets/` gets the index page.
+//! Every build embeds the files in the binary, debug builds included (`debug-embed`), so tests exercise the embedded copy. `build.rs` makes cargo rebuild when `ui/dist` changes. The interface routes in the browser, so any path outside `/assets/` gets the index page.
 
 use axum::Router;
 use axum::extract::Path;

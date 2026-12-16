@@ -11,11 +11,5 @@ indent_size = 2
 [*.md]
 trim_trailing_whitespace = false
 
-[*.{go,mod}]
-indent_style = tab
-
-[*.{py,rs}]
+[*.rs]
 indent_size = 4
-
-[Makefile]
-indent_style = tab
