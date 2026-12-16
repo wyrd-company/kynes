@@ -1,0 +1,106 @@
+version: "3"
+
+# The same task name means the same thing in every repository: see the
+# repository standard, under Automation. `task check` runs everything CI runs.
+
+tasks:
+  default:
+    desc: List the tasks
+    cmds:
+      - task --list
+    silent: true
+
+  setup:
+    desc: Install the tools the other tasks run, and the git hooks
+    cmds:
+      - npm install --global pnpm@12.29.0 @evilmartians/lefthook
+      - cargo install --locked cargo-deny@0.22.3 rumdl@0.3.10 ryl@0.30.0
+      - lefthook install
+
+  deps:ui:
+    desc: Install the web interface's dependencies from its lockfile
+    dir: ui
+    sources:
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+    generates:
+      - node_modules/.pnpm/lock.yaml
+    cmds:
+      - pnpm install --frozen-lockfile
+
+  build:ui:
+    desc: Build the web interface into ui/dist, which the binary embeds
+    deps: [deps:ui]
+    dir: ui
+    sources:
+      - index.html
+      - package.json
+      - tsconfig*.json
+      - vite.config.ts
+      - src/**/*
+    generates:
+      - dist/index.html
+    cmds:
+      - pnpm build
+
+  build:
+    desc: Build the kynes binary with the web interface embedded
+    deps: [build:ui]
+    cmds:
+      - cargo build --release --locked
+
+  dev:
+    desc: Run the web interface with hot reload, proxying /api to a local kynes (KYNES_URL)
+    deps: [deps:ui]
+    dir: ui
+    cmds:
+      - pnpm dev
+
+  test:
+    desc: Run the full test suite, which needs neither Docker nor the network
+    deps: [build:ui]
+    cmds:
+      - cargo test --locked
+      - cd ui && pnpm test
+
+  lint:
+    desc: Check the code and its formatting, changing nothing
+    deps: [deps:ui]
+    cmds:
+      - cargo fmt --check
+      - cargo clippy --all-targets --locked -- -D warnings
+      - cargo deny --log-level error check licenses bans sources
+      - cd ui && pnpm lint
+      - cd ui && pnpm typecheck
+      - rumdl check .
+      - ryl check .
+      - ryl format --check .
+
+  lint:commit-msg:
+    silent: true
+    desc: Check a commit message follows Conventional Commits
+    # The commit-msg hook passes the path of the message file as CLI_ARGS.
+    cmds:
+      - |
+          subject=$(head -n 1 {{.CLI_ARGS}})
+          case "$subject" in Merge\ *|Revert\ *|fixup!\ *|squash!\ *) exit 0 ;; esac
+          if ! printf '%s\n' "$subject" | grep -Eq '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]+\))?!?: .+'; then
+            echo "The commit message does not follow Conventional Commits: $subject" >&2
+            exit 1
+          fi
+
+  format:
+    desc: Rewrite files to the repository's formatting
+    cmds:
+      - cargo fmt
+      - cd ui && pnpm format
+      - rumdl fmt .
+      - ryl format .
+
+  check:
+    desc: Run everything CI runs, before pushing
+    cmds:
+      - task: lint
+      - task: test
+      - task: build

@@ -1,0 +1,11 @@
+{
+  "name": "Kynes",
+  "image": "mcr.microsoft.com/devcontainers/base:noble",
+  "features": {
+    "ghcr.io/devcontainers/features/rust:1": { "version": "1.100", "profile": "default" },
+    "ghcr.io/devcontainers/features/node:2": { "version": "26", "npmVersion": "none" },
+    "ghcr.io/devcontainers-extra/features/go-task:1": {}
+  },
+  // Installs pnpm, the Markdown and YAML linters, cargo-deny and the git hooks.
+  "postCreateCommand": "task setup"
+}
