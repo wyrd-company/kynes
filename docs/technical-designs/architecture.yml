@@ -1,25 +1,27 @@
 $schema: https://refinery.systems/ontology/technical-design
 relationships:
-  realizes: kynes
-  implements:
-    - token
-    - command-line
-    - http-api
+  assumes:
+    - pocket-id-operator-claim
+    - dagu-run-environment
 objective: >-
-  Structure Kynes so that one module owns everything about tokens and serves both the service that issues them and the command-line tool that verifies and delegates them, and so that the parts that will be hardened after 0.1.0 (key custody, holder identity and sign-in) each sit behind one seam.
-background: >-
-  Operators extend authority to agents in prose today. Kynes 0.1.0 adds a signed record of that authority and enforces nothing, so its threat model excludes dishonest agents. Xolotl (`wyrd-company/xolotl`) already ships the same shape: a Rust service with an embedded Vite and React interface, Pocket ID sign-in, OpenBao, a GHCR image and a Homebrew formula. Kynes copies its repository layout, Dockerfile and release workflow where they fit, and follows the current standards where Xolotl predates them: YAML configuration and TanStack Router.
-
-  Assumptions, each to be proven by the task that first depends on it. Pocket ID returns the custom `operator` claim in the ID token or the user-info response. Dagu sets `DAG_NAME` and `DAG_RUN_ID` in a step's environment (seen in our own workflows, not in Dagu's documentation). `biscuit-auth` 7.0.0 reports the block each fact came from through the authorizer's dump of its world.
+  Structure Kynes so that one module owns everything about tokens and serves both the service that issues them and the command-line tool that verifies and delegates them, and so that the three deliberately weak parts (key custody, holder identity and sign-in) each sit behind one seam.
+background:
+  current-design: >-
+    Operators extend authority to agents in prose. Kynes adds a signed record of that authority and enforces nothing, so its threat model excludes dishonest agents. Xolotl (`wyrd-company/xolotl`) already ships the same shape: a Rust service with an embedded Vite and React interface, Pocket ID sign-in, OpenBao, a GHCR image and a Homebrew formula. Kynes copies its repository layout, Dockerfile and release workflow where they fit, and follows the current standards where Xolotl predates them: YAML configuration and TanStack Router. This design realizes the concept in `docs/concepts/kynes.yml` and implements the specifications in `docs/specifications/`.
+  problems:
+    - >-
+        A receiving agent cannot check authority that reaches it as prose, so it either trusts a claim it cannot verify or stops to ask.
+    - >-
+        Authority passed down a chain of delegated agents has no record of who granted it, what it covers or when it ends.
 design-challenges:
   one-token-module: >-
     The service builds authority blocks, the tool appends delegation blocks, and the tool verifies both. A difference between them would produce tokens that one side rejects. One module owns the block content and the verification rules, and neither caller writes Datalog.
   facts-by-block: >-
-    Biscuit hides the facts of an appended block from the authorizer's policies, so the chain of delegations cannot be judged by a Datalog policy. The verifier reads each block's facts by position and applies the rules of the token specification in Rust. Biscuit still carries what it is good at: the signature chain, the expiry checks, sealing and revocation identifiers.
+    Biscuit hides the facts of an appended block from the authorizer's policies, so the chain of delegations cannot be judged by a Datalog policy. The verifier reads each block's facts by position and applies the rules of the token specification in Rust. In `biscuit-auth` 7.0.0 the authorizer's raw snapshot keeps each block's facts and checks apart (`to_raw_snapshot()`, decoded as `AuthorizerSnapshot`, then `world.blocks[i]`). `Authorizer::dump()` drops the block a fact came from, and the text `print_world` gives is unescaped and is not parsed. The `token` module wraps this in one function that returns the facts of block `i`, tested against a token whose blocks hold facts of the same name. Biscuit still carries what it is good at: the signature chain, the expiry checks, sealing and revocation identifiers.
   untrusted-text: >-
     Labels, grant values and directives are free text from a person or an agent. They reach Datalog only as bound parameters, and the text Biscuit prints for a block is shown to people and never parsed again.
   seams-for-hardening: >-
-    Three decisions are deliberately weak in 0.1.0 and must be replaceable without a rewrite: the service holds the private key, a holder states its own identity, and the verifier trusts the service for public keys. Each is one trait or one function.
+    Three decisions are deliberately weak and must be replaceable without a rewrite: the service holds the private key, a holder states its own identity, and the verifier trusts the service for public keys. Each is one trait or one function.
   shared-host: >-
     The service runs in a homelab beside other work, and it is built in a workspace shared with other agents. It holds no background workers, and its tests need no more than an OpenBao development server and a stand-in OIDC provider.
 proposed-design:
@@ -42,14 +44,14 @@ proposed-design:
     The domain types are `Identity` (kind and id), `Grant` (name, value, delegable), `TokenRequest` (label, subject, grants, directives, expiry), `Delegation` (from, to, kept grants, directives, expiry) and `Verification` (the result the token specification defines, with a `Reason` enum for failure). The interface is three functions: `issue(request, operator, private key, now)` returns a token, `delegate(token, delegation, context)` returns a token, and `verify(token, context)` returns a `Verification`. The context carries the time, a key lookup, the revoked list when known and the holder's identities when known. `delegate` calls `verify` first, so a delegation is never appended to a token that does not verify for the holder. `verify` returns a result for an invalid token too, filled in as far as the token could be read, because the caller prints it. The wire form, the fact names and the Datalog live only here.
   identity: >-
 
-    `identity::detect(environment)` returns the identities the token specification defines for a T3 Code thread and a Dagu step. It takes the environment as a map so tests need not change the process environment. This function is the seam for proven identity: a later version replaces a stated identity with a key the thread or workflow holds and a third-party Biscuit block signed with it.
+    `identity::detect(environment)` returns the identities the token specification defines for a T3 Code thread and a Dagu step. It takes the environment as a map so tests need not change the process environment. This function is the seam for proven identity: a stated identity can be replaced there by a key the thread or workflow holds and a third-party Biscuit block signed with it.
   server: >-
     The service is an `axum` application. `server::api` maps each endpoint of the HTTP specification to a function that validates input into the `token` module's types, so the token rules are not repeated in handlers. A token request is checked and rendered by the same code for preview and for signing, so the operator signs what they saw. The service does nothing in the background: expiry is computed when tokens are listed, and the revoked list is a query.
   storage: >-
-    SQLite, in one file `kynes.db` under the configured state directory, holds what is listed and filtered: `operators` (handle, public key, created), `tokens` (id, operator, label, subject, the request as JSON, the token string, the authority block's revocation identifier, issued, expires, revoked) and `grant-names`. The schema is created at start-up when the file is new; there are no migrations before 0.1.0. The token string is stored so an operator can copy it again from the live list. That is acceptable while tokens enforce nothing, and the column is the first thing to drop when they do.
+    SQLite, in one file `kynes.db` under the configured state directory, holds what is listed and filtered: `operators` (handle, public key, created), `tokens` (id, operator, label, subject, the request as JSON, the token string, the authority block's revocation identifier, issued, expires, revoked) and `grant-names`. The schema is created at start-up when the file is new; there are no migrations. The token string is stored so an operator can copy it again from the live list. That is acceptable while tokens enforce nothing, and the column is the first thing to drop when they do.
   key-custody: >-
 
-    `server::custody` is a trait with two operations: create a keypair for an operator and return its public key, and sign a token request for an operator. The 0.1.0 implementation generates an Ed25519 key in the service, writes the private key to OpenBao's KV version 2 store at `<mount>/<prefix>/operators/<handle>`, and reads it back for each signature without caching it. The private key never appears in a response, a log or SQLite. A second implementation keeps keys in memory for tests. The trait is the seam for keeping the private key outside the service later. The service reaches OpenBao as the configuration standard's `vault` source describes, including a Unix socket address and AppRole or token authentication.
+    `server::custody` is a trait with two operations: create a keypair for an operator and return its public key, and sign a token request for an operator. The OpenBao implementation generates an Ed25519 key in the service, writes the private key to OpenBao's KV version 2 store at `<mount>/<prefix>/operators/<handle>`, and reads it back for each signature without caching it. The private key never appears in a response, a log or SQLite. A second implementation keeps keys in memory for tests. The trait is the seam for keeping the private key outside the service. Because signing is an operation of the trait, the `token` module's `issue` function is called only inside an implementation of it, and no other module handles a private key. The service reaches OpenBao as the configuration standard's `vault` source describes, including a Unix socket address and AppRole or token authentication.
   sign-in: >-
 
     `server::auth` runs the OIDC authorization code flow with PKCE as a confidential client, with the `openidconnect` crate, against any provider that publishes discovery metadata. The operator's handle comes from the configured claim. Sessions are kept in a signed, encrypted cookie that holds the handle and an expiry, so the service stores no session state; the cookie key is a configured secret.

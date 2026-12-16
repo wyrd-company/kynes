@@ -1,0 +1,6 @@
+$schema: https://refinery.systems/ontology/assumption
+description: >-
+  Dagu sets `DAG_NAME` and `DAG_RUN_ID` in the environment of every step, so a step can state the workflow and the run it belongs to.
+evidence:
+  - >-
+      Both variables are read by steps in our own workflows. Dagu's documentation has not been checked for them.

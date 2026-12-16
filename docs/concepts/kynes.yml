@@ -5,7 +5,7 @@ description:
   - >-
       Tokens are Eclipse Biscuit tokens. Biscuit gives Kynes a signed root block, blocks that any holder can append without contacting the issuer, and verification with the public key alone.
   - >-
-      In 0.1.0 a token is evidence and enforces nothing. It replaces authority that operators extend in prose, which a receiving agent cannot check.
+      A token is evidence and enforces nothing. It replaces authority that operators extend in prose, which a receiving agent cannot check.
 properties:
   operator-signed: >-
     Authority that starts with an operator, signed with a key only the Kynes service can use for them.
@@ -27,13 +27,13 @@ features:
   instruct-agents: >-
     Ships a skill that tells an agent what a valid token means and how to verify and delegate.
 exclusions:
-  enforcement: >-
-    No application refuses an action because of a token. Enforcement comes after 0.1.0.
-  dishonest-agents: >-
-    A holder states its own identity. Keys for each thread or workflow, which would prove it, come later.
-  key-rotation: >-
-    An operator has one keypair and cannot replace it.
-  delegation-tree: >-
-    The service sees only the tokens it issued, not the delegations made from them.
-  homelab-deployment: >-
-    The release is an image and a formula. Deploying the image is separate work.
+  - >-
+      Enforcement. No application refuses an action because of a token.
+  - >-
+      Dishonest agents. A holder states its own identity, and nothing proves it.
+  - >-
+      Key rotation. An operator has one keypair and cannot replace it.
+  - >-
+      A delegation tree. The service sees only the tokens it issued, not the delegations made from them.
+  - >-
+      Homelab deployment. The release is an image and a formula, and deploying the image is separate work.
