@@ -1,0 +1,20 @@
+# The stack's /etc/kynes/server.yml. compose.yml sets listen-address, public-url and oidc.issuer-url from the ports it publishes, and the image sets state-dir to /data.
+
+oidc:
+  client-id: kynes
+  # The stand-in provider's fixed secret. A literal value is for development only.
+  client-secret:
+    value: stand-in-secret
+
+cookie-key:
+  vault:
+    path: kynes/service
+    key: cookie-key
+
+vault:
+  address: http://openbao:8200
+  auth:
+    mode: approle
+    role-id: kynes-stack
+    secret-id:
+      file: /run/secrets/openbao-secret-id

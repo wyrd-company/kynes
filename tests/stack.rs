@@ -1,0 +1,326 @@
+//! The end-to-end test: the issue's acceptance scenario against the local stack in `tests/stack`, without a browser. The test signs in through the stand-in provider as a browser would, creates the keypair and the token through the HTTP interface, and verifies, delegates and verifies again with the built `kynes` binary, stating each holder's identity. It recreates the Kynes container part way through, to show that the state survives, and ends by revoking the token.
+//!
+//! It needs the stack, so it is ignored by default: `task stack:up`, then `task test:stack`. It can run again against the same stack: the keypair is created once, and each run uses holder identities of its own.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use reqwest::header::{CONTENT_TYPE, COOKIE, LOCATION, ORIGIN, SET_COOKIE};
+use reqwest::{Response, StatusCode};
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+const OPERATOR: &str = "boblangley";
+const REPOSITORY: &str = "wyrd-company/kynes";
+const DIRECTIVE: &str = "Do not merge until CI is green";
+const LABEL: &str = "Kynes release night";
+
+fn variable(name: &str, default: &str) -> String {
+    std::env::var(name).ok().filter(|value| !value.is_empty()).unwrap_or_else(|| default.to_owned())
+}
+
+/// The running stack, and a browser's cookies for it.
+struct Stack {
+    url: String,
+    client: reqwest::Client,
+    scratch: tempfile::TempDir,
+}
+
+impl Stack {
+    fn new() -> Stack {
+        kynes::config::vault::ensure_tls_provider();
+        let url = format!("http://127.0.0.1:{}", variable("KYNES_STACK_PORT", "7470"));
+        let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().build().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        // The command line reads this file, and no other: not the user's or the system's.
+        std::fs::write(scratch.path().join("client.yml"), format!("service-url: {url}\n")).unwrap();
+        Stack { url, client, scratch }
+    }
+
+    async fn healthy(&self) -> bool {
+        match self.client.get(format!("{}/healthz", self.url)).send().await {
+            Ok(response) => answer(response).await == (StatusCode::OK, json!({ "status": "ok" })),
+            Err(_) => false,
+        }
+    }
+
+    /// Signs in through the stand-in provider as the user whose subject is `subject`, as a browser does: `/auth/login`, the provider's page that asks which user, the provider's redirect back, and the callback. Returns the callback's answer: where it sends the browser, and the session cookie if it set one.
+    async fn sign_in(&self, subject: &str) -> (String, Option<String>) {
+        let login = self.client.get(format!("{}/auth/login", self.url)).send().await.unwrap();
+        assert_eq!(login.status(), StatusCode::SEE_OTHER, "/auth/login sends the browser to the provider");
+        let flow = cookie(&login, "kynes_sign_in").expect("/auth/login sets the sign-in cookie");
+        let authorize = location(&login);
+
+        let page = self.client.get(&authorize).send().await.unwrap();
+        assert_eq!(page.status(), StatusCode::OK, "the provider asks which user signs in");
+        let page = page.text().await.unwrap();
+        assert!(page.contains("stand-in-boblangley") && page.contains("stand-in-user"), "both users are offered: {page}");
+        let link = page
+            .split("href=\"?")
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap().replace("&amp;", "&"))
+            .find(|link| link.ends_with(&format!("login_hint={subject}")))
+            .unwrap_or_else(|| panic!("no link for {subject}: {page}"));
+        let base = authorize.split('?').next().unwrap();
+        let back = self.client.get(format!("{base}?{link}")).send().await.unwrap();
+        assert_eq!(back.status(), StatusCode::SEE_OTHER);
+        let callback = location(&back);
+        assert!(callback.starts_with(&format!("{}/auth/callback?", self.url)), "the provider sends the browser back to Kynes: {callback}");
+
+        let done = self.client.get(&callback).header(COOKIE, flow).send().await.unwrap();
+        assert_eq!(done.status(), StatusCode::SEE_OTHER);
+        (location(&done), cookie(&done, "kynes_session"))
+    }
+
+    async fn get(&self, path: &str, session: &str) -> (StatusCode, Value) {
+        let response = self.client.get(format!("{}{path}", self.url)).header(COOKIE, session).send().await.unwrap();
+        answer(response).await
+    }
+
+    async fn public(&self, path: &str) -> (StatusCode, Value) {
+        answer(self.client.get(format!("{}{path}", self.url)).send().await.unwrap()).await
+    }
+
+    /// A request that changes state, from the service's own origin, as the web interface sends it.
+    async fn post(&self, path: &str, session: &str, body: &Value) -> (StatusCode, Value) {
+        let response = self
+            .client
+            .post(format!("{}{path}", self.url))
+            .header(COOKIE, session)
+            .header(ORIGIN, &self.url)
+            .header(CONTENT_TYPE, "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        answer(response).await
+    }
+
+    /// Runs the built `kynes` binary with `args`, `token` in `KYNES_TOKEN` and `environment`, and nothing else from this process's environment.
+    fn kynes(&self, args: &[&str], token: &str, environment: &[(&str, &str)]) -> Run {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kynes"));
+        command
+            .args(args)
+            .arg("--config")
+            .arg(self.scratch.path().join("client.yml"))
+            .env_clear()
+            .env("HOME", self.scratch.path())
+            .env("KYNES_TOKEN", token)
+            .envs(environment.iter().copied());
+        let output = command.output().unwrap();
+        Run {
+            code: output.status.code().expect("kynes exited"),
+            stdout: String::from_utf8(output.stdout).unwrap(),
+            stderr: String::from_utf8(output.stderr).unwrap(),
+        }
+    }
+
+    /// `kynes verify --json` with `args`, which must exit with `code`. Returns the result.
+    fn verify(&self, token: &str, args: &[&str], environment: &[(&str, &str)], code: i32) -> Value {
+        let mut all = vec!["verify", "--json"];
+        all.extend_from_slice(args);
+        let run = self.kynes(&all, token, environment);
+        assert_eq!(run.code, code, "kynes {} exited {}: {}{}", all.join(" "), run.code, run.stdout, run.stderr);
+        serde_json::from_str(&run.stdout).unwrap_or_else(|_| panic!("not JSON: {}", run.stdout))
+    }
+
+    /// Replaces the Kynes container with a new one from the same image, and waits until it answers.
+    async fn recreate_kynes(&self) {
+        let compose = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/stack/compose.yml");
+        let status = Command::new("docker")
+            .args(["compose", "--file"])
+            .arg(&compose)
+            .args(["up", "--detach", "--force-recreate", "--no-deps", "kynes"])
+            .status()
+            .expect("docker runs");
+        assert!(status.success(), "docker compose recreated the Kynes container");
+        for _ in 0..60 {
+            if self.healthy().await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        panic!("Kynes did not answer /healthz within 60 seconds of being recreated");
+    }
+}
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn location(response: &Response) -> String {
+    response.headers().get(LOCATION).and_then(|value| value.to_str().ok()).expect("a Location header").to_owned()
+}
+
+/// The `name=value` pair of the cookie `name` that `response` sets with a value.
+fn cookie(response: &Response, name: &str) -> Option<String> {
+    response
+        .headers()
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .map(|set| set.split(';').next().unwrap().to_owned())
+        .find(|pair| pair.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')).is_some_and(|value| !value.is_empty()))
+}
+
+async fn answer(response: Response) -> (StatusCode, Value) {
+    let status = response.status();
+    let body = response.text().await.unwrap();
+    (status, serde_json::from_str(&body).unwrap_or(Value::String(body)))
+}
+
+fn time(value: &Value) -> OffsetDateTime {
+    OffsetDateTime::parse(value.as_str().unwrap_or_else(|| panic!("not a time: {value}")), &Rfc3339).unwrap()
+}
+
+/// Asserts that `value`, a time, is `expected` from now, give or take two minutes.
+fn assert_in(value: &Value, expected: time::Duration) {
+    let off = time(value) - (OffsetDateTime::now_utc() + expected);
+    assert!(off.abs() < time::Duration::minutes(2), "{value} is not {expected} from now");
+}
+
+/// The grants of a verification result, as `name=value` and whether each is delegable.
+fn grants(result: &Value) -> BTreeMap<String, bool> {
+    result["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|grant| {
+            (format!("{}={}", grant["name"].as_str().unwrap(), grant["value"].as_str().unwrap()), grant["delegable"] == json!(true))
+        })
+        .collect()
+}
+
+fn directives(result: &Value) -> Vec<(String, String)> {
+    result["directives"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|directive| (directive["text"].as_str().unwrap().to_owned(), directive["by"].as_str().unwrap().to_owned()))
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "needs the local stack: task stack:up, then task test:stack"]
+async fn the_acceptance_scenario_runs_against_the_image() {
+    let stack = Stack::new();
+    assert!(stack.healthy().await, "the stack answers at {}: start it with `task stack:up`", stack.url);
+    let page = stack.client.get(format!("{}/", stack.url)).send().await.unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    assert!(page.text().await.unwrap().contains("<div id=\"root\">"), "the image serves the embedded web interface");
+
+    // A person without the operator claim is refused.
+    let (refused, session) = stack.sign_in("stand-in-user").await;
+    assert_eq!(refused, "/sign-in?refused=missing-claim&claim=operator");
+    assert_eq!(session, None);
+
+    // Bob signs in and creates his keypair. On a stack used before, he has one already.
+    let (home, session) = stack.sign_in(&format!("stand-in-{OPERATOR}")).await;
+    assert_eq!(home, "/");
+    let session = session.expect("signing in sets the session cookie");
+    let (status, me) = stack.get("/api/me", &session).await;
+    assert_eq!((status, &me["operator"]), (StatusCode::OK, &json!(OPERATOR)), "{me}");
+    let (status, created) = stack.post("/api/key", &session, &json!({})).await;
+    let public_key = match status {
+        StatusCode::CREATED => created["public-key"].as_str().unwrap().to_owned(),
+        StatusCode::CONFLICT if me["has-keypair"] == json!(true) => me["public-key"].as_str().unwrap().to_owned(),
+        _ => panic!("creating the keypair answered {status}: {created}"),
+    };
+    let (status, published) = stack.public(&format!("/api/public/operators/{OPERATOR}")).await;
+    assert_eq!((status, published["public-key"].as_str()), (StatusCode::OK, Some(public_key.as_str())), "anyone can fetch the public key");
+
+    // He creates the scenario's token for a T3 Code thread. Each run has threads of its own.
+    let run = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let first = format!("e2e-first-{run}");
+    let second = format!("e2e-second-{run}");
+    let expires = OffsetDateTime::now_utc() + time::Duration::hours(24);
+    let request = json!({
+        "label": LABEL,
+        "subject": { "kind": "t3-thread", "id": first },
+        "operator-choice": { "delegable": true },
+        "grants": [
+            { "name": "merge", "value": REPOSITORY, "delegable": true },
+            { "name": "release", "value": REPOSITORY, "delegable": false },
+        ],
+        "directives": [DIRECTIVE],
+        "expires-at": expires.replace_nanosecond(0).unwrap().format(&Rfc3339).unwrap(),
+    });
+    let (status, entry) = stack.post("/api/tokens", &session, &request).await;
+    assert_eq!(status, StatusCode::CREATED, "{entry}");
+    assert_eq!(entry["state"], json!("live"));
+    let id = entry["id"].as_str().unwrap().to_owned();
+    let token = entry["token"].as_str().unwrap().to_owned();
+
+    // The first thread verifies it, its identity detected from the environment as in a T3 Code thread.
+    let in_first: &[(&str, &str)] = &[("T3CODE_THREAD_ID", &first)];
+    let merge = format!("merge={REPOSITORY}");
+    let release = format!("release={REPOSITORY}");
+    let operator = format!("operator={OPERATOR}");
+    let asked = ["--grant", &merge, "--grant", &release, "--grant", &operator];
+    let result = stack.verify(&token, &asked, in_first, 0);
+    assert_eq!(result["valid"], json!(true), "{result}");
+    assert_eq!(result["operator"], json!(OPERATOR));
+    assert_eq!(result["label"], json!(LABEL));
+    assert_eq!(result["subject"], json!(format!("t3-thread:{first}")));
+    assert_eq!((result["holder-checked"].clone(), result["revocation-checked"].clone()), (json!(true), json!(true)));
+    assert!(result["asked"].as_array().unwrap().iter().all(|grant| grant["held"] == json!(true)), "{result}");
+    let expected = BTreeMap::from([(operator.clone(), true), (merge.clone(), true), (release.clone(), false)]);
+    assert_eq!(grants(&result), expected);
+    assert_eq!(directives(&result), vec![(DIRECTIVE.to_owned(), "operator".to_owned())]);
+    assert_in(&result["expires"], time::Duration::hours(24));
+
+    // It delegates merge to the second thread for two hours.
+    let attenuated = stack.kynes(&["attenuate", "--to", &format!("t3-thread:{second}"), "--keep", &merge, "--ttl", "2h"], &token, in_first);
+    assert_eq!(attenuated.code, 0, "{}", attenuated.stderr);
+    let delegated = attenuated.stdout.trim().to_owned();
+    assert!(delegated.starts_with(&format!("kynes.{OPERATOR}.")), "{delegated}");
+
+    // The second thread, stating its identity, sees boblangley's grant of merge and the first thread's delegation, and the directive.
+    let as_second = format!("t3-thread:{second}");
+    let result = stack.verify(&delegated, &["--as", &as_second, "--grant", &merge], &[], 0);
+    assert_eq!((result["valid"].clone(), result["operator"].clone()), (json!(true), json!(OPERATOR)), "{result}");
+    assert_eq!(result["recipient"], json!(as_second));
+    let delegation = &result["delegations"][0];
+    assert_eq!(
+        (delegation["from"].as_str().unwrap(), delegation["to"].as_str().unwrap()),
+        (format!("t3-thread:{first}").as_str(), as_second.as_str())
+    );
+    assert_eq!(grants(&result), BTreeMap::from([(merge.clone(), true)]));
+    assert_eq!(directives(&result), vec![(DIRECTIVE.to_owned(), "operator".to_owned())]);
+    assert_in(&result["expires"], time::Duration::hours(2));
+
+    // Asked whether it may release, it finds it holds no release grant: exit 4.
+    let result = stack.verify(&delegated, &["--as", &as_second, "--grant", &release], &[], 4);
+    assert_eq!(result["valid"], json!(true));
+    assert_eq!(result["asked"], json!([{ "name": "release", "value": REPOSITORY, "held": false }]));
+
+    // A new container from the same image keeps the keypair, the live token and the session.
+    stack.recreate_kynes().await;
+    let (status, me) = stack.get("/api/me", &session).await;
+    assert_eq!(status, StatusCode::OK, "the session survives, its cookie key being in OpenBao: {me}");
+    assert_eq!(me["public-key"], json!(public_key));
+    let (status, live) = stack.get("/api/tokens", &session).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = live["tokens"].as_array().unwrap().iter().find(|entry| entry["id"] == json!(id));
+    assert_eq!(listed.map(|entry| entry["state"].clone()), Some(json!("live")), "the token is in the live list: {live}");
+    stack.verify(&token, &asked, in_first, 0);
+    stack.verify(&delegated, &["--as", &as_second, "--grant", &merge], &[], 0);
+
+    // Bob revokes the token. Both threads' tokens now fail.
+    let (status, revoked) = stack.post(&format!("/api/tokens/{id}/revoke"), &session, &json!({})).await;
+    assert_eq!((status, revoked["state"].clone()), (StatusCode::OK, json!("revoked")), "{revoked}");
+    let (status, list) = stack.public("/api/public/revocations").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!list["revoked"].as_array().unwrap().is_empty(), "{list}");
+    let (_, live) = stack.get("/api/tokens", &session).await;
+    assert!(live["tokens"].as_array().unwrap().iter().all(|entry| entry["id"] != json!(id)), "a revoked token leaves the live list");
+    let result = stack.verify(&token, &asked, in_first, 1);
+    assert_eq!((result["valid"].clone(), result["reason"].clone()), (json!(false), json!("revoked")), "{result}");
+    let result = stack.verify(&delegated, &["--as", &as_second, "--grant", &merge], &[], 1);
+    assert_eq!((result["valid"].clone(), result["reason"].clone()), (json!(false), json!("revoked")), "{result}");
+}

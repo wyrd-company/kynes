@@ -39,7 +39,10 @@ task stand-in:oidc -- --operator alice                        # the claim `opera
 task stand-in:oidc -- --operator alice --claim-in userinfo    # the claim in the user-info response only
 task stand-in:oidc -- --no-operator                           # no claim: Kynes refuses with missing-claim
 task stand-in:oidc -- --operator 'Not A Handle'               # Kynes refuses with invalid-handle
+task stand-in:oidc -- --operator alice --no-operator          # a page asks which of the two users signs in
 ```
+
+Given more than one user, it shows a page with a link for each instead of signing in at once. A link carries the user's subject as `login_hint`, `stand-in-<handle>` or `stand-in-user` for the user without the claim, so a test can follow it without the page.
 
 It listens on `127.0.0.1:9000` and publishes the issuer `http://127.0.0.1:9000` unless `--listen` or `--issuer` say otherwise, with the client id `kynes` and the secret `stand-in-secret`. `--help` lists the rest. Point Kynes at it with these settings, and register Kynes's callback with `--redirect-uri <public-url>/auth/callback` if you want the redirect URI checked:
 
@@ -52,6 +55,22 @@ oidc:
 ```
 
 `kynes serve` also needs OpenBao. It reads `BAO_ADDR` and `VAULT_ADDR` from the environment: unset them unless they name the server you mean to use, and use a development server such as the one in `tests/openbao/compose.yml`.
+
+## Running the image with a local stack
+
+`task build:image` builds the container image for this machine's architecture as `kynes:dev`, or the tag in `KYNES_IMAGE`. Set `CARGO_BUILD_JOBS` to limit the build on a shared machine.
+
+The local stack in `tests/stack/` runs that image with an OpenBao development server and the stand-in sign-in provider, and needs nothing else. It is for development and acceptance, not a deployment.
+
+```sh
+task stack:up      # builds the images, starts the stack and waits for Kynes to answer
+task test:stack    # the end-to-end test of the issue's acceptance scenario, against the running stack
+task stack:down    # removes the containers, the network, the volumes and the state; the images stay
+```
+
+Open <http://127.0.0.1:7470> to use it. Signing in shows the stand-in provider's page, which asks whether to sign in as `boblangley`, whose `operator` claim is `boblangley`, or as a user with no claim, whom Kynes refuses. The browser must reach both Kynes and the provider, on `127.0.0.1:7470` and `127.0.0.1:7471`; Kynes shares the provider's network namespace, so it reaches the provider at the same address. `KYNES_STACK_PORT` and `KYNES_STACK_OIDC_PORT` choose other ports, `KYNES_STACK_PROJECT` another Compose project name, and `KYNES_STACK_DATA` the host directory for Kynes's state, `/tmp/kynes-stack/data` by default. Give all of them again to `task test:stack` and `task stack:down`.
+
+The state directory is bind-mounted into the container, as a deployment does it, and belongs to the image's user, so `task stack:down` removes its contents from a container. OpenBao keeps the keypairs in memory, so they last until `task stack:down`; replacing the Kynes container keeps the keypairs, the tokens and the sessions. The end-to-end test replaces it part way through to show that. It can run again against the same stack. `docker image rm kynes:dev kynes-stand-in:dev` removes the images.
 
 ## Generated files and the demo
 

@@ -1,0 +1,33 @@
+#!/bin/sh
+# Sets up the stack's OpenBao development server as docs/user/keep-keys-in-openbao.md tells an administrator to, writes the AppRole secret id where Kynes reads it, and gives the state directory to Kynes's user. It runs on every `task stack:up`, so each step can run again.
+set -eu
+
+# The development server already has a KV version 2 store at secret/.
+bao policy write kynes - <<'EOF'
+path "secret/data/kynes/operators/*" {
+  capabilities = ["create", "read"]
+}
+
+path "secret/data/kynes/service" {
+  capabilities = ["read"]
+}
+EOF
+
+if ! bao auth list -format=json | grep -q '"approle/"'; then
+  bao auth enable approle
+fi
+# The service signs in again for each signature and each request with a session, so its tokens are short-lived.
+bao write auth/approle/role/kynes token_policies=kynes token_ttl=1m token_max_ttl=5m
+# A fixed role id, so server.yml can name it.
+bao write auth/approle/role/kynes/role-id role_id=kynes-stack
+bao write -f -field=secret_id auth/approle/role/kynes/secret-id > /secrets/openbao-secret-id
+chmod 0444 /secrets/openbao-secret-id
+
+# Keep the cookie key when it is there, so sessions survive `task stack:up` again.
+if ! bao kv get -mount=secret -field=cookie-key kynes/service > /dev/null 2>&1; then
+  bao kv put -mount=secret kynes/service cookie-key="$(head -c 48 /dev/urandom | base64 | tr -d '\n')"
+fi
+
+# The image's user, nonroot.
+chown 65532:65532 /data
+echo "OpenBao is set up for Kynes."

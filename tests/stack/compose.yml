@@ -1,0 +1,72 @@
+# A local stack for development and acceptance: Kynes from its image, an OpenBao development server and the stand-in OpenID Connect provider. It is not a deployment. `task stack:up` starts it and `task stack:down` removes it; CONTRIBUTING.md says how to use it.
+#
+# The browser and Kynes must reach the provider at the same issuer URL. Kynes shares the provider's network namespace, so both are published on 127.0.0.1 at the same ports inside and outside: the browser opens http://127.0.0.1:<port>, and Kynes reaches the issuer at http://127.0.0.1:<oidc port> from inside.
+name: ${KYNES_STACK_PROJECT:-kynes-stack}
+
+services:
+  # Keeps everything in memory, and its root token is fixed. Never use it for anything else.
+  openbao:
+    image: openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
+    environment:
+      BAO_DEV_ROOT_TOKEN_ID: kynes-stack-root
+      BAO_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    healthcheck:
+      test: ["CMD", "bao", "status", "-address=http://127.0.0.1:8200"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+
+  # Sets OpenBao up as docs/user/keep-keys-in-openbao.md says, writes the AppRole secret id for Kynes, and gives the state directory to Kynes's user.
+  setup:
+    image: openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
+    user: "0"
+    entrypoint: ["/bin/sh", "/stack/setup.sh"]
+    environment:
+      BAO_ADDR: http://openbao:8200
+      BAO_TOKEN: kynes-stack-root
+    volumes:
+      - ./setup.sh:/stack/setup.sh:ro
+      - secrets:/secrets
+      - ${KYNES_STACK_DATA:?set KYNES_STACK_DATA to the host directory for Kynes's state}:/data
+    depends_on:
+      openbao:
+        condition: service_healthy
+
+  # Signs in boblangley, whose operator claim is boblangley, or a user with no claim: its page asks which.
+  oidc:
+    image: kynes-stand-in:dev
+    build:
+      context: ../..
+      target: stand-in
+      args:
+        CARGO_BUILD_JOBS: ${CARGO_BUILD_JOBS:-default}
+    command:
+      - --listen=0.0.0.0:${KYNES_STACK_OIDC_PORT:-7471}
+      - --issuer=http://127.0.0.1:${KYNES_STACK_OIDC_PORT:-7471}
+      - --redirect-uri=http://127.0.0.1:${KYNES_STACK_PORT:-7470}/auth/callback
+      - --operator=boblangley
+      - --no-operator
+    ports:
+      - 127.0.0.1:${KYNES_STACK_OIDC_PORT:-7471}:${KYNES_STACK_OIDC_PORT:-7471}
+      # Kynes's port: Kynes listens in this service's network namespace.
+      - 127.0.0.1:${KYNES_STACK_PORT:-7470}:${KYNES_STACK_PORT:-7470}
+
+  kynes:
+    image: ${KYNES_IMAGE:-kynes:dev}
+    network_mode: service:oidc
+    environment:
+      KYNES_LISTEN_ADDRESS: 0.0.0.0:${KYNES_STACK_PORT:-7470}
+      KYNES_PUBLIC_URL: http://127.0.0.1:${KYNES_STACK_PORT:-7470}
+      KYNES_OIDC_ISSUER_URL: http://127.0.0.1:${KYNES_STACK_OIDC_PORT:-7471}
+    volumes:
+      - ./server.yml:/etc/kynes/server.yml:ro
+      - secrets:/run/secrets:ro
+      - ${KYNES_STACK_DATA:?set KYNES_STACK_DATA to the host directory for Kynes's state}:/data
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+      oidc:
+        condition: service_started
+
+volumes:
+  secrets:

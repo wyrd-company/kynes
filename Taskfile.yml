@@ -103,6 +103,48 @@ tasks:
     cmds:
       - cargo run --locked --example oidc-stand-in -- {{.CLI_ARGS}}
 
+  stack:up:
+    desc: Build the image and start the local stack (Kynes, OpenBao, the stand-in sign-in) at http://127.0.0.1:$KYNES_STACK_PORT (7470)
+    env: &stack-env
+      KYNES_IMAGE: "{{.KYNES_IMAGE}}"
+      KYNES_STACK_PROJECT: '{{.KYNES_STACK_PROJECT | default "kynes-stack"}}'
+      KYNES_STACK_PORT: '{{.KYNES_STACK_PORT | default "7470"}}'
+      KYNES_STACK_OIDC_PORT: '{{.KYNES_STACK_OIDC_PORT | default "7471"}}'
+      KYNES_STACK_DATA: '{{.KYNES_STACK_DATA | default "/tmp/kynes-stack/data"}}'
+    cmds:
+      - task: build:image
+      - mkdir -p "$KYNES_STACK_DATA"
+      - docker compose --file tests/stack/compose.yml up --detach --build
+      - |
+          for attempt in $(seq 60); do
+            if curl -fsS "http://127.0.0.1:$KYNES_STACK_PORT/healthz" > /dev/null 2>&1; then
+              echo "Kynes is up at http://127.0.0.1:$KYNES_STACK_PORT: sign in as boblangley, or as the user with no operator claim. Its state is in $KYNES_STACK_DATA."
+              exit 0
+            fi
+            sleep 1
+          done
+          docker compose --file tests/stack/compose.yml logs kynes setup
+          echo "Kynes did not answer /healthz within 60 seconds." >&2
+          exit 1
+
+  stack:down:
+    desc: Stop the local stack and remove its containers, network, volumes and state; the images stay
+    env: *stack-env
+    cmds:
+      # The state belongs to the image's user, so a container removes it.
+      - |
+          if [ -d "$KYNES_STACK_DATA" ]; then
+            docker compose --file tests/stack/compose.yml run --rm --no-deps --entrypoint /bin/sh setup -c 'find /data -mindepth 1 -delete'
+          fi
+      - docker compose --file tests/stack/compose.yml down --volumes --remove-orphans
+      - rmdir "$KYNES_STACK_DATA" 2>/dev/null || true
+
+  test:stack:
+    desc: Run the end-to-end test of the issue's acceptance scenario against the local stack that `task stack:up` started
+    env: *stack-env
+    cmds:
+      - cargo test --locked --test stack -- --ignored
+
   lint:
     desc: Check the code and its formatting, changing nothing
     deps: [deps:ui]
