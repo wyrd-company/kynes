@@ -3,6 +3,10 @@ version: "3"
 # The same task name means the same thing in every repository: see the
 # repository standard, under Automation. `task check` runs everything CI runs.
 
+vars:
+  # The image `task build:image` builds and the local stack runs.
+  KYNES_IMAGE: '{{.KYNES_IMAGE | default "kynes:dev"}}'
+
 tasks:
   default:
     desc: List the tasks
@@ -49,6 +53,11 @@ tasks:
     deps: [build:ui]
     cmds:
       - cargo build --release --locked
+
+  build:image:
+    desc: Build the container image for this machine's architecture as KYNES_IMAGE (kynes:dev), with CARGO_BUILD_JOBS jobs if set
+    cmds:
+      - docker build --build-arg CARGO_BUILD_JOBS={{.CARGO_BUILD_JOBS | default "default"}} --tag {{.KYNES_IMAGE}} .
 
   dev:
     desc: Run the web interface with hot reload, proxying the service's paths to a local kynes (KYNES_URL)
