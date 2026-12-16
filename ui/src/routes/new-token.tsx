@@ -462,8 +462,9 @@ function OperatorChoice({
         </div>
       </div>
       <p id={`${id}-hint`} className="text-muted-foreground mt-2 text-sm">
-        Adds the grant <code className="font-mono">operator = {operator || "your handle"}</code>: the holder may make
-        the decisions it would otherwise bring to you, as you would make them.
+        Adds the grant <code className="font-mono">operator = {operator || "your handle"}</code>: the holder works for
+        you. It may register you as the operator for its commits and pushes, and act on your behalf within the token's
+        other grants and directives. It still brings you the decisions it would otherwise bring you.
       </p>
       <FieldError error={error} />
     </fieldset>
