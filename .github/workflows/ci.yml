@@ -60,6 +60,17 @@ jobs:
       - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e  # v2.2.0
       - run: task test:openbao
 
+  # The release scripts: the formula, rendered from sample checksums and checked with Homebrew's own style and audit, and the guard that decides which tags release. Homebrew is installed on the runner but not on its path.
+  release-scripts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e  # v2.2.0
+      - run: echo /home/linuxbrew/.linuxbrew/bin >>"$GITHUB_PATH"
+      - run: task test:release
+
   # The container image, built as a release builds it but not pushed, and the end-to-end test of the acceptance scenario against the local stack that runs it. It needs Docker, so it is not part of `task check`.
   image:
     runs-on: ubuntu-latest
