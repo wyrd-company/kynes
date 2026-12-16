@@ -1,0 +1,689 @@
+openapi: 3.1.0
+info:
+  title: Kynes HTTP interface
+  version: 0.1.0
+  description: >-
+    The raw definition of the interface that `docs/specifications/http-api.yml` specifies: every route, request and response. The test suite fails when a route the service serves, or the shape of a request or response it exchanges, differs from this document.
+
+    Requests and responses are JSON with kebab-case field names, and every time is RFC 3339 in UTC to the second. Every error is an `Error` object whose `code` names the kind of error and whose `message` is a sentence a person can act on. A path under `/api/` that is not listed here answers 404 `not-found`, and a listed path called with another method answers 405 `method-not-allowed`. Any other path is the web interface, which is not part of this document.
+
+    Sessions. Signing in sets the cookie `kynes_session`: HTTP-only, `SameSite=Lax`, `Path=/`, `Secure` when the public URL is HTTPS, and valid for 12 hours. It holds the operator's handle and its expiry, signed and encrypted with the configured cookie key, so the service keeps no session state and changing the key signs every operator out. An endpoint marked with the `session` scheme answers 401 `signed-out` without a valid session.
+
+    Changing requests. A request to `/api/` or `/auth/logout` whose method is not GET is accepted only from the service's own origin and only with a JSON body: its `Origin` header must equal the origin of the configured public URL, or it answers 403 `cross-origin`, and its `Content-Type` must be `application/json`, or it answers 415 `not-json`. A request that changes state but takes no input sends `Content-Type: application/json` with an empty body or `{}`. On a session endpoint these checks follow the session check, so a request without a session answers 401 first.
+servers:
+  - url: /
+tags:
+  - name: public
+    description: Public data, for any client and without credentials.
+  - name: sign-in
+    description: Signing in through the configured OpenID Connect provider and signing out.
+  - name: session
+    description: The signed-in operator's key, tokens and the shared grant names, for the web interface.
+paths:
+  /healthz:
+    get:
+      operationId: health
+      tags: [public]
+      summary: Report that the service is up.
+      responses:
+        "200":
+          description: The service is up.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /api/public/operators:
+    get:
+      operationId: listOperators
+      tags: [public]
+      summary: List every operator that has a keypair.
+      responses:
+        "200":
+          description: Every operator with a keypair, by handle in ascending order.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperatorList"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/public/operators/{operator}:
+    get:
+      operationId: getOperator
+      tags: [public]
+      summary: Return one operator's public key.
+      parameters:
+        - name: operator
+          in: path
+          required: true
+          description: The operator's handle.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The operator and their public key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operator"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/public/revocations:
+    get:
+      operationId: listRevocations
+      tags: [public]
+      summary: Return the revoked list.
+      responses:
+        "200":
+          description: The revocation identifiers of revoked tokens that have not yet expired. A token without an expiry stays on the list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Revocations"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /auth/login:
+    get:
+      operationId: signIn
+      tags: [sign-in]
+      summary: Start signing in.
+      description: Starts the OpenID Connect authorization code flow with PKCE and sends the browser to the provider.
+      responses:
+        "303":
+          description: The browser is sent to the provider's authorization endpoint.
+          headers:
+            Location:
+              description: The provider's authorization URL for this sign-in.
+              schema:
+                type: string
+  /auth/callback:
+    get:
+      operationId: completeSignIn
+      tags: [sign-in]
+      summary: Complete signing in.
+      description: The provider sends the browser here. The operator's handle is the value of the configured claim, `operator` by default, from the ID token or the user-info response. A sign-in without that claim, or with a value that is not a valid handle, is refused and starts no session.
+      parameters:
+        - name: code
+          in: query
+          required: false
+          description: The authorization code.
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: false
+          description: The state the sign-in was started with.
+          schema:
+            type: string
+        - name: error
+          in: query
+          required: false
+          description: The provider's error, when it did not authorize.
+          schema:
+            type: string
+      responses:
+        "303":
+          description: On success the session cookie is set and the browser is sent to `/`. On refusal the browser is sent to `/sign-in?refused=<reason>`, where the web interface says why, with the reason `missing-claim`, `invalid-handle` or `failed`.
+          headers:
+            Location:
+              description: Where the browser goes next.
+              schema:
+                type: string
+            Set-Cookie:
+              description: The session cookie, on success.
+              schema:
+                type: string
+  /auth/logout:
+    post:
+      operationId: signOut
+      tags: [sign-in]
+      summary: End the session, if there is one.
+      requestBody:
+        $ref: "#/components/requestBodies/Empty"
+      responses:
+        "204":
+          description: The session cookie is cleared.
+          headers:
+            Set-Cookie:
+              description: Clears the session cookie.
+              schema:
+                type: string
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "415":
+          $ref: "#/components/responses/NotJson"
+  /api/me:
+    get:
+      operationId: me
+      tags: [session]
+      summary: Return the signed-in operator and their public key.
+      security:
+        - session: []
+      responses:
+        "200":
+          description: The operator, whether they have a keypair, and their public key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/key:
+    post:
+      operationId: createKeypair
+      tags: [session]
+      summary: Create the operator's keypair.
+      description: Generates an Ed25519 keypair, stores the private key in OpenBao and returns the public key. The private key never appears in a response.
+      security:
+        - session: []
+      requestBody:
+        $ref: "#/components/requestBodies/Empty"
+      responses:
+        "201":
+          description: The keypair was created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operator"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "409":
+          description: "`keypair-exists`: the operator already has a keypair."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/tokens:
+    get:
+      operationId: listTokens
+      tags: [session]
+      summary: List the operator's tokens.
+      security:
+        - session: []
+      parameters:
+        - name: state
+          in: query
+          required: false
+          description: "`live` (the default) lists tokens that are neither expired nor revoked; `all` lists every token."
+          schema:
+            type: string
+            enum: [live, all]
+            default: live
+      responses:
+        "200":
+          description: The operator's tokens, the most recently issued first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        default:
+          $ref: "#/components/responses/Unavailable"
+    post:
+      operationId: createToken
+      tags: [session]
+      summary: Sign a token and store it.
+      description: Signs the request with the operator's private key, as the preview showed it, and stores the token. The service fills in the issuer and the issue time.
+      security:
+        - session: []
+      requestBody:
+        $ref: "#/components/requestBodies/TokenRequest"
+      responses:
+        "201":
+          description: The signed token, as it is stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenEntry"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "409":
+          description: "`no-keypair`: the operator has no keypair yet."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/tokens/preview:
+    post:
+      operationId: previewToken
+      tags: [session]
+      summary: Show the authority block a request would sign.
+      description: Checks the request as signing does and returns the authority block as Datalog text for the operator to read. It signs and stores nothing, and needs no keypair.
+      security:
+        - session: []
+      requestBody:
+        $ref: "#/components/requestBodies/TokenRequest"
+      responses:
+        "200":
+          description: The authority block.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Preview"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/tokens/{id}:
+    get:
+      operationId: getToken
+      tags: [session]
+      summary: Return one of the operator's tokens.
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/TokenId"
+      responses:
+        "200":
+          description: The token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenEntry"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/tokens/{id}/revoke:
+    post:
+      operationId: revokeToken
+      tags: [session]
+      summary: Revoke one of the operator's tokens.
+      description: Adds the token's revocation identifier to the revoked list, which rejects it and every token delegated from it. Revoking a revoked token changes nothing and is not an error.
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/TokenId"
+      requestBody:
+        $ref: "#/components/requestBodies/Empty"
+      responses:
+        "200":
+          description: The token, revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenEntry"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/grant-names:
+    get:
+      operationId: getGrantNames
+      tags: [session]
+      summary: Return the grant names offered in the token form.
+      description: One list shared by every operator. It starts as `merge` and `release`.
+      security:
+        - session: []
+      responses:
+        "200":
+          description: The grant names, in the order they are offered.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GrantNames"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        default:
+          $ref: "#/components/responses/Unavailable"
+    put:
+      operationId: setGrantNames
+      tags: [session]
+      summary: Replace the grant names offered in the token form.
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GrantNames"
+      responses:
+        "200":
+          description: The list as it is now stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GrantNames"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        default:
+          $ref: "#/components/responses/Unavailable"
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: kynes_session
+      description: The session cookie that signing in sets.
+  parameters:
+    TokenId:
+      name: id
+      in: path
+      required: true
+      description: The token's id. A token of another operator is not found.
+      schema:
+        type: string
+  requestBodies:
+    Empty:
+      description: No input. The body is empty or `{}`, sent as `application/json`.
+      required: false
+      content:
+        application/json:
+          schema:
+            type: object
+            maxProperties: 0
+    TokenRequest:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/TokenRequest"
+  responses:
+    BadRequest:
+      description: "`bad-request`: the body is not JSON, or a query parameter has a value this document does not list."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    SignedOut:
+      description: "`signed-out`: there is no valid session."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    CrossOrigin:
+      description: "`cross-origin`: the `Origin` header is missing or is not the service's own origin."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: "`not-found`: there is no such operator or token, or the token is another operator's."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotJson:
+      description: "`not-json`: the `Content-Type` is not `application/json`."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Invalid:
+      description: "`invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `expires-at`, and `message` says why."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unavailable:
+      description: "`custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `internal` (500): a fault in Kynes."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          description: The kind of error, in kebab-case.
+          type: string
+          pattern: "^[a-z]+(-[a-z]+)*$"
+        message:
+          description: What went wrong, as a sentence a person can act on.
+          type: string
+          minLength: 1
+        field:
+          description: For `invalid-request`, the request field that does not conform.
+          type: string
+    Health:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          const: ok
+    Handle:
+      description: An operator's handle.
+      type: string
+      pattern: "^[a-z0-9][a-z0-9-]*$"
+    PublicKey:
+      description: A Biscuit public key in the `ed25519/<hex>` form.
+      type: string
+      pattern: "^ed25519/[0-9a-f]{64}$"
+    Operator:
+      type: object
+      additionalProperties: false
+      required: [operator, public-key]
+      properties:
+        operator:
+          $ref: "#/components/schemas/Handle"
+        public-key:
+          $ref: "#/components/schemas/PublicKey"
+    OperatorList:
+      type: object
+      additionalProperties: false
+      required: [operators]
+      properties:
+        operators:
+          type: array
+          items:
+            $ref: "#/components/schemas/Operator"
+    Revocations:
+      type: object
+      additionalProperties: false
+      required: [revoked]
+      properties:
+        revoked:
+          description: Revocation identifiers of authority blocks, in lower-case hexadecimal.
+          type: array
+          items:
+            type: string
+            pattern: "^[0-9a-f]+$"
+    Me:
+      type: object
+      additionalProperties: false
+      required: [operator, has-keypair, public-key]
+      properties:
+        operator:
+          $ref: "#/components/schemas/Handle"
+        has-keypair:
+          type: boolean
+        public-key:
+          description: The operator's public key, or null when they have no keypair.
+          oneOf:
+            - $ref: "#/components/schemas/PublicKey"
+            - type: "null"
+    Subject:
+      description: The identity a token is issued to, as `docs/specifications/token.yml` defines identities.
+      type: object
+      additionalProperties: false
+      required: [kind, id]
+      properties:
+        kind:
+          enum: [t3-thread, dagu-workflow, dagu-run, other]
+        id:
+          description: Not empty. A `dagu-run` id is `<DAG name>/<run id>` with neither part empty.
+          type: string
+          minLength: 1
+    OperatorChoice:
+      description: The grant `operator=<handle>` of the signing operator.
+      type: object
+      additionalProperties: false
+      required: [delegable]
+      properties:
+        delegable:
+          type: boolean
+    GrantName:
+      description: A grant name. `operator` is set only with `operator-choice`.
+      type: string
+      pattern: "^[a-z0-9][a-z0-9-]*$"
+      not:
+        const: operator
+    GrantRow:
+      type: object
+      additionalProperties: false
+      required: [name, value, delegable]
+      properties:
+        name:
+          $ref: "#/components/schemas/GrantName"
+        value:
+          type: string
+          minLength: 1
+        delegable:
+          type: boolean
+    TokenRequest:
+      description: What an operator asks to sign. Besides this schema, the same grant may not be given twice, and `expires-at` must be in the future.
+      type: object
+      additionalProperties: false
+      required: [label, subject]
+      properties:
+        label:
+          description: The operator's name for the token.
+          type: string
+          minLength: 1
+          maxLength: 200
+        subject:
+          $ref: "#/components/schemas/Subject"
+        operator-choice:
+          description: The operator choice, or absent or null to leave it out.
+          oneOf:
+            - $ref: "#/components/schemas/OperatorChoice"
+            - type: "null"
+        grants:
+          description: The grants, none when absent.
+          type: array
+          items:
+            $ref: "#/components/schemas/GrantRow"
+        directives:
+          description: Rules of engagement in prose, none when absent.
+          type: array
+          items:
+            type: string
+            minLength: 1
+        expires-at:
+          description: When the token expires, or absent or null for no expiry.
+          oneOf:
+            - type: string
+              format: date-time
+            - type: "null"
+    TokenEntry:
+      description: A stored token. `state` is `revoked` once revoked, otherwise `expired` once its expiry has passed, otherwise `live`.
+      type: object
+      additionalProperties: false
+      required: [id, label, subject, operator-choice, grants, directives, issued-at, expires-at, revoked-at, state, token]
+      properties:
+        id:
+          type: string
+          pattern: "^[0-9a-f]{32}$"
+        label:
+          type: string
+        subject:
+          $ref: "#/components/schemas/Subject"
+        operator-choice:
+          oneOf:
+            - $ref: "#/components/schemas/OperatorChoice"
+            - type: "null"
+        grants:
+          type: array
+          items:
+            $ref: "#/components/schemas/GrantRow"
+        directives:
+          type: array
+          items:
+            type: string
+        issued-at:
+          type: string
+          format: date-time
+        expires-at:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: "null"
+        revoked-at:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: "null"
+        state:
+          enum: [live, expired, revoked]
+        token:
+          description: The token in its wire form, to copy again.
+          type: string
+          pattern: "^kynes\\.[a-z0-9][a-z0-9-]*\\.[A-Za-z0-9_=-]+$"
+    TokenList:
+      type: object
+      additionalProperties: false
+      required: [tokens]
+      properties:
+        tokens:
+          type: array
+          items:
+            $ref: "#/components/schemas/TokenEntry"
+    Preview:
+      type: object
+      additionalProperties: false
+      required: [datalog]
+      properties:
+        datalog:
+          description: The authority block as Datalog text, each string escaped so it reads back as the same facts.
+          type: string
+    GrantNames:
+      type: object
+      additionalProperties: false
+      required: [names]
+      properties:
+        names:
+          type: array
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/GrantName"
