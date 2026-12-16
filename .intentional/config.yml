@@ -1,0 +1,42 @@
+$schema: https://intentional.foo/schemas/0.2/config
+contract: contract-2
+settings:
+  internal-dependency-bump: patch
+discovery:
+  managed-paths:
+    - detector: cargo-package
+      path: Cargo.toml
+      release-unit: kynes
+  excluded-paths:
+    - detector: npm-package
+      path: ui/package.json
+      evidence-digest: sha256:d87e49e598133f6a6b8442346220e2f34082fdc12562e41144f5a56f280a9a59
+release-units:
+  kynes:
+    path: .
+    projections:
+      - adapter: cargo
+        file: Cargo.toml
+        mode: committed
+      - adapter: yaml
+        file: docs/user/docs.yml
+        mode: committed
+        pointer: /products/kynes/version
+    tags:
+      primary:
+        role: primary
+        template: '{version}'
+  kynes-docs:
+    path: docs/user
+    depends-on:
+      - kynes
+    release-record: none
+    projections:
+      - adapter: yaml
+        file: docs.yml
+        mode: committed
+        pointer: /products/kynes/docs-version
+    tags:
+      primary:
+        role: primary
+        template: '{id}@{version}'
