@@ -829,3 +829,13 @@ fn a_delegation_block_holds_only_delegation_content() {
     assert_eq!(verify(&scoped, &chain.context(NOW, "t3-thread:helper")).reason, Some(Reason::Malformed));
     assert_eq!(chain.grants(&append(token.as_str(), base), "t3-thread:helper"), ["a=1"]);
 }
+
+#[test]
+fn the_operator_of_a_token_is_the_handle_in_its_wire_form() {
+    let chain = Chain::new();
+    assert_eq!(operator_of(chain.issue().as_str()), Some("alice"));
+    assert_eq!(operator_of("kynes.alice.not-a-biscuit"), Some("alice"));
+    for text in ["kynes.alice", "biscuit.alice.En0KEwoE", "kynes.Alice.En0KEwoE", "kynes..En0KEwoE", ""] {
+        assert_eq!(operator_of(text), None, "{text:?}");
+    }
+}

@@ -601,6 +601,18 @@ pub fn verify(token: &str, context: &Context) -> Verification {
     examine(token, context).verification
 }
 
+/// The operator's handle in a token's wire form: whose public key the
+/// token needs. `None` when the text does not have the wire form. It says
+/// nothing about whether the token is valid.
+pub fn operator_of(token: &str) -> Option<&str> {
+    split_wire(token).map(|(operator, _)| operator)
+}
+
+/// `kynes.<operator>.<biscuit>` split into the operator and the Biscuit part.
+fn split_wire(token: &str) -> Option<(&str, &str)> {
+    token.strip_prefix("kynes.").and_then(|rest| rest.split_once('.')).filter(|(operator, _)| is_name(operator))
+}
+
 /// What [`delegate`] needs from a token that verified for its holder.
 struct Read {
     biscuit: Biscuit,
@@ -622,9 +634,7 @@ fn examine(token: &str, context: &Context) -> Examined {
     };
 
     // 1. The wire form, and the Biscuit part parses.
-    let Some((operator, encoded)) =
-        token.strip_prefix("kynes.").and_then(|rest| rest.split_once('.')).filter(|(operator, _)| is_name(operator))
-    else {
+    let Some((operator, encoded)) = split_wire(token) else {
         return fail(result, Reason::Malformed);
     };
     result.operator = Some(operator.to_owned());
