@@ -65,6 +65,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Operator"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
         default:
@@ -310,6 +312,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TokenEntry"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/SignedOut"
         "404":
@@ -335,6 +339,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TokenEntry"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/SignedOut"
         "403":
@@ -427,7 +433,7 @@ components:
             $ref: "#/components/schemas/TokenRequest"
   responses:
     BadRequest:
-      description: "`bad-request`: the body is not JSON, or a query parameter has a value this document does not list."
+      description: "`bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list."
       content:
         application/json:
           schema:

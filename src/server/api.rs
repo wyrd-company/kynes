@@ -6,8 +6,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{FromRequest, Path, RawQuery, Request, State};
+use axum::extract::{FromRequest, FromRequestParts, Path, RawQuery, Request, State};
 use axum::handler::Handler;
+use axum::http::request::Parts;
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, any};
@@ -148,6 +149,20 @@ fn without_position(error: &serde_json::Error) -> String {
     match text.rfind(" at line ") {
         Some(at) => text[..at].to_owned(),
         None => text,
+    }
+}
+
+/// The one parameter in a route's path. One that cannot be decoded is answered 400 `bad-request`.
+pub struct Segment(pub String);
+
+impl<S: Send + Sync> FromRequestParts<S> for Segment {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        let Path(segment) = Path::<String>::from_request_parts(parts, state)
+            .await
+            .map_err(|rejection| ApiError::bad_request(format!("The path could not be read: {}", rejection.body_text())))?;
+        Ok(Segment(segment))
     }
 }
 
@@ -332,7 +347,7 @@ async fn list_operators(State(service): State<Arc<Service>>) -> Result<Json<Valu
     Ok(Json(json!({ "operators": operators.iter().map(operator_body).collect::<Vec<_>>() })))
 }
 
-async fn get_operator(State(service): State<Arc<Service>>, Path(handle): Path<String>) -> Result<Json<Value>, ApiError> {
+async fn get_operator(State(service): State<Arc<Service>>, Segment(handle): Segment) -> Result<Json<Value>, ApiError> {
     match service.store().operator(&handle).await? {
         Some(record) => Ok(Json(operator_body(&record))),
         None => Err(ApiError::not_found(format!("No operator named {handle:?} has a keypair."))),
@@ -454,7 +469,7 @@ fn no_token() -> ApiError {
 async fn get_token(
     State(service): State<Arc<Service>>,
     Operator(operator): Operator,
-    Path(id): Path<String>,
+    Segment(id): Segment,
 ) -> Result<Json<TokenEntry>, ApiError> {
     let record = service.store().token(&operator, &id).await?.ok_or_else(no_token)?;
     Ok(Json(entry(record, service.now())?))
@@ -463,7 +478,7 @@ async fn get_token(
 async fn revoke_token(
     State(service): State<Arc<Service>>,
     Changing(operator): Changing,
-    Path(id): Path<String>,
+    Segment(id): Segment,
 ) -> Result<Json<TokenEntry>, ApiError> {
     let now = service.now();
     let record = service.store().revoke(&operator, &id, now.unix_timestamp()).await?.ok_or_else(no_token)?;

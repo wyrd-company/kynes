@@ -214,6 +214,18 @@ async fn an_unknown_path_or_method_is_answered_with_an_error_body() {
 }
 
 #[tokio::test]
+async fn a_path_parameter_that_cannot_be_decoded_is_answered_400() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    for (method, uri) in
+        [(Method::GET, "/api/public/operators/%FF"), (Method::GET, "/api/tokens/%FF"), (Method::POST, "/api/tokens/%FF/revoke")]
+    {
+        let answer = harness.call(method, uri, Some(&alice), None).await;
+        assert_eq!((answer.status, answer.code()), (StatusCode::BAD_REQUEST, "bad-request"), "{uri}: {}", answer.text);
+    }
+}
+
+#[tokio::test]
 async fn health_reports_the_service_is_up() {
     let answer = Harness::new().get("/healthz", None).await;
     assert_eq!((answer.status, answer.body), (StatusCode::OK, json!({ "status": "ok" })));
