@@ -541,19 +541,647 @@
     },
     {
       "examples": [
-        "kynes serve --listen 0.0.0.0:8080"
+        "kynes serve",
+        "kynes serve --config server.yml --listen-address 0.0.0.0:8080"
       ],
       "mode": "non-interactive",
       "name": "serve",
       "options": [
         {
-          "default": "127.0.0.1:8080",
-          "description": "The address to listen on",
+          "description": "Read this file in place of /etc/kynes/server.yml. Also `KYNES_CONFIG`",
+          "env-vars": [
+            "KYNES_CONFIG"
+          ],
           "flags": [
-            "--listen"
+            "--config",
+            "-c"
           ],
           "kind": "option",
-          "name": "listen",
+          "name": "config",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "A command whose standard output, trimmed, is the secret [server: KYNES_COOKIE_KEY_COMMAND]",
+          "env-vars": [
+            "KYNES_COOKIE_KEY_COMMAND"
+          ],
+          "flags": [
+            "--cookie-key-command"
+          ],
+          "kind": "option",
+          "name": "cookie-key-command",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "A file whose contents, less a trailing newline, are the secret [server: KYNES_COOKIE_KEY_FILE]",
+          "env-vars": [
+            "KYNES_COOKIE_KEY_FILE"
+          ],
+          "flags": [
+            "--cookie-key-file"
+          ],
+          "kind": "option",
+          "name": "cookie-key-file",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "How long `command` may run [server: KYNES_COOKIE_KEY_TIMEOUT]",
+          "env-vars": [
+            "KYNES_COOKIE_KEY_TIMEOUT"
+          ],
+          "flags": [
+            "--cookie-key-timeout"
+          ],
+          "kind": "option",
+          "name": "cookie-key-timeout",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The OpenBao server: an `http://` or `https://` URL, or `unix://` followed by the path of a Unix socket [server: KYNES_COOKIE_KEY_VAULT_ADDRESS]",
+          "env-vars": [
+            "KYNES_COOKIE_KEY_VAULT_ADDRESS"
+          ],
+          "flags": [
+            "--cookie-key-vault-address"
+          ],
+          "kind": "option",
+          "name": "cookie-key-vault-address",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "url"
+          }
+        },
+        {
+          "description": "A PEM file of the certificate authorities that an `https://` server's certificate is checked against, in place of the system's [server: KYNES_COOKIE_KEY_VAULT_CA_FILE]",
+          "env-vars": [
+            "KYNES_COOKIE_KEY_VAULT_CA_FILE"
+          ],
+          "flags": [
+            "--cookie-key-vault-ca-file"
+          ],
+          "kind": "option",
+          "name": "cookie-key-vault-ca-file",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "The key within the secret whose value is read [server: KYNES_COOKIE_KEY_VAULT_KEY]",
+          "env-vars": [
+            "KYNES_COOKIE_KEY_VAULT_KEY"
+          ],
+          "flags": [
+            "--cookie-key-vault-key"
+          ],
+          "kind": "option",
+          "name": "cookie-key-vault-key",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The mount path of the KV version 2 secrets engine [server: KYNES_COOKIE_KEY_VAULT_MOUNT]",
+          "env-vars": [
+            "KYNES_COOKIE_KEY_VAULT_MOUNT"
+          ],
+          "flags": [
+            "--cookie-key-vault-mount"
+          ],
+          "kind": "option",
+          "name": "cookie-key-vault-mount",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The OpenBao namespace, sent as `X-Vault-Namespace` [server: KYNES_COOKIE_KEY_VAULT_NAMESPACE]",
+          "env-vars": [
+            "KYNES_COOKIE_KEY_VAULT_NAMESPACE"
+          ],
+          "flags": [
+            "--cookie-key-vault-namespace"
+          ],
+          "kind": "option",
+          "name": "cookie-key-vault-namespace",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The secret's path under the mount [server: KYNES_COOKIE_KEY_VAULT_PATH]",
+          "env-vars": [
+            "KYNES_COOKIE_KEY_VAULT_PATH"
+          ],
+          "flags": [
+            "--cookie-key-vault-path"
+          ],
+          "kind": "option",
+          "name": "cookie-key-vault-path",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The mount path of the KV version 2 secrets engine [server: KYNES_KEY_CUSTODY_MOUNT]",
+          "env-vars": [
+            "KYNES_KEY_CUSTODY_MOUNT"
+          ],
+          "flags": [
+            "--key-custody-mount"
+          ],
+          "kind": "option",
+          "name": "key-custody-mount",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The path under the mount that Kynes keeps its keys beneath [server: KYNES_KEY_CUSTODY_PATH_PREFIX]",
+          "env-vars": [
+            "KYNES_KEY_CUSTODY_PATH_PREFIX"
+          ],
+          "flags": [
+            "--key-custody-path-prefix"
+          ],
+          "kind": "option",
+          "name": "key-custody-path-prefix",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The IP address and port the service listens on [server: KYNES_LISTEN_ADDRESS]",
+          "env-vars": [
+            "KYNES_LISTEN_ADDRESS"
+          ],
+          "flags": [
+            "--listen-address"
+          ],
+          "kind": "option",
+          "name": "listen-address",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The claim whose value is the operator's handle, read from the ID token or the user-info response [server: KYNES_OIDC_CLAIM]",
+          "env-vars": [
+            "KYNES_OIDC_CLAIM"
+          ],
+          "flags": [
+            "--oidc-claim"
+          ],
+          "kind": "option",
+          "name": "oidc-claim",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The client id registered for Kynes with the provider [server: KYNES_OIDC_CLIENT_ID]",
+          "env-vars": [
+            "KYNES_OIDC_CLIENT_ID"
+          ],
+          "flags": [
+            "--oidc-client-id"
+          ],
+          "kind": "option",
+          "name": "oidc-client-id",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "A command whose standard output, trimmed, is the secret [server: KYNES_OIDC_CLIENT_SECRET_COMMAND]",
+          "env-vars": [
+            "KYNES_OIDC_CLIENT_SECRET_COMMAND"
+          ],
+          "flags": [
+            "--oidc-client-secret-command"
+          ],
+          "kind": "option",
+          "name": "oidc-client-secret-command",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "A file whose contents, less a trailing newline, are the secret [server: KYNES_OIDC_CLIENT_SECRET_FILE]",
+          "env-vars": [
+            "KYNES_OIDC_CLIENT_SECRET_FILE"
+          ],
+          "flags": [
+            "--oidc-client-secret-file"
+          ],
+          "kind": "option",
+          "name": "oidc-client-secret-file",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "How long `command` may run [server: KYNES_OIDC_CLIENT_SECRET_TIMEOUT]",
+          "env-vars": [
+            "KYNES_OIDC_CLIENT_SECRET_TIMEOUT"
+          ],
+          "flags": [
+            "--oidc-client-secret-timeout"
+          ],
+          "kind": "option",
+          "name": "oidc-client-secret-timeout",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The OpenBao server: an `http://` or `https://` URL, or `unix://` followed by the path of a Unix socket [server: KYNES_OIDC_CLIENT_SECRET_VAULT_ADDRESS]",
+          "env-vars": [
+            "KYNES_OIDC_CLIENT_SECRET_VAULT_ADDRESS"
+          ],
+          "flags": [
+            "--oidc-client-secret-vault-address"
+          ],
+          "kind": "option",
+          "name": "oidc-client-secret-vault-address",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "url"
+          }
+        },
+        {
+          "description": "A PEM file of the certificate authorities that an `https://` server's certificate is checked against, in place of the system's [server: KYNES_OIDC_CLIENT_SECRET_VAULT_CA_FILE]",
+          "env-vars": [
+            "KYNES_OIDC_CLIENT_SECRET_VAULT_CA_FILE"
+          ],
+          "flags": [
+            "--oidc-client-secret-vault-ca-file"
+          ],
+          "kind": "option",
+          "name": "oidc-client-secret-vault-ca-file",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "The key within the secret whose value is read [server: KYNES_OIDC_CLIENT_SECRET_VAULT_KEY]",
+          "env-vars": [
+            "KYNES_OIDC_CLIENT_SECRET_VAULT_KEY"
+          ],
+          "flags": [
+            "--oidc-client-secret-vault-key"
+          ],
+          "kind": "option",
+          "name": "oidc-client-secret-vault-key",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The mount path of the KV version 2 secrets engine [server: KYNES_OIDC_CLIENT_SECRET_VAULT_MOUNT]",
+          "env-vars": [
+            "KYNES_OIDC_CLIENT_SECRET_VAULT_MOUNT"
+          ],
+          "flags": [
+            "--oidc-client-secret-vault-mount"
+          ],
+          "kind": "option",
+          "name": "oidc-client-secret-vault-mount",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The OpenBao namespace, sent as `X-Vault-Namespace` [server: KYNES_OIDC_CLIENT_SECRET_VAULT_NAMESPACE]",
+          "env-vars": [
+            "KYNES_OIDC_CLIENT_SECRET_VAULT_NAMESPACE"
+          ],
+          "flags": [
+            "--oidc-client-secret-vault-namespace"
+          ],
+          "kind": "option",
+          "name": "oidc-client-secret-vault-namespace",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The secret's path under the mount [server: KYNES_OIDC_CLIENT_SECRET_VAULT_PATH]",
+          "env-vars": [
+            "KYNES_OIDC_CLIENT_SECRET_VAULT_PATH"
+          ],
+          "flags": [
+            "--oidc-client-secret-vault-path"
+          ],
+          "kind": "option",
+          "name": "oidc-client-secret-vault-path",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The provider's issuer URL [server: KYNES_OIDC_ISSUER_URL]",
+          "env-vars": [
+            "KYNES_OIDC_ISSUER_URL"
+          ],
+          "flags": [
+            "--oidc-issuer-url"
+          ],
+          "kind": "option",
+          "name": "oidc-issuer-url",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "url"
+          }
+        },
+        {
+          "description": "The scopes requested at sign-in [server: KYNES_OIDC_SCOPES]",
+          "env-vars": [
+            "KYNES_OIDC_SCOPES"
+          ],
+          "flags": [
+            "--oidc-scopes"
+          ],
+          "kind": "option",
+          "name": "oidc-scopes",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The URL operators open the service at [server: KYNES_PUBLIC_URL]",
+          "env-vars": [
+            "KYNES_PUBLIC_URL"
+          ],
+          "flags": [
+            "--public-url"
+          ],
+          "kind": "option",
+          "name": "public-url",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "url"
+          }
+        },
+        {
+          "description": "The directory that holds the service's state, `kynes.db` [server: KYNES_STATE_DIR]",
+          "env-vars": [
+            "KYNES_STATE_DIR"
+          ],
+          "flags": [
+            "--state-dir"
+          ],
+          "kind": "option",
+          "name": "state-dir",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "The OpenBao server: an `http://` or `https://` URL, or `unix://` followed by the path of a Unix socket [server: KYNES_VAULT_ADDRESS]",
+          "env-vars": [
+            "KYNES_VAULT_ADDRESS"
+          ],
+          "flags": [
+            "--vault-address"
+          ],
+          "kind": "option",
+          "name": "vault-address",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "url"
+          }
+        },
+        {
+          "description": "[server: KYNES_VAULT_AUTH_MODE]",
+          "env-vars": [
+            "KYNES_VAULT_AUTH_MODE"
+          ],
+          "flags": [
+            "--vault-auth-mode"
+          ],
+          "kind": "option",
+          "name": "vault-auth-mode",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "A command whose standard output, trimmed, is the secret [server: KYNES_VAULT_AUTH_TOKEN_COMMAND]",
+          "env-vars": [
+            "KYNES_VAULT_AUTH_TOKEN_COMMAND"
+          ],
+          "flags": [
+            "--vault-auth-token-command"
+          ],
+          "kind": "option",
+          "name": "vault-auth-token-command",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "A file whose contents, less a trailing newline, are the secret [server: KYNES_VAULT_AUTH_TOKEN_FILE]",
+          "env-vars": [
+            "KYNES_VAULT_AUTH_TOKEN_FILE"
+          ],
+          "flags": [
+            "--vault-auth-token-file"
+          ],
+          "kind": "option",
+          "name": "vault-auth-token-file",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "How long `command` may run [server: KYNES_VAULT_AUTH_TOKEN_TIMEOUT]",
+          "env-vars": [
+            "KYNES_VAULT_AUTH_TOKEN_TIMEOUT"
+          ],
+          "flags": [
+            "--vault-auth-token-timeout"
+          ],
+          "kind": "option",
+          "name": "vault-auth-token-timeout",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "The mount path of the AppRole auth method [server: KYNES_VAULT_AUTH_MOUNT]",
+          "env-vars": [
+            "KYNES_VAULT_AUTH_MOUNT"
+          ],
+          "flags": [
+            "--vault-auth-mount"
+          ],
+          "kind": "option",
+          "name": "vault-auth-mount",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "[server: KYNES_VAULT_AUTH_ROLE_ID]",
+          "env-vars": [
+            "KYNES_VAULT_AUTH_ROLE_ID"
+          ],
+          "flags": [
+            "--vault-auth-role-id"
+          ],
+          "kind": "option",
+          "name": "vault-auth-role-id",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "A command whose standard output, trimmed, is the secret [server: KYNES_VAULT_AUTH_SECRET_ID_COMMAND]",
+          "env-vars": [
+            "KYNES_VAULT_AUTH_SECRET_ID_COMMAND"
+          ],
+          "flags": [
+            "--vault-auth-secret-id-command"
+          ],
+          "kind": "option",
+          "name": "vault-auth-secret-id-command",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "A file whose contents, less a trailing newline, are the secret [server: KYNES_VAULT_AUTH_SECRET_ID_FILE]",
+          "env-vars": [
+            "KYNES_VAULT_AUTH_SECRET_ID_FILE"
+          ],
+          "flags": [
+            "--vault-auth-secret-id-file"
+          ],
+          "kind": "option",
+          "name": "vault-auth-secret-id-file",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "How long `command` may run [server: KYNES_VAULT_AUTH_SECRET_ID_TIMEOUT]",
+          "env-vars": [
+            "KYNES_VAULT_AUTH_SECRET_ID_TIMEOUT"
+          ],
+          "flags": [
+            "--vault-auth-secret-id-timeout"
+          ],
+          "kind": "option",
+          "name": "vault-auth-secret-id-timeout",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "A PEM file of the certificate authorities that an `https://` server's certificate is checked against, in place of the system's [server: KYNES_VAULT_CA_FILE]",
+          "env-vars": [
+            "KYNES_VAULT_CA_FILE"
+          ],
+          "flags": [
+            "--vault-ca-file"
+          ],
+          "kind": "option",
+          "name": "vault-ca-file",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "The OpenBao namespace, sent as `X-Vault-Namespace` [server: KYNES_VAULT_NAMESPACE]",
+          "env-vars": [
+            "KYNES_VAULT_NAMESPACE"
+          ],
+          "flags": [
+            "--vault-namespace"
+          ],
+          "kind": "option",
+          "name": "vault-namespace",
           "repeatable": false,
           "required": false,
           "value": {
@@ -576,15 +1204,15 @@
         "exit-codes": [
           {
             "code": 0,
-            "meaning": "The service stopped cleanly."
+            "meaning": "The service stopped cleanly on an interrupt or terminate signal."
           },
           {
             "code": 1,
-            "meaning": "The service could not start or failed."
+            "meaning": "The service could not start, because the state directory, the cookie key or OpenBao is not usable or the address cannot be bound, or it failed; the reason is on standard error."
           },
           {
             "code": 2,
-            "meaning": "The command line is wrong."
+            "meaning": "The command line or the configuration is wrong."
           }
         ],
         "modes": [
@@ -594,7 +1222,7 @@
           }
         ]
       },
-      "summary": "Run the service. For now it serves only the embedded web interface"
+      "summary": "Run the service from the server configuration"
     },
     {
       "mode": "non-interactive",

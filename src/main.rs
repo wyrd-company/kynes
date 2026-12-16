@@ -4,7 +4,7 @@ use kynes::cli::{self, Cli, Command};
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let code = match Cli::parse().command {
-        Command::Serve { listen } => return kynes::server::serve(&listen).await,
+        Command::Serve(args) => cli::serve::run(args).await,
         Command::Config { command } => cli::config::run(command),
         Command::Verify(args) => cli::holder::verify(args).await,
         Command::Attenuate(args) => cli::holder::attenuate(args).await,

@@ -9,6 +9,7 @@ use clap::{Args, Parser, Subcommand};
 pub mod config;
 pub mod holder;
 mod render;
+pub mod serve;
 pub mod spec;
 
 /// Kynes: a delegated security system.
@@ -37,13 +38,9 @@ pub enum Command {
     /// Print the agent skill that ships with this version of Kynes.
     #[command(after_long_help = help_tail(&["skill"]))]
     Skill,
-    /// Run the service. For now it serves only the embedded web interface.
+    /// Run the service from the server configuration.
     #[command(after_long_help = help_tail(&["serve"]))]
-    Serve {
-        /// The address to listen on.
-        #[arg(long, default_value = "127.0.0.1:8080")]
-        listen: String,
-    },
+    Serve(serve::ServeArgs),
     /// Check or print the client's or the service's configuration.
     Config {
         #[command(subcommand)]
@@ -94,7 +91,17 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
     ),
     (&["whoami"], &[(0, "The identities were printed; there may be none."), (2, "The command line is wrong.")]),
     (&["skill"], &[(0, "The skill was printed."), (2, "The command line is wrong.")]),
-    (&["serve"], &[(0, "The service stopped cleanly."), (1, "The service could not start or failed."), (2, "The command line is wrong.")]),
+    (
+        &["serve"],
+        &[
+            (0, "The service stopped cleanly on an interrupt or terminate signal."),
+            (
+                1,
+                "The service could not start, because the state directory, the cookie key or OpenBao is not usable or the address cannot be bound, or it failed; the reason is on standard error.",
+            ),
+            (2, "The command line or the configuration is wrong."),
+        ],
+    ),
     (&["config", "validate"], &[(0, "The configuration is valid."), (2, "The command line or the configuration is wrong.")]),
     (&["config", "show"], &[(0, "The configuration was printed."), (2, "The command line or the configuration is wrong.")]),
 ];
@@ -112,7 +119,7 @@ pub const EXAMPLES: &[(CommandPath, &[&str])] = &[
     (&["attenuate"], &["new_token=$(KYNES_TOKEN=\"$token\" kynes attenuate --to t3-thread:9a2e --keep merge=wyrd-company/kynes --ttl 2h)"]),
     (&["whoami"], &["kynes whoami"]),
     (&["skill"], &["kynes skill > SKILL.md"]),
-    (&["serve"], &["kynes serve --listen 0.0.0.0:8080"]),
+    (&["serve"], &["kynes serve", "kynes serve --config server.yml --listen-address 0.0.0.0:8080"]),
     (&["config", "validate"], &["kynes config validate --mode client"]),
     (&["config", "show"], &["kynes config show --mode server --json"]),
 ];
