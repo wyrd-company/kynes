@@ -75,8 +75,8 @@ You can pass on a grant only when you hold it and it is marked "may be passed on
 **A T3 Code thread** has its id only once it is started, so work in this order:
 
 1. Start the thread, and tell it a token is coming before it acts on the work.
-2. Run `kynes attenuate --to t3-thread:<its thread id>`, with the id the thread tools returned when you started it.
-3. Send the thread the new token in a message, with what the work is and that it can run `kynes skill` to learn how to verify it. The thread's own conversation is the channel for this: the recipient must be able to verify the token again later, so give it the token itself and do not take it back. If you pass it in a file instead, the file is the recipient's to keep: do not delete it.
+2. Run `kynes attenuate --to t3-thread:<its thread id>`, with the id the thread tools returned when you started it, exactly as they returned it: keep any `thread:` or other colons in it. For the id `thread:delegated-task:abc`, the recipient is `t3-thread:thread:delegated-task:abc`.
+3. Send the thread the new token in a message, with what the work is, the service's address, and that it can run `kynes skill` to learn how to verify it. The thread's own conversation is the channel for this: the recipient must be able to verify the token again later, so give it the token itself and do not take it back. If you pass it in a file instead, the file is the recipient's to keep: do not delete it.
 
 **A Dagu workflow**: `--to dagu-workflow:<DAG name>` lets every run of that DAG hold the token, and `--to dagu-run:<DAG name>/<run id>` one run only. Give the token to its steps in `KYNES_TOKEN`, where they can verify it each time they run.
 
