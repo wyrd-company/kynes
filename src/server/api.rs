@@ -20,6 +20,7 @@ use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 
 use super::Service;
+use super::auth::sign_in;
 use super::auth::{Changing, Operator};
 use super::custody::SignError;
 use super::store::{OperatorRecord, StoreError, TokenRecord};
@@ -309,6 +310,9 @@ fn routes() -> Routes {
         .get("/api/public/operators", list_operators)
         .get("/api/public/operators/{operator}", get_operator)
         .get("/api/public/revocations", list_revocations)
+        .get("/auth/login", sign_in::login)
+        .get("/auth/callback", sign_in::callback)
+        .post("/auth/logout", sign_in::logout)
         .get("/api/me", me)
         .post("/api/key", create_keypair)
         .get("/api/tokens", list_tokens)

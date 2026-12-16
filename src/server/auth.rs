@@ -2,7 +2,11 @@
 //!
 //! A session is a cookie that holds the operator's handle and its expiry, sealed with AES-256-GCM under a key derived from the configured cookie key, so the service keeps no session state. The cookie key is read each time it is needed, so a rotated key takes effect without a restart and signs every operator out.
 //!
+//! Signing in through the OpenID Connect provider is in [`sign_in`].
+//!
 //! [`Sessions::start`] is the one way a session begins: the sign-in callback calls it once the provider has named the operator, and tests call it to act as a signed-in operator. The extractors [`Operator`] and [`Changing`] give a handler the signed-in operator's handle.
+
+pub mod sign_in;
 
 use std::fmt;
 use std::sync::Arc;
@@ -142,6 +146,11 @@ impl Sessions {
     /// The `Set-Cookie` header that ends a session.
     pub fn end(&self) -> HeaderValue {
         HeaderValue::from_str(&format!("{COOKIE}=; {}; Max-Age=0", self.attributes())).expect("the cookie attributes are ASCII")
+    }
+
+    /// Whether cookies are `Secure`, because the public URL is HTTPS.
+    pub fn is_secure(&self) -> bool {
+        self.secure
     }
 
     fn attributes(&self) -> &'static str {

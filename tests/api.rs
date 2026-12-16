@@ -178,9 +178,7 @@ fn public_key(text: &str) -> PublicKey {
 #[tokio::test]
 async fn the_service_serves_the_routes_of_the_openapi_document() {
     let harness = Harness::new();
-    // Sign-in is the next task's; remove each route here as it is served.
-    let not_yet_served = BTreeSet::from(["GET /auth/login".to_owned(), "GET /auth/callback".to_owned(), "POST /auth/logout".to_owned()]);
-    let documented: BTreeSet<String> = harness.openapi.endpoints().difference(&not_yet_served).cloned().collect();
+    let documented: BTreeSet<String> = harness.openapi.endpoints();
     let served: BTreeSet<String> = api::endpoints().iter().map(|(method, path)| format!("{method} {path}")).collect();
     assert_eq!(served, documented);
 
@@ -201,7 +199,7 @@ async fn an_unknown_path_or_method_is_answered_with_an_error_body() {
     let session = harness.sign_in("alice").await;
     let unknown = harness.get("/api/nothing/here", Some(&session)).await;
     assert_eq!((unknown.status, unknown.code()), (StatusCode::NOT_FOUND, "not-found"));
-    for path in harness.openapi.path_templates().iter().filter(|path| !path.starts_with("/auth/")) {
+    for path in harness.openapi.path_templates() {
         let uri = path.replace("{operator}", "alice").replace("{id}", "x");
         for method in [Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::PATCH] {
             if harness.openapi.endpoints().contains(&format!("{method} {path}")) {

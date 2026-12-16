@@ -17,6 +17,7 @@ use tokio::net::TcpListener;
 
 use crate::config::ServerConfig;
 use auth::Sessions;
+use auth::sign_in::SignIn;
 use custody::{Custody, OpenBao};
 use store::Store;
 
@@ -28,19 +29,29 @@ pub struct Service {
     store: Store,
     custody: Arc<dyn Custody>,
     sessions: Sessions,
+    sign_in: Option<SignIn>,
     clock: Clock,
 }
 
 impl fmt::Debug for Service {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Service").field("store", &self.store).field("sessions", &self.sessions).finish_non_exhaustive()
+        f.debug_struct("Service")
+            .field("store", &self.store)
+            .field("sessions", &self.sessions)
+            .field("sign_in", &self.sign_in)
+            .finish_non_exhaustive()
     }
 }
 
 impl Service {
     /// A service on the system clock.
     pub fn new(store: Store, custody: Arc<dyn Custody>, sessions: Sessions) -> Service {
-        Service { store, custody, sessions, clock: Arc::new(OffsetDateTime::now_utc) }
+        Service { store, custody, sessions, sign_in: None, clock: Arc::new(OffsetDateTime::now_utc) }
+    }
+
+    /// The same service, signing operators in through an OpenID Connect provider. Without it, `/auth/login` refuses every sign-in as `failed`.
+    pub fn with_sign_in(self, sign_in: SignIn) -> Service {
+        Service { sign_in: Some(sign_in), ..self }
     }
 
     /// The same service on another clock.
@@ -58,6 +69,10 @@ impl Service {
 
     pub fn sessions(&self) -> &Sessions {
         &self.sessions
+    }
+
+    pub fn sign_in(&self) -> Option<&SignIn> {
+        self.sign_in.as_ref()
     }
 
     /// The current time to the second, which is as precise as a token's times are.
@@ -95,7 +110,8 @@ pub async fn start(config: &ServerConfig) -> Result<Service, ServeError> {
     sessions.check_key().await.map_err(|error| ServeError(error.to_string()))?;
     let custody = OpenBao::new(config.vault.clone(), config.key_custody.clone());
     custody.check().await.map_err(|error| ServeError(format!("OpenBao is not usable: {error}")))?;
-    Ok(Service::new(store, Arc::new(custody), sessions))
+    let sign_in = SignIn::new(config.oidc.clone(), &config.public_url);
+    Ok(Service::new(store, Arc::new(custody), sessions).with_sign_in(sign_in))
 }
 
 /// Runs the service until it is interrupted or terminated. It reports the address it listens on on standard error.
