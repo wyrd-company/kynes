@@ -684,3 +684,148 @@ fn a_revoked_list_in_upper_case_still_revokes() {
     );
     assert_eq!(result.reason, Some(Reason::Revoked));
 }
+
+// Properties that hold across several delegations.
+
+const LATER: OffsetDateTime = datetime!(2026-06-02 12:00 UTC);
+
+/// An operator's key, and the tokens it signs and holders delegate.
+struct Chain {
+    key: PrivateKey,
+    keys: HashMap<String, PublicKey>,
+}
+
+impl Chain {
+    fn new() -> Self {
+        let key = PrivateKey::new();
+        let keys = HashMap::from([("alice".to_owned(), key.public())]);
+        Chain { key, keys }
+    }
+
+    fn context(&self, now: OffsetDateTime, holder: &str) -> Context<'_> {
+        Context { now, keys: &self.keys, revoked: Some(HashSet::new()), holder: Some(vec![id(holder)]), asked: vec![] }
+    }
+
+    /// A token for `t3-thread:lead` with the operator choice and `a=1` and
+    /// `b=2` delegable, `c=3` not, expiring at [`LATER`].
+    fn issue(&self) -> Token {
+        let entry = |text: &str, delegable| GrantEntry { grant: grant(text), delegable };
+        let request = TokenRequest {
+            label: "Chain".into(),
+            subject: id("t3-thread:lead"),
+            operator_choice: Some(true),
+            grants: vec![entry("a=1", true), entry("b=2", true), entry("c=3", false)],
+            directives: vec![],
+            expires: Some(LATER),
+        };
+        issue(&request, "alice", &self.key, NOW).unwrap()
+    }
+
+    fn delegate(&self, token: &str, from: &str, to: &str, keep: Keep, expires: Option<OffsetDateTime>) -> Token {
+        let delegation = Delegation { to: id(to), keep, directives: vec![], expires, seal: false };
+        delegate(token, &delegation, &self.context(NOW, from)).unwrap_or_else(|refusal| panic!("{refusal}"))
+    }
+
+    fn grants(&self, token: &str, holder: &str) -> Vec<String> {
+        let result = verify(token, &self.context(NOW, holder));
+        assert!(result.valid, "{result:?}");
+        result.grants.iter().map(|entry| entry.grant.to_string()).collect()
+    }
+}
+
+/// Appends a block written in Datalog, as any holder of a copy can.
+fn append(token: &str, source: &str) -> String {
+    let block = BlockBuilder::new().code(source).unwrap();
+    let appended = UnverifiedBiscuit::from_base64(biscuit_part(token)).and_then(|biscuit| biscuit.append(block)).unwrap();
+    format!("kynes.alice.{}", appended.to_base64().unwrap())
+}
+
+#[test]
+fn a_grant_is_effective_only_while_every_delegation_keeps_it() {
+    let chain = Chain::new();
+    let t1 = chain.delegate(chain.issue().as_str(), "t3-thread:lead", "t3-thread:h1", Keep::All, None);
+    assert_eq!(chain.grants(t1.as_str(), "t3-thread:h1"), ["operator=alice", "a=1", "b=2"]);
+    let t2 = chain.delegate(t1.as_str(), "t3-thread:h1", "t3-thread:h2", Keep::Only(vec![grant("a=1"), grant("b=2")]), None);
+    let t3 = chain.delegate(t2.as_str(), "t3-thread:h2", "t3-thread:h3", Keep::Only(vec![grant("a=1")]), None);
+    assert_eq!(chain.grants(t3.as_str(), "t3-thread:h3"), ["a=1"]);
+
+    // A fourth block that keeps what the third dropped, and what was never delegable, brings neither back.
+    let t4 = append(t3.as_str(), r#"delegation("t3-thread", "h3", "t3-thread", "h4"); keep("a", "1"); keep("b", "2"); keep("c", "3");"#);
+    assert_eq!(chain.grants(&t4, "t3-thread:h4"), ["a=1"]);
+
+    // A grant dropped in the middle of the chain stays dropped.
+    let middle = append(t1.as_str(), r#"delegation("t3-thread", "h1", "t3-thread", "h2"); keep("b", "2");"#);
+    let after = chain.delegate(&middle, "t3-thread:h2", "t3-thread:h3", Keep::All, None);
+    let last = append(after.as_str(), r#"delegation("t3-thread", "h3", "t3-thread", "h4"); keep("a", "1"); keep("b", "2");"#);
+    assert_eq!(chain.grants(&last, "t3-thread:h4"), ["b=2"]);
+}
+
+#[test]
+fn expiry_and_revocation_reach_every_delegated_copy() {
+    let chain = Chain::new();
+    let t0 = chain.issue();
+    let t1 = chain.delegate(t0.as_str(), "t3-thread:lead", "t3-thread:h1", Keep::All, None);
+    let t2 = chain.delegate(t1.as_str(), "t3-thread:h1", "t3-thread:h2", Keep::All, Some(datetime!(2026-06-01 18:00 UTC)));
+    let t3 = chain.delegate(t2.as_str(), "t3-thread:h2", "t3-thread:h3", Keep::All, None);
+    let at = |now, token: &str, holder| verify(token, &chain.context(now, holder)).reason;
+    let second = time::Duration::SECOND;
+
+    // The authority block's expiry binds copies whose delegations set none.
+    assert_eq!(at(LATER, t1.as_str(), "t3-thread:h1"), None);
+    assert_eq!(at(LATER + second, t1.as_str(), "t3-thread:h1"), Some(Reason::Expired));
+    // A shorter expiry binds every later copy, and no earlier one.
+    assert_eq!(at(datetime!(2026-06-01 18:00 UTC) + second, t3.as_str(), "t3-thread:h3"), Some(Reason::Expired));
+    assert_eq!(at(datetime!(2026-06-01 18:00 UTC) + second, t1.as_str(), "t3-thread:h1"), None);
+    // A later expiry appended by hand does not extend the token.
+    let extended = append(
+        t1.as_str(),
+        r#"delegation("t3-thread", "h1", "t3-thread", "h2"); keep("a", "1"); expires(2030-01-01T00:00:00Z); check if time($t), $t <= 2030-01-01T00:00:00Z;"#,
+    );
+    assert_eq!(verify(&extended, &chain.context(NOW, "t3-thread:h2")).expires, Some(LATER));
+    assert_eq!(at(LATER + second, &extended, "t3-thread:h2"), Some(Reason::Expired));
+
+    // Revoking the authority block revokes every copy; revoking a delegation block revokes it and what follows.
+    let ids: Vec<String> =
+        UnverifiedBiscuit::from_base64(biscuit_part(t3.as_str())).unwrap().revocation_identifiers().iter().map(|id| hex(id)).collect();
+    assert_eq!(t3.revocation_id(), t0.revocation_id());
+    let revoked = |token: &Token, id: &str, holder| {
+        verify(token.as_str(), &Context { revoked: Some(HashSet::from([id.to_owned()])), ..chain.context(NOW, holder) }).reason
+    };
+    for (token, holder) in [(&t0, "t3-thread:lead"), (&t1, "t3-thread:h1"), (&t2, "t3-thread:h2"), (&t3, "t3-thread:h3")] {
+        assert_eq!(revoked(token, t0.revocation_id(), holder), Some(Reason::Revoked));
+    }
+    assert_eq!(revoked(&t1, &ids[2], "t3-thread:h1"), None);
+    assert_eq!(revoked(&t2, &ids[2], "t3-thread:h2"), Some(Reason::Revoked));
+    assert_eq!(revoked(&t3, &ids[2], "t3-thread:h3"), Some(Reason::Revoked));
+}
+
+#[test]
+fn a_delegation_block_holds_only_delegation_content() {
+    let chain = Chain::new();
+    let token = chain.issue();
+    let base = r#"delegation("t3-thread", "lead", "t3-thread", "helper"); keep("a", "1");"#;
+    for extra in [
+        r#"grant("deploy", "production");"#,
+        r#"delegable("c", "3");"#,
+        r#"label("Another");"#,
+        r#"subject("t3-thread", "helper");"#,
+        r#"issuer("alice");"#,
+        r#"kynes(1);"#,
+        r#"delegation("t3-thread", "helper", "t3-thread", "other");"#,
+        r#"keep("a", "1");"#,
+        r#"keep("b", 2);"#,
+        r#"check if true;"#,
+        r#"check if time($t), $t <= 2030-01-01T00:00:00Z;"#,
+        r#"expires(2030-01-01T00:00:00Z); check if time($t), $t <= 2030-01-01T00:00:01Z;"#,
+        r#"expires(2030-01-01T00:00:00Z); check all time($t), $t <= 2030-01-01T00:00:00Z;"#,
+        r#"expires(2030-01-01T00:00:00Z); check if time($t), $t <= 2030-01-01T00:00:00Z trusting previous;"#,
+    ] {
+        let appended = append(token.as_str(), &format!("{base} {extra}"));
+        assert_eq!(verify(&appended, &chain.context(NOW, "t3-thread:helper")).reason, Some(Reason::Malformed), "{extra}");
+    }
+    let scoped = BlockBuilder::new().code(base).unwrap().scope(biscuit_auth::builder::Scope::Previous);
+    let scoped = UnverifiedBiscuit::from_base64(biscuit_part(token.as_str())).and_then(|biscuit| biscuit.append(scoped)).unwrap();
+    let scoped = format!("kynes.alice.{}", scoped.to_base64().unwrap());
+    assert_eq!(verify(&scoped, &chain.context(NOW, "t3-thread:helper")).reason, Some(Reason::Malformed));
+    assert_eq!(chain.grants(&append(token.as_str(), base), "t3-thread:helper"), ["a=1"]);
+}
