@@ -27,3 +27,26 @@ task check
 Run a single Rust test with `cargo test <name>`, or the web interface's tests with `pnpm test` in `ui/`. `task test` needs neither Docker nor the network.
 
 `task test:openbao` runs the key custody test against an OpenBao development server that it starts in Docker and removes afterwards. CI runs it as a job of its own.
+
+## Signing in without a real provider
+
+The sign-in tests run against a stand-in OpenID Connect provider, `tests/support/oidc.rs`. It signs every sign-in in as one user, without asking anything, and checks the client secret, the redirect URI and PKCE as a strict provider does. `task stand-in:oidc` runs it as a process, with its flags after `--`, so a local `kynes serve` or a browser can sign in through it. Never expose it beyond the machine: anyone who reaches it is signed in.
+
+```sh
+task stand-in:oidc -- --operator alice                        # the claim `operator: alice` in the ID token
+task stand-in:oidc -- --operator alice --claim-in userinfo    # the claim in the user-info response only
+task stand-in:oidc -- --no-operator                           # no claim: Kynes refuses with missing-claim
+task stand-in:oidc -- --operator 'Not A Handle'               # Kynes refuses with invalid-handle
+```
+
+It listens on `127.0.0.1:9000` and publishes the issuer `http://127.0.0.1:9000` unless `--listen` or `--issuer` say otherwise, with the client id `kynes` and the secret `stand-in-secret`. `--help` lists the rest. Point Kynes at it with these settings, and register Kynes's callback with `--redirect-uri <public-url>/auth/callback` if you want the redirect URI checked:
+
+```yaml
+oidc:
+  issuer-url: http://127.0.0.1:9000
+  client-id: kynes
+  client-secret:
+    value: stand-in-secret
+```
+
+`kynes serve` also needs OpenBao. It reads `BAO_ADDR` and `VAULT_ADDR` from the environment: unset them unless they name the server you mean to use, and use a development server such as the one in `tests/openbao/compose.yml`.

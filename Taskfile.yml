@@ -76,6 +76,11 @@ tasks:
           address="http://$({{.COMPOSE}} port openbao 8200)"
           KYNES_TEST_OPENBAO_ADDR="$address" KYNES_TEST_OPENBAO_TOKEN=kynes-test-root cargo test --locked --test custody_openbao -- --ignored
 
+  stand-in:oidc:
+    desc: Run the stand-in OpenID Connect provider for signing in by hand; give its flags after --, such as -- --operator alice
+    cmds:
+      - cargo run --locked --example oidc-stand-in -- {{.CLI_ARGS}}
+
   lint:
     desc: Check the code and its formatting, changing nothing
     deps: [deps:ui]
