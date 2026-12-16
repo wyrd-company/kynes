@@ -157,7 +157,7 @@ The steps, from a clean checkout of `main` with every change for the release mer
    git push origin 0.1.0 kynes-docs@0.1.0
    ```
 
-5. Watch the run under **Actions → release**. When it is green, check the [GitHub release](https://github.com/wyrd-company/kynes/releases), `docker pull ghcr.io/wyrd-company/kynes:X.Y.Z`, and `brew install wyrd-company/tools/kynes` on a machine that has not installed it before. After the first release, `docker pull` needs credentials until the package is made public, as the table below says.
+5. Watch the run under **Actions → release**. When it is green, check the [GitHub release](https://github.com/wyrd-company/kynes/releases), `docker pull ghcr.io/wyrd-company/kynes:X.Y.Z`, and `brew install wyrd-company/tools/kynes` on a machine that has not installed it before. Run the `docker pull` without being logged in to `ghcr.io` (`docker logout ghcr.io` first), so that it proves the image is public.
 
 If a job fails for a passing reason, such as a runner or the network, rerun the failed jobs: the release step updates a release that already exists, the manifest step writes the same three tags again, and the formula step commits nothing when the formula is unchanged. The image jobs hand their digests to the manifest job in artifacts kept for one day, so after a day rerun both image jobs as well as the failed ones. If it fails because of the code or the workflow, including a refusal by the first job, rerunning cannot help: a rerun uses the workflow and the code of the tagged commit. Fix the cause in a pull request into `main` that also records a `patch` intent, and release that as the next version; never move or delete a tag that was pushed, and leave the failed version's changelog section as it is.
 
@@ -166,7 +166,7 @@ If a job fails for a passing reason, such as a runner or the network, rerun the 
 | What | Used by | For this repository |
 |---|---|---|
 | `GITHUB_TOKEN` with `contents: write` | `github-release` | Given by the workflow's `permissions`. |
-| `GITHUB_TOKEN` with `packages: write` | `image`, `image-manifest` | Given by the workflow's `permissions`. The first push creates the package `ghcr.io/wyrd-company/kynes`, linked to this repository by the image's `org.opencontainers.image.source` label, and private, as every new package is. An organisation owner makes it public once, in the package's settings under **Danger Zone → Change visibility**; until then `docker pull` needs credentials. |
+| `GITHUB_TOKEN` with `packages: write` | `image`, `image-manifest` | Given by the workflow's `permissions`. The first push creates the package `ghcr.io/wyrd-company/kynes`, linked to this repository by the image's `org.opencontainers.image.source` label. The organisation is set so that a new package inherits its repository's visibility, so the package is public, as this repository is. After the first push, check that with an unauthenticated `docker pull`. |
 | `FORMULAE_PUBLISH_KEY`, an organisation secret | `homebrew` | A deploy key with write access to `wyrd-company/homebrew-tools`, which checks out the tap and pushes the formula. |
 | Runners `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15` | every job | GitHub's hosted runners, free for a public repository. The Linux binaries are built on Ubuntu 24.04 and need its glibc, 2.39, or later; each run's summary says which version they need. |
 | The `wyrd-company/intentional` action, 0.5.1 | `guard` | Downloads the `intentional` release from GitHub. |
