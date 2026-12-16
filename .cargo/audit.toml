@@ -1,0 +1,13 @@
+# Advisories that `cargo audit` (.github/workflows/audit.yml) accepts, each with
+# why it does not reach Kynes and the date to look at it again.
+
+[advisories]
+ignore = [
+  # RUSTSEC-2023-0071, the Marvin attack on rsa 0.9: timing leaks in operations
+  # with an RSA private key. rsa comes in through openidconnect, which Kynes
+  # uses only to verify an identity provider's ID tokens with its public key;
+  # nothing in src/, tests/ or examples/ holds an RSA private key. The fix is
+  # rsa 0.10, which openidconnect 4.1 does not use yet. Review by 2027-03-16,
+  # or when openidconnect moves to rsa 0.10.
+  "RUSTSEC-2023-0071",
+]
