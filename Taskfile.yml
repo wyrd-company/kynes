@@ -107,6 +107,13 @@ tasks:
             exit 1
           fi
 
+  demo:
+    desc: Record the README's demo, docs/user/assets/demo.gif, with VHS
+    deps: [build:ui]
+    cmds:
+      - cargo build --locked --bin kynes --example demo_token
+      - vhs docs/demo/demo.tape
+
   format:
     desc: Rewrite files to the repository's formatting
     cmds:
