@@ -1,0 +1,11 @@
+# An example ~/.config/kynes/client.yml.
+
+service-url: https://kynes.example.com
+
+# Set to true to make no network call: only pinned keys are used, and
+# revocation is not checked.
+offline: false
+
+# Operators' public keys, used before the service is asked.
+pinned-keys:
+  boblangley: ed25519/0f6c3a9d2b7e41c58a90d4f3e2b1c6a7d8e9f0a1b2c3d4e5f60718293a4b5c6d

@@ -1,0 +1,31 @@
+# An example /etc/kynes/server.yml. Every setting is described in the
+# configuration reference; settings left out take their defaults.
+
+listen-address: 0.0.0.0:8080
+public-url: https://kynes.example.com
+state-dir: /var/lib/kynes
+
+oidc:
+  issuer-url: https://id.example.com
+  client-id: kynes
+  # Secrets are never written here: each names where it is read from.
+  client-secret:
+    file: /run/credentials/kynes.service/oidc-client-secret
+  claim: operator
+  scopes: [openid, profile]
+
+cookie-key:
+  vault:
+    path: kynes/service
+    key: cookie-key
+
+# OpenBao keeps operators' private keys. Its address and authentication are
+# also used for every secret read from OpenBao, such as the cookie key above.
+vault:
+  address: unix:///run/openbao/agent.sock
+  auth:
+    mode: none
+
+key-custody:
+  mount: secret
+  path-prefix: kynes

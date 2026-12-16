@@ -1,0 +1,242 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wyrd-company/kynes/blob/main/docs/specifications/configuration.server.schema.json",
+  "title": "Kynes server configuration",
+  "description": "The settings of `kynes serve`, read from `/etc/kynes/server.yml`. Every layer (a file, the environment, the command line) validates against this schema on its own. A setting marked `x-kynes-required` must be set by some layer once they are merged.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "listen-address": {
+      "description": "The IP address and port the service listens on.",
+      "type": "string",
+      "pattern": "^([0-9]{1,3}(\\.[0-9]{1,3}){3}|\\[[0-9A-Fa-f:.]+\\]):[0-9]{1,5}$",
+      "default": "127.0.0.1:8080",
+      "examples": ["0.0.0.0:8080"]
+    },
+    "public-url": {
+      "description": "The URL operators open the service at. The sign-in redirect is built from it, and session cookies are `Secure` when it is HTTPS.",
+      "$ref": "#/$defs/http-url",
+      "x-kynes-required": true,
+      "examples": ["https://kynes.example.com"]
+    },
+    "state-dir": {
+      "description": "The directory that holds the service's state, `kynes.db`.",
+      "$ref": "#/$defs/path",
+      "default": "/var/lib/kynes"
+    },
+    "oidc": {
+      "description": "Sign-in through an OpenID Connect provider, as a confidential client.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "issuer-url": {
+          "description": "The provider's issuer URL. Kynes reads the provider's discovery metadata from it.",
+          "$ref": "#/$defs/http-url",
+          "x-kynes-required": true,
+          "examples": ["https://id.example.com"]
+        },
+        "client-id": {
+          "description": "The client id registered for Kynes with the provider.",
+          "type": "string",
+          "minLength": 1,
+          "x-kynes-required": true
+        },
+        "client-secret": {
+          "description": "The client secret registered for Kynes with the provider.",
+          "$ref": "#/$defs/secret",
+          "x-kynes-required": true
+        },
+        "claim": {
+          "description": "The claim whose value is the operator's handle, read from the ID token or the user-info response.",
+          "type": "string",
+          "minLength": 1,
+          "default": "operator"
+        },
+        "scopes": {
+          "description": "The scopes requested at sign-in. They must include `openid`.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[!#-\\[\\]-~]+$" },
+          "uniqueItems": true,
+          "contains": { "const": "openid" },
+          "default": ["openid", "profile"]
+        }
+      }
+    },
+    "cookie-key": {
+      "description": "The key that signs and encrypts session cookies: random text of at least 32 bytes, such as the output of `openssl rand -base64 48`. Changing it signs every operator out.",
+      "$ref": "#/$defs/secret",
+      "x-kynes-required": true
+    },
+    "vault": {
+      "description": "The OpenBao server that holds operators' private keys. Its address, namespace, CA file and authentication are also the defaults for every secret read from OpenBao.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/vault-address",
+          "x-kynes-required": true,
+          "x-kynes-aliases": ["BAO_ADDR", "VAULT_ADDR"]
+        },
+        "namespace": { "$ref": "#/$defs/vault-namespace" },
+        "ca-file": { "$ref": "#/$defs/vault-ca-file" },
+        "auth": {
+          "$ref": "#/$defs/vault-auth",
+          "x-kynes-required": true,
+          "x-kynes-token-aliases": ["BAO_TOKEN", "VAULT_TOKEN"]
+        }
+      }
+    },
+    "key-custody": {
+      "description": "Where operators' private keys are kept in OpenBao: a KV version 2 store, at `<mount>/<path-prefix>/operators/<handle>`.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mount": {
+          "description": "The mount path of the KV version 2 secrets engine.",
+          "$ref": "#/$defs/vault-path-segment",
+          "default": "secret"
+        },
+        "path-prefix": {
+          "description": "The path under the mount that Kynes keeps its keys beneath.",
+          "$ref": "#/$defs/vault-path-segment",
+          "default": "kynes"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "path": {
+      "description": "A file or directory path. A leading `~/` is the home directory. A relative path in a configuration file is relative to that file's directory; one from the environment or the command line is relative to the working directory.",
+      "type": "string",
+      "minLength": 1,
+      "x-kynes-path": true
+    },
+    "http-url": {
+      "type": "string",
+      "pattern": "^https?://[^\\s/?#]+([/?#]\\S*)?$"
+    },
+    "duration": {
+      "description": "A number and a unit: `ms`, `s`, `m` or `h`.",
+      "type": "string",
+      "pattern": "^[0-9]+(ms|s|m|h)$"
+    },
+    "command": {
+      "description": "A program and its arguments, run without a shell. A program named with a path separator is a path; a bare name is looked up on `PATH`. It runs in the directory of the file that declared it, or the working directory when it comes from the environment or the command line.",
+      "type": "array",
+      "items": { "type": "string" },
+      "minItems": 1,
+      "prefixItems": [{ "type": "string", "minLength": 1 }]
+    },
+    "vault-address": {
+      "description": "The OpenBao server: an `http://` or `https://` URL, or `unix://` followed by the path of a Unix socket.",
+      "type": "string",
+      "pattern": "^(https?://[^\\s/?#]+([/?#]\\S*)?|unix://\\S.*)$",
+      "examples": ["https://openbao.example.com:8200", "unix:///run/openbao/agent.sock"]
+    },
+    "vault-namespace": {
+      "description": "The OpenBao namespace, sent as `X-Vault-Namespace`.",
+      "type": "string",
+      "minLength": 1
+    },
+    "vault-ca-file": {
+      "description": "A PEM file of the certificate authorities that an `https://` server's certificate is checked against, in place of the system's. Not used for a Unix socket.",
+      "$ref": "#/$defs/path"
+    },
+    "vault-path-segment": {
+      "type": "string",
+      "pattern": "^[^/\\s]+(/[^/\\s]+)*$"
+    },
+    "vault-auth": {
+      "description": "How Kynes authenticates to OpenBao. A layer that sets it replaces it whole. It is bound to the server in effect in the layer that set it, and is used only with that server.",
+      "type": "object",
+      "properties": {
+        "mode": { "enum": ["none", "token", "approle"] }
+      },
+      "required": ["mode"],
+      "oneOf": [
+        {
+          "description": "No authentication, for a socket that identifies the caller by its peer credentials or needs none.",
+          "properties": { "mode": { "const": "none" } },
+          "additionalProperties": false
+        },
+        {
+          "description": "A token.",
+          "properties": {
+            "mode": { "const": "token" },
+            "token": { "$ref": "#/$defs/local-secret" }
+          },
+          "required": ["token"],
+          "additionalProperties": false
+        },
+        {
+          "description": "An AppRole login.",
+          "properties": {
+            "mode": { "const": "approle" },
+            "mount": {
+              "description": "The mount path of the AppRole auth method.",
+              "$ref": "#/$defs/vault-path-segment",
+              "default": "approle"
+            },
+            "role-id": { "type": "string", "minLength": 1 },
+            "secret-id": { "$ref": "#/$defs/local-secret" }
+          },
+          "required": ["role-id", "secret-id"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "vault-source": {
+      "description": "A secret read from an OpenBao KV version 2 store. Missing connection settings are taken from the top-level `vault`. Without its own `auth`, it uses the top-level `vault.auth`, and only when its server is the one that `auth` is bound to.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "address": { "$ref": "#/$defs/vault-address" },
+        "namespace": { "$ref": "#/$defs/vault-namespace" },
+        "ca-file": { "$ref": "#/$defs/vault-ca-file" },
+        "mount": {
+          "description": "The mount path of the KV version 2 secrets engine.",
+          "$ref": "#/$defs/vault-path-segment",
+          "default": "secret"
+        },
+        "path": {
+          "description": "The secret's path under the mount.",
+          "$ref": "#/$defs/vault-path-segment"
+        },
+        "key": {
+          "description": "The key within the secret whose value is read.",
+          "type": "string",
+          "minLength": 1
+        },
+        "auth": { "$ref": "#/$defs/vault-auth" }
+      },
+      "required": ["path", "key"]
+    },
+    "secret": {
+      "description": "A secret, read from exactly one source. A layer that sets a secret replaces its source whole.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "value": { "description": "The secret itself. For development and tests; never offered as a command-line flag.", "type": "string" },
+        "file": { "description": "A file whose contents, less a trailing newline, are the secret.", "$ref": "#/$defs/path" },
+        "command": { "description": "A command whose standard output, trimmed, is the secret. A non-zero exit fails.", "$ref": "#/$defs/command" },
+        "timeout": { "description": "How long `command` may run.", "$ref": "#/$defs/duration", "default": "10s" },
+        "vault": { "$ref": "#/$defs/vault-source" }
+      },
+      "oneOf": [{ "required": ["value"] }, { "required": ["file"] }, { "required": ["command"] }, { "required": ["vault"] }],
+      "dependentRequired": { "timeout": ["command"] }
+    },
+    "local-secret": {
+      "description": "A secret that authenticates to OpenBao, read from exactly one source other than OpenBao.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "value": { "description": "The secret itself. For development and tests; never offered as a command-line flag.", "type": "string" },
+        "file": { "description": "A file whose contents, less a trailing newline, are the secret.", "$ref": "#/$defs/path" },
+        "command": { "description": "A command whose standard output, trimmed, is the secret. A non-zero exit fails.", "$ref": "#/$defs/command" },
+        "timeout": { "description": "How long `command` may run.", "$ref": "#/$defs/duration", "default": "10s" }
+      },
+      "oneOf": [{ "required": ["value"] }, { "required": ["file"] }, { "required": ["command"] }],
+      "dependentRequired": { "timeout": ["command"] }
+    }
+  }
+}
