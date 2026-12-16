@@ -176,7 +176,11 @@ function RevokeButton({ token }: { token: TokenEntry }) {
     mutationFn: () => api.revoke(token.id),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["tokens"] });
-      toast.success(`Revoked ${token.label}. It and every token delegated from it now fail verification.`);
+      toast.success(
+        <span>
+          Revoked <VisibleText text={token.label} />. It and every token delegated from it now fail verification.
+        </span>,
+      );
     },
     onError: (error) => toast.error(`The token was not revoked. ${describeError(error)}`, { duration: Infinity }),
   });
