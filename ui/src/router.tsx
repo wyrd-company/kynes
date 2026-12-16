@@ -1,13 +1,118 @@
-import { createRootRoute, createRoute, createRouter, Outlet } from "@tanstack/react-router";
-import { Home } from "@/routes/home";
+import type { QueryClient } from "@tanstack/react-query";
+import { createRootRouteWithContext, createRoute, createRouter, Link, Outlet, redirect } from "@tanstack/react-router";
+import { CircleAlertIcon, RotateCwIcon } from "lucide-react";
+import { AppLayout } from "@/components/layout";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Toaster } from "@/components/ui/sonner";
+import { ApiError, describeError } from "@/lib/api";
+import { meQuery } from "@/lib/queries";
+import { KeyView } from "@/routes/key";
+import { NewTokenView } from "@/routes/new-token";
+import { SettingsView } from "@/routes/settings";
+import { SignIn } from "@/routes/sign-in";
+import { TokensView } from "@/routes/tokens";
 
-const rootRoute = createRootRoute({ component: Outlet });
-const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: Home });
+const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
+  component: () => (
+    <>
+      <Outlet />
+      <Toaster />
+    </>
+  ),
+  notFoundComponent: () => (
+    <div className="mx-auto max-w-prose px-4 py-16">
+      <h1 className="text-2xl font-semibold">There is no page here</h1>
+      <p className="text-muted-foreground mt-2">
+        <Link to="/tokens" className="text-primary underline underline-offset-4">
+          Go to your tokens
+        </Link>
+      </p>
+    </div>
+  ),
+});
 
-export const router = createRouter({ routeTree: rootRoute.addChildren([indexRoute]) });
+const signInRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/sign-in",
+  validateSearch: (search: Record<string, unknown>): { refused?: string } =>
+    typeof search.refused === "string" ? { refused: search.refused } : {},
+  component: function SignInRoute() {
+    const { refused } = signInRoute.useSearch();
+    return <SignIn refused={refused} />;
+  },
+});
+
+/** Every view of a signed-in operator. Without a session the browser goes to sign in. */
+const appRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  id: "app",
+  beforeLoad: async ({ context }) => {
+    try {
+      await context.queryClient.ensureQueryData(meQuery);
+    } catch (error) {
+      if (error instanceof ApiError && error.signedOut) throw redirect({ to: "/sign-in" });
+      throw error;
+    }
+  },
+  component: AppLayout,
+  errorComponent: ({ error, reset }) => (
+    <main id="main" className="mx-auto max-w-prose px-4 py-16">
+      <Alert variant="destructive">
+        <CircleAlertIcon aria-hidden />
+        <AlertTitle>Kynes could not load this page</AlertTitle>
+        <AlertDescription>
+          <p>{describeError(error)}</p>
+          <Button variant="outline" size="sm" className="mt-2" onClick={reset}>
+            <RotateCwIcon aria-hidden />
+            Try again
+          </Button>
+        </AlertDescription>
+      </Alert>
+    </main>
+  ),
+});
+
+const indexRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/",
+  beforeLoad: () => {
+    throw redirect({ to: "/tokens" });
+  },
+});
+
+const tokensRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/tokens",
+  validateSearch: (search: Record<string, unknown>): { all?: boolean } =>
+    search.all === true || search.all === "true" ? { all: true } : {},
+  component: function TokensRoute() {
+    const { all } = tokensRoute.useSearch();
+    const navigate = tokensRoute.useNavigate();
+    return (
+      <TokensView
+        all={all ?? false}
+        setAll={(next) => navigate({ search: next ? { all: true } : {}, replace: true })}
+      />
+    );
+  },
+});
+
+const newTokenRoute = createRoute({ getParentRoute: () => appRoute, path: "/tokens/new", component: NewTokenView });
+const keyRoute = createRoute({ getParentRoute: () => appRoute, path: "/key", component: KeyView });
+const settingsRoute = createRoute({ getParentRoute: () => appRoute, path: "/settings", component: SettingsView });
+
+const routeTree = rootRoute.addChildren([
+  signInRoute,
+  appRoute.addChildren([indexRoute, tokensRoute, newTokenRoute, keyRoute, settingsRoute]),
+]);
+
+export function createAppRouter(queryClient: QueryClient) {
+  return createRouter({ routeTree, context: { queryClient }, defaultPreload: false });
+}
 
 declare module "@tanstack/react-router" {
   interface Register {
-    router: typeof router;
+    router: ReturnType<typeof createAppRouter>;
   }
 }

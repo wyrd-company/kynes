@@ -1,0 +1,43 @@
+import { CheckIcon, CopyIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+
+/** Copies `value` to the clipboard, and says so. `label` names what is copied, such as "token". */
+export function CopyButton({
+  value,
+  label,
+  className,
+  variant = "outline",
+}: {
+  value: string;
+  label: string;
+  className?: string;
+  variant?: "outline" | "default" | "ghost";
+}) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      toast.success(`Copied the ${label}.`);
+    } catch {
+      toast.error(`The browser did not allow copying. Select the ${label} and copy it yourself.`, {
+        duration: Infinity,
+      });
+    }
+  }
+
+  return (
+    <Button type="button" size="sm" variant={variant} className={className} onClick={copy}>
+      {copied ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
+      {copied ? "Copied" : `Copy ${label}`}
+    </Button>
+  );
+}

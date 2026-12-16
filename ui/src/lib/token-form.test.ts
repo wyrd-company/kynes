@@ -1,0 +1,111 @@
+import { describe, expect, it } from "vitest";
+import {
+  emptyDirective,
+  emptyForm,
+  errorKeyFor,
+  localErrors,
+  type Row,
+  rowField,
+  sentence,
+  type TokenForm,
+  toRequest,
+} from "@/lib/token-form";
+
+const now = new Date("2026-12-16T08:00:00Z");
+
+function grant(name: string, value: string, delegable: boolean): Row {
+  return { key: `g-${name}-${value}`, type: "grant", name, value, delegable };
+}
+
+/** The issue's acceptance scenario. */
+function releaseNight(): TokenForm {
+  return {
+    ...emptyForm(),
+    label: "Kynes release night",
+    kind: "t3-thread",
+    id: "thread-1",
+    choice: true,
+    choiceDelegable: true,
+    rows: [
+      grant("merge", "wyrd-company/kynes", true),
+      { key: "blank", type: "grant", name: "", value: "", delegable: true },
+      grant("release", "wyrd-company/kynes", false),
+      { ...emptyDirective(), key: "d1", text: "Do not merge until CI is green" } as Row,
+    ],
+  };
+}
+
+describe("toRequest", () => {
+  it("builds the acceptance scenario's request and leaves out a blank row", () => {
+    expect(toRequest(releaseNight(), now)).toEqual({
+      label: "Kynes release night",
+      subject: { kind: "t3-thread", id: "thread-1" },
+      "operator-choice": { delegable: true },
+      grants: [
+        { name: "merge", value: "wyrd-company/kynes", delegable: true },
+        { name: "release", value: "wyrd-company/kynes", delegable: false },
+      ],
+      directives: ["Do not merge until CI is green"],
+      "expires-at": "2026-12-17T08:00:00Z",
+    });
+  });
+
+  it("leaves the operator choice and the expiry out when they are not chosen", () => {
+    const request = toRequest({ ...releaseNight(), choice: false, ttl: "none" }, now);
+    expect(request["operator-choice"]).toBeNull();
+    expect(request["expires-at"]).toBeNull();
+  });
+});
+
+describe("localErrors", () => {
+  it("finds nothing wrong with the acceptance scenario", () => {
+    expect(localErrors(releaseNight(), now)).toEqual({});
+  });
+
+  it("asks for a label, a subject id, and both halves of a grant", () => {
+    const form = { ...emptyForm(), rows: [grant("merge", "", false), grant("", "x", false)] };
+    const errors = localErrors(form, now);
+    expect(Object.keys(errors).sort()).toEqual(
+      ["label", "subject.id", rowField("g-merge-", "value"), rowField("g--x", "name")].sort(),
+    );
+  });
+
+  it("checks a Dagu run id and a chosen date", () => {
+    const form = {
+      ...releaseNight(),
+      kind: "dagu-run" as const,
+      id: "no-slash",
+      ttl: "date" as const,
+      date: "2020-01-01T00:00",
+    };
+    expect(Object.keys(localErrors(form, now)).sort()).toEqual(["expires-at", "subject.id"]);
+  });
+});
+
+describe("errorKeyFor", () => {
+  it("finds the row a grant or directive index names, counting only rows sent", () => {
+    const form = releaseNight();
+    expect(errorKeyFor("grants[1].name", form)).toBe(rowField("g-release-wyrd-company/kynes", "name"));
+    expect(errorKeyFor("grants[1].value", form)).toBe(rowField("g-release-wyrd-company/kynes", "value"));
+    expect(errorKeyFor("grants[0]", form)).toBe(rowField("g-merge-wyrd-company/kynes", "name"));
+    expect(errorKeyFor("directives[0]", form)).toBe(rowField("d1", "text"));
+  });
+
+  it("maps the other fields, and anything else to the form", () => {
+    const form = releaseNight();
+    expect(errorKeyFor("label", form)).toBe("label");
+    expect(errorKeyFor("subject.id", form)).toBe("subject.id");
+    expect(errorKeyFor("subject", form)).toBe("subject.id");
+    expect(errorKeyFor("expires-at", form)).toBe("expires-at");
+    expect(errorKeyFor("operator-choice.delegable", form)).toBe("operator-choice");
+    expect(errorKeyFor("grants[9].name", form)).toBe("form");
+    expect(errorKeyFor(undefined, form)).toBe("form");
+  });
+});
+
+describe("sentence", () => {
+  it("capitalizes and ends the service's reason", () => {
+    expect(sentence("the same grant is given twice")).toBe("The same grant is given twice.");
+    expect(sentence("Already a sentence.")).toBe("Already a sentence.");
+  });
+});

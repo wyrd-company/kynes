@@ -1,0 +1,130 @@
+// The new-token form's state, and how it becomes a token request and takes the service's errors back. Kept apart from the view so it can be tested without a browser.
+
+import type { SubjectKind, TokenRequest } from "@/lib/api";
+import { DEFAULT_TTL, expiryFor, type Ttl, toWire } from "@/lib/time";
+
+export type Row =
+  | { key: string; type: "grant"; name: string; value: string; delegable: boolean }
+  | { key: string; type: "directive"; text: string };
+
+export interface TokenForm {
+  label: string;
+  kind: SubjectKind;
+  id: string;
+  choice: boolean;
+  choiceDelegable: boolean;
+  rows: Row[];
+  ttl: Ttl;
+  date: string;
+}
+
+let nextKey = 0;
+export function rowKey(): string {
+  nextKey += 1;
+  return `row-${nextKey}`;
+}
+
+export function emptyGrant(): Row {
+  return { key: rowKey(), type: "grant", name: "", value: "", delegable: false };
+}
+
+export function emptyDirective(): Row {
+  return { key: rowKey(), type: "directive", text: "" };
+}
+
+export function emptyForm(): TokenForm {
+  return {
+    label: "",
+    kind: "t3-thread",
+    id: "",
+    choice: false,
+    choiceDelegable: false,
+    rows: [emptyGrant()],
+    ttl: DEFAULT_TTL,
+    date: "",
+  };
+}
+
+/** Where an error shows: a field of the form, a field of one row, or the form as a whole. */
+export type ErrorKey = string;
+export const rowField = (key: string, part: "name" | "value" | "text") => `${key}:${part}`;
+
+export type Errors = Record<ErrorKey, string>;
+
+function isBlank(row: Row): boolean {
+  return row.type === "grant" ? !row.name.trim() && !row.value : !row.text;
+}
+
+/** The rows that go into the request: a row left entirely blank is not part of it. */
+function filledRows(form: TokenForm) {
+  const rows = form.rows.filter((row) => !isBlank(row));
+  return {
+    grants: rows.filter((row): row is Extract<Row, { type: "grant" }> => row.type === "grant"),
+    directives: rows.filter((row): row is Extract<Row, { type: "directive" }> => row.type === "directive"),
+  };
+}
+
+/** The checks the interface makes before it asks the service, so the operator hears of an empty field when they leave it. The service checks everything again. */
+export function localErrors(form: TokenForm, now: Date): Errors {
+  const errors: Errors = {};
+  if (!form.label.trim()) errors.label = "Give the token a label, so you can find it in your tokens.";
+  else if ([...form.label].length > 200) errors.label = "The label is 200 characters at most.";
+  if (!form.id.trim()) errors["subject.id"] = "Give the id of the thread, workflow or run that will hold the token.";
+  else if (form.kind === "dagu-run" && !/^[^/]+\/.+$/.test(form.id))
+    errors["subject.id"] = "A Dagu run id is <DAG name>/<run id>.";
+  for (const row of filledRows(form).grants) {
+    if (!row.name.trim()) errors[rowField(row.key, "name")] = "Choose or type a grant name.";
+    if (!row.value) errors[rowField(row.key, "value")] = "Give the grant a value.";
+  }
+  if (form.ttl === "date") {
+    const at = expiryFor("date", form.date, now);
+    if (!at) errors["expires-at"] = "Choose the date and time the token expires.";
+    else if (at.getTime() <= now.getTime()) errors["expires-at"] = "Choose a time in the future.";
+  }
+  return errors;
+}
+
+/** The token request the form describes at `now`. */
+export function toRequest(form: TokenForm, now: Date): TokenRequest {
+  const { grants, directives } = filledRows(form);
+  const expiry = expiryFor(form.ttl, form.date, now);
+  return {
+    label: form.label,
+    subject: { kind: form.kind, id: form.id },
+    "operator-choice": form.choice ? { delegable: form.choiceDelegable } : null,
+    grants: grants.map((row) => ({ name: row.name.trim(), value: row.value, delegable: row.delegable })),
+    directives: directives.map((row) => row.text),
+    "expires-at": expiry ? toWire(expiry) : null,
+  };
+}
+
+/** A sentence from the service's reason, which may start in lower case and lack its full stop. */
+export function sentence(message: string): string {
+  const text = message.trim();
+  if (!text) return text;
+  const first = text[0].toUpperCase() + text.slice(1);
+  return /[.!?]$/.test(first) ? first : `${first}.`;
+}
+
+/** Where the service's `field` for a request built by {@link toRequest} shows in the form. */
+export function errorKeyFor(field: string | undefined, form: TokenForm): ErrorKey {
+  if (!field) return "form";
+  const { grants, directives } = filledRows(form);
+  const grant = /^grants\[(\d+)\](?:\.(\w+))?/.exec(field);
+  if (grant) {
+    const row = grants[Number(grant[1])];
+    if (!row) return "form";
+    return rowField(row.key, grant[2] === "value" ? "value" : "name");
+  }
+  const directive = /^directives\[(\d+)\]/.exec(field);
+  if (directive) {
+    const row = directives[Number(directive[1])];
+    return row ? rowField(row.key, "text") : "form";
+  }
+  if (field === "label") return "label";
+  if (field === "subject.kind") return "subject.kind";
+  if (field.startsWith("subject")) return "subject.id";
+  if (field.startsWith("operator-choice")) return "operator-choice";
+  if (field.startsWith("expires-at")) return "expires-at";
+  return "form";
+}
