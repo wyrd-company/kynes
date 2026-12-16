@@ -81,7 +81,11 @@ impl Secret {
         let text = match &self.source {
             SecretSource::Value(value) => value.expose().to_owned(),
             SecretSource::File(path) => {
-                let text = std::fs::read_to_string(path)
+                // Read on a blocking thread, so a slow file system does not stall the runtime.
+                let read = path.clone();
+                let text = tokio::task::spawn_blocking(move || std::fs::read_to_string(read))
+                    .await
+                    .map_err(|error| SecretError(format!("cannot read the secret file {}: {error}", path.display())))?
                     .map_err(|error| SecretError(format!("cannot read the secret file {}: {error}", path.display())))?;
                 let text = text.strip_suffix('\n').unwrap_or(&text);
                 text.strip_suffix('\r').unwrap_or(text).to_owned()
