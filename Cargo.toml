@@ -21,6 +21,7 @@ base64 = "0.23"
 biscuit-auth = { version = "7.0.0", default-features = false, features = ["unsafe-protobuf-access"] }
 clap = { version = "4", features = ["derive", "string"] }
 jsonschema = { version = "0.66", default-features = false }
+openidconnect = { version = "4.1.0", default-features = false }
 prost = "0.14"
 # reqwest's `rustls` feature builds aws-lc-rs (C, needing cmake, under the OpenSSL
 # license). `rustls-no-provider` with rustls on `ring` avoids both; the config
