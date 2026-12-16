@@ -100,3 +100,79 @@ task dev           # http://127.0.0.1:5173
 The development service, `examples/dev-service.rs`, is the real HTTP interface with keys in memory and its database in a scratch directory, both gone when it stops. It reads no configuration and no OpenBao settings. It has one route the service does not: open <http://127.0.0.1:5173/dev/sign-in?operator=alice> to sign in as `alice`.
 
 `task dev` sends `/api`, `/auth`, `/dev` and `/healthz` to the service at `KYNES_URL`, `http://127.0.0.1:8080` by default. The service accepts a changing request only from its own origin, so the Vite server rewrites the browser's `Origin` header to the service's. To work against a full `kynes serve` instead, set `KYNES_URL` to its address and its `public-url` to the same. Sign-in then returns the browser to the service's own address; the session cookie is for the host, so open the Vite server on the same host name afterwards. When you run `kynes serve` by hand in a workspace that sets `BAO_ADDR` or `VAULT_ADDR`, unset both first, and give it a throwaway OpenBao.
+
+## Recording a change for the release notes
+
+Versions and release notes are managed with [Intentional](https://github.com/wyrd-company/intentional). A change that a user would notice carries an intent, which says how significant the change is and what to write in the changelog. Commit it with the change:
+
+```sh
+intentional add --release-unit kynes:minor --message "Say what the user can now do."
+```
+
+`kynes` is the command line, the service and the image; add `--release-unit kynes-docs:patch` as well when the change is to `docs/user/` alone. A bump says how significant the change is: `major` breaks compatibility, `minor` adds a capability and `patch` fixes a defect. Before 1.0.0, `major` gives `0.(x+1).0` and the other two give `0.x.(y+1)`. `intentional status` shows the pending intents and the versions they lead to.
+
+## Making a release
+
+A release is an annotated tag `X.Y.Z`, without a `v`, that Intentional writes on the commit that applies the release. Pushing it starts `.github/workflows/release.yml`, which:
+
+1. checks the tag: it runs `intentional check`, and `.github/scripts/release-tag.sh` refuses any tag that is not an Intentional release record of the `kynes` unit, or whose commit does not carry the version in `Cargo.toml` and `Cargo.lock` and a section for it in `CHANGELOG.md`; a baseline record releases nothing;
+2. runs everything CI's check job runs;
+3. builds `kynes` for Linux on x86_64 and aarch64 and for macOS on aarch64, each on a runner of its own architecture, and packs each into `kynes-X.Y.Z-<target>.tar.gz` with the README, the license and the changelog, beside its `.sha256` file;
+4. creates the GitHub release with those six files, and the changelog's section as its notes;
+5. builds the image for linux/amd64 and linux/arm64, each on its own architecture, and publishes `ghcr.io/wyrd-company/kynes` tagged `X.Y.Z`, `X.Y` and `latest`, then checks that all three name the same manifest with both architectures;
+6. writes `Formula/kynes.rb` with `.github/scripts/homebrew-formula.sh`, installs it with Homebrew from the run's own archives on Linux and macOS and runs its test, and then, once the GitHub release exists, commits it to [wyrd-company/homebrew-tools](https://github.com/wyrd-company/homebrew-tools).
+
+The steps, from a clean checkout of `main` with every change for the release merged and CI green on it:
+
+1. **The first release only:** record the baseline that 0.1.0 starts from, on the current commit, where `Cargo.toml` and `docs/user/docs.yml` say `0.0.0`, and push it. The release workflow runs for `0.0.0` and stops at its first job, saying the tag is a baseline.
+
+   ```sh
+   intentional tag --baseline
+   git push origin 0.0.0 kynes-docs@0.0.0
+   ```
+
+2. Check the pending intents and the versions they give, then apply them. `intentional apply` writes the version into `Cargo.toml` and `docs/user/docs.yml`, writes `CHANGELOG.md` and `docs/user/CHANGELOG.md`, and removes the intents it used. It does not write `Cargo.lock`, so update it, or every `--locked` build of the release fails.
+
+   ```sh
+   intentional status && intentional check
+   intentional plan > release-plan.json
+   intentional apply
+   cargo update -w --offline
+   task check
+   ```
+
+3. Commit the result, the plan included, and open a pull request into `main` with only that commit. Merge it so that the commit itself lands on `main`, with a rebase or a fast-forward.
+
+   ```sh
+   git add -A && git commit -m "chore(release): $(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+   ```
+
+4. On `main` at that commit, create the tags from the saved plan, check them, and push them. Push the tags by name, never from a branch other than `main`.
+
+   ```sh
+   intentional tag --plan release-plan.json
+   intentional verify 0.1.0
+   git push origin 0.1.0 kynes-docs@0.1.0
+   ```
+
+5. Watch the run under **Actions → release**. When it is green, check the [GitHub release](https://github.com/wyrd-company/kynes/releases), `docker pull ghcr.io/wyrd-company/kynes:X.Y.Z`, and `brew install wyrd-company/tools/kynes` on a machine that has not installed it before.
+
+If a job fails for a passing reason, such as a runner or the network, rerun the failed jobs: the release step updates a release that already exists, the manifest step writes the same three tags again, and the formula step commits nothing when the formula is unchanged. If it fails because of the code or the workflow, fix the cause in a pull request into `main` and make a patch release; never move a tag that was pushed.
+
+### What the release workflow needs
+
+| What | Used by | For this repository |
+|---|---|---|
+| `GITHUB_TOKEN` with `contents: write` | `github-release` | Given by the workflow's `permissions`. |
+| `GITHUB_TOKEN` with `packages: write` | `image`, `image-manifest` | Given by the workflow's `permissions`. The first push creates the package `ghcr.io/wyrd-company/kynes`, linked to this repository by the image's `org.opencontainers.image.source` label, and private, as every new package is. An organisation owner makes it public once, in the package's settings under **Danger Zone → Change visibility**; until then `docker pull` needs credentials. |
+| `FORMULAE_PUBLISH_KEY`, an organisation secret | `homebrew` | A deploy key with write access to `wyrd-company/homebrew-tools`, which checks out the tap and pushes the formula. |
+| Runners `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15` | every job | GitHub's hosted runners, free for a public repository. The Linux binaries are built on Ubuntu 24.04 and need its glibc, 2.39, or later; each run's summary says which version they need. |
+| The `wyrd-company/intentional` action, 0.5.1 | `guard` | Downloads the `intentional` release from GitHub. |
+
+### Rehearsing a release
+
+A pull request that changes the release workflow, its scripts, the Dockerfile, the toolchain or a lockfile runs the release workflow as a rehearsal that publishes nothing. It builds the three binaries and both images, runs the images, and installs the formula with Homebrew from the run's own archives on Linux and macOS; it skips the GitHub release, the registry login and the tap. `task test:release` tests the scripts on their own: the formula, rendered from sample checksums and checked with `brew style` and `brew audit` when Homebrew is installed, and the tag guard against tags it makes in a scratch repository.
+
+## Checking dependencies for vulnerabilities
+
+`.github/workflows/audit.yml` runs `cargo audit` and `pnpm audit` every day and when a lockfile changes. It is not part of `task check`, so a newly published advisory does not block an unrelated change. To accept an advisory that does not reach Kynes, ignore it by its id with the reason and a date to look again: in `.cargo/audit.toml` for `cargo audit`, and under `auditConfig.ignoreGhsas` in `ui/pnpm-workspace.yaml` for `pnpm audit`.
