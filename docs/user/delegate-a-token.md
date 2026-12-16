@@ -29,7 +29,7 @@ A thread has its id only once it is started, and the token must name it, so work
 
 1. Start the thread, and tell it a token is coming before it acts on the work.
 2. Delegate to the id the thread was given: `kynes attenuate --to t3-thread:<thread-id>`.
-3. Send the thread the new token in a message, with the work. An agent that has the [skill](install.md#give-your-agents-the-skill) verifies it before it acts.
+3. Send the thread the new token in a message, with the work. An agent that has the [skill](install.md#give-your-agents-the-skill) verifies it before it acts, and again before an action it cannot undo, so the thread must keep the token. If you pass it in a file, the file is the thread's to keep: do not delete it.
 
 ## Delegate to a Dagu workflow
 

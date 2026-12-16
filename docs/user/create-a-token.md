@@ -18,7 +18,7 @@ You create the keypair once. Every token you sign uses it, and anyone can fetch 
 Open **New token** and fill in the form:
 
 1. **Label**: your name for the token, such as `Kynes release night`, up to 200 characters.
-2. **Subject**: the kind and id of the one holder it is issued to. The kinds are a T3 Code thread (its thread id), a Dagu workflow (its DAG name, covering every run), a Dagu run (`<dag-name>/<run-id>`), and other (any text).
+2. **Subject**: the kind and id of the one holder it is issued to. The kinds are a T3 Code thread (its thread id), a Dagu workflow (its DAG name, covering every run), a Dagu run (`<dag-name>/<run-id>`), and other (any text). To name the holder exactly, have it run `kynes whoami` and paste what it prints: the kind is set from the `<kind>:` in front, and the rest becomes the id.
 3. **Operator choice**: tick it to grant `operator=<your handle>`, which says the holder works for you: it may register you as the operator for its commits and pushes, and act on your behalf within the token's other grants and directives. It does not let the holder make decisions for you. Tick its delegable box to let the holder pass that on.
 4. **Grants**: add a row for each authority, with a name and a value, such as `merge` and `wyrd-company/kynes`. The names offered come from the shared list in **Settings**, and you can type any other except `operator`, which only the operator choice sets. Tick a row's delegable box to let the holder pass that grant on; a grant that is not delegable counts only for the subject.
 5. **Directives**: add a row for each rule of engagement in prose, such as `Do not merge until CI is green`. Every directive binds every holder.

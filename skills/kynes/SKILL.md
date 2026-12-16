@@ -16,6 +16,8 @@ Verify a token as soon as you receive it, and again, with `--grant` for that act
 KYNES_TOKEN='<token>' kynes verify
 ```
 
+`kynes` has to know the service's address. Set it in `KYNES_SERVICE_URL`, pass `--service-url <url>`, or put `service-url: <url>` in `~/.config/kynes/client.yml`. Without one of them `kynes verify` exits `2`.
+
 Put the token in `KYNES_TOKEN`, or in a file read with `--token-file`; `kynes` never takes it as an argument. `kynes verify` detects who you are from the environment (`T3CODE_THREAD_ID` in a T3 Code thread, `DAG_NAME` and `DAG_RUN_ID` in a Dagu step), and `kynes whoami` prints what it detected. When the work needs a particular grant, ask about it, written exactly as `<name>=<value>`:
 
 ```sh
@@ -74,8 +76,8 @@ You can pass on a grant only when you hold it and it is marked "may be passed on
 
 1. Start the thread, and tell it a token is coming before it acts on the work.
 2. Run `kynes attenuate --to t3-thread:<its thread id>`, with the id the thread tools returned when you started it.
-3. Send the thread the new token in a message, with what the work is and that it can run `kynes skill` to learn how to verify it.
+3. Send the thread the new token in a message, with what the work is and that it can run `kynes skill` to learn how to verify it. The thread's own conversation is the channel for this: the recipient must be able to verify the token again later, so give it the token itself and do not take it back. If you pass it in a file instead, the file is the recipient's to keep: do not delete it.
 
-**A Dagu workflow**: `--to dagu-workflow:<DAG name>` lets every run of that DAG hold the token, and `--to dagu-run:<DAG name>/<run id>` one run only. Give the token to its steps in `KYNES_TOKEN`.
+**A Dagu workflow**: `--to dagu-workflow:<DAG name>` lets every run of that DAG hold the token, and `--to dagu-run:<DAG name>/<run id>` one run only. Give the token to its steps in `KYNES_TOKEN`, where they can verify it each time they run.
 
 `attenuate` exits `1` with a reason when it refuses: `grant-not-delegable` (you do not hold that grant, or may not pass it on), `expiry-too-late` (a `--ttl` past the token's own expiry), `sealed` (no one may delegate this token), or a reason the token is invalid. It exits `2` when it cannot tell who you are; pass `--as <kind>:<id>` with your identity. It exits `3`, as `kynes verify` does, when the check could not be made.
