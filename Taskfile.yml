@@ -107,6 +107,12 @@ tasks:
             exit 1
           fi
 
+  docs:generate:
+    desc: Regenerate command-line.cli.json and the reference pages and definition copies in docs/user from the definitions
+    cmds:
+      - KYNES_BLESS=1 cargo test --locked --test command_line command_line_cli_json_is_what_the_binary_accepts
+      - KYNES_BLESS=1 cargo test --locked --test user_docs the_generated_reference_is_committed
+
   demo:
     desc: Record the README's demo, docs/user/assets/demo.gif, with VHS
     deps: [build:ui]

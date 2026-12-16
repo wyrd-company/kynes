@@ -1,0 +1,90 @@
+---
+title: Run the service
+product: kynes
+order: 10
+---
+
+Run the Kynes service from its container image, with its state on a volume, so operators can sign in, create their keypairs and sign tokens. The service is the same `kynes` binary as the command line, run as `kynes serve`.
+
+You need:
+
+- Docker, or another container runtime, on the host that runs the service.
+- An OpenBao server with a KV version 2 store, where the service keeps operators' private keys: see [Keep operators' keys in OpenBao](keep-keys-in-openbao.md).
+- An OpenID Connect provider that puts each operator's handle in a claim: see [Sign operators in with Pocket ID](sign-in-with-pocket-id.md) for the worked example.
+- The URL operators will open the service at. Serve it over HTTPS, through your reverse proxy, so session cookies are marked `Secure`.
+
+## Write the configuration
+
+The service reads `/etc/kynes/server.yml`. Start from [`examples/server.yml`](examples/server.yml); the [configuration reference](configuration.md) lists every setting. This configuration keeps state under `/data`, reads the sign-in client secret from a file, and reads the cookie key and the OpenBao credentials from OpenBao and a file:
+
+```yaml
+listen-address: 0.0.0.0:8080
+public-url: https://kynes.example.com
+state-dir: /data
+
+oidc:
+  issuer-url: https://id.example.com
+  client-id: <client-id>
+  client-secret:
+    file: /run/secrets/kynes-oidc-client-secret
+
+cookie-key:
+  vault:
+    path: kynes/service
+    key: cookie-key
+
+vault:
+  address: https://openbao.example.com:8200
+  auth:
+    mode: approle
+    role-id: <role-id>
+    secret-id:
+      file: /run/secrets/kynes-openbao-secret-id
+```
+
+Replace `<client-id>` with the client id your OIDC provider gave Kynes, and `<role-id>` with the OpenBao AppRole's role id.
+
+A secret is never written in the file itself: each names one source, `file`, `command`, `vault` or, for development only, `value`. The service reads each secret when it needs it, so a rotated secret is picked up without a restart. The cookie key signs and encrypts session cookies; changing it signs every operator out.
+
+Every setting also has an environment variable and a flag, derived from its path: `oidc.client-id` is `KYNES_OIDC_CLIENT_ID` and `--oidc-client-id`. The environment overrides the file, and a flag overrides both.
+
+## Check the configuration
+
+`kynes config validate` checks the file without reading any secret or contacting OpenBao, and names each problem with the setting and where it came from:
+
+```sh
+docker run --rm -v "$PWD/server.yml:/etc/kynes/server.yml:ro" ghcr.io/wyrd-company/kynes config validate --mode server
+```
+
+It exits `0` when the configuration is valid. `kynes config show --mode server` prints the merged configuration with its defaults and where each value came from, with every inline secret shown as `<redacted>`.
+
+## Start the service
+
+Mount the configuration, the files its secrets name, and a volume for `/data`, which holds the service's database, `kynes.db`:
+
+```sh
+docker volume create kynes-data
+docker run -d --name kynes \
+  -p 8080:8080 \
+  -v "$PWD/server.yml:/etc/kynes/server.yml:ro" \
+  -v "$PWD/secrets:/run/secrets:ro" \
+  -v kynes-data:/data \
+  ghcr.io/wyrd-company/kynes
+```
+
+The container runs `kynes serve` as a user that is not root. The service exits with a message that says why when OpenBao or the state directory cannot be used.
+
+## Check that it runs
+
+The service answers `/healthz`, and lists the operators that have a keypair without sign-in:
+
+```sh
+curl -fsS https://kynes.example.com/healthz
+curl -fsS https://kynes.example.com/api/public/operators
+```
+
+Then open the public URL in a browser and sign in, as [Create and revoke a token](create-a-token.md) describes. The command line on agents' machines points at the same URL, as [Install Kynes](install.md#point-it-at-your-service) describes.
+
+## Upgrade
+
+Pull the new image and start the container again with the same volume. The keypairs live in OpenBao and the tokens in `/data`, so both survive.

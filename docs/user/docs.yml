@@ -1,0 +1,55 @@
+# yaml-language-server: $schema=https://wyrd.foo/schemas/docs/v1.json
+schemaVersion: 1
+assets:
+  - assets/demo.gif
+  - examples/client.yml
+  - examples/server.yml
+  - schemas/configuration.client.schema.json
+  - schemas/configuration.server.schema.json
+  - schemas/token.schema.json
+products:
+  kynes:
+    name: kynes
+    version: 0.1.0
+    docs-version: 0.1.0
+    tagline: Signed authority that operators grant to agents, and agents verify and delegate.
+    blurb: >-
+      An operator signs a token that states what one agent thread or workflow may do on their behalf. Any agent verifies it with the operator's public key, reads who granted what to whom, and passes a narrower copy to the agents it delegates to.
+    status: preview
+    category: Agent Tooling
+    highlights:
+      - Sign a token for one T3 Code thread, Dagu workflow or run, with grants, directives and a time to live.
+      - Verify a token with the operator's public key alone, and read who granted what to whom in plain sentences.
+      - Delegate by keeping a subset of the grants you may pass on; a delegation never adds to what it received.
+      - See your live tokens and revoke one together with every token delegated from it.
+      - Ship a skill in the binary that tells an agent what a valid token means.
+    media:
+      - src: assets/demo.gif
+        caption: A thread verifies its token, delegates the merge grant to a second thread, and the second thread finds it holds no release grant.
+    kinds:
+      - kind: cli
+        install:
+          - method: homebrew
+            os: [macos, linux]
+            command: brew install wyrd-company/tools/kynes
+      - kind: app
+        install:
+          - method: docker
+            command: docker pull ghcr.io/wyrd-company/kynes
+    nav:
+      - section: Users
+        groups:
+          - group: Tutorials
+            pages: [getting-started]
+          - group: How-to guides
+            pages: [install, verify-a-token, delegate-a-token, create-a-token]
+          - group: Explanation
+            pages: [overview]
+      - section: Administration
+        groups:
+          - group: How-to guides
+            pages: [run-the-service, keep-keys-in-openbao, sign-in-with-pocket-id]
+      - section: References
+        groups:
+          - group: References
+            pages: [command-line, configuration, verification-result]

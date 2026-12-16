@@ -50,3 +50,17 @@ oidc:
 ```
 
 `kynes serve` also needs OpenBao. It reads `BAO_ADDR` and `VAULT_ADDR` from the environment: unset them unless they name the server you mean to use, and use a development server such as the one in `tests/openbao/compose.yml`.
+
+## Generated files and the demo
+
+`docs/specifications/command-line.cli.json`, the reference pages in `docs/user/` (`command-line.md`, `configuration.md` and `verification-result.md`) and the copies of the definitions in `docs/user/schemas/` are generated from the command line's definitions and the specification schemas. A test fails when they differ from what would be generated. After changing a command, a flag or a schema, regenerate them and review the diff:
+
+```sh
+task docs:generate
+```
+
+The README's demo, `docs/user/assets/demo.gif`, is recorded with [VHS](https://github.com/charmbracelet/vhs) from `docs/demo/demo.tape`. Record it again after a change to what `kynes verify` or `kynes attenuate` prints:
+
+```sh
+task demo
+```

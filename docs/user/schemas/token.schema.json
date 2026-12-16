@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wyrd-company/kynes/blob/main/docs/specifications/token.schema.json",
+  "title": "Kynes verification result",
+  "description": "The result of verifying a Kynes token, as docs/specifications/token.yml defines it. It is filled in as far as the token could be read, for an invalid token too.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "valid",
+    "reason",
+    "asked",
+    "operator",
+    "label",
+    "issued",
+    "subject",
+    "delegations",
+    "recipient",
+    "holder-checked",
+    "revocation-checked",
+    "grants",
+    "directives",
+    "expires",
+    "sealed"
+  ],
+  "properties": {
+    "valid": {
+      "description": "Whether the token passed every rule.",
+      "type": "boolean"
+    },
+    "reason": {
+      "description": "The reason of the first rule the token failed, or null when it is valid.",
+      "oneOf": [{ "$ref": "#/$defs/reason" }, { "type": "null" }]
+    },
+    "asked": {
+      "description": "Each grant asked about, and whether the token holds it.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "value", "held"],
+        "properties": {
+          "name": { "description": "The grant's name, as asked.", "type": "string" },
+          "value": { "description": "The grant's value, as asked.", "type": "string" },
+          "held": { "description": "Whether the token is valid and the grant is one of its effective grants.", "type": "boolean" }
+        }
+      }
+    },
+    "operator": {
+      "description": "The operator's handle from the wire form, or null when the token is not in the wire form.",
+      "oneOf": [{ "$ref": "#/$defs/handle" }, { "type": "null" }]
+    },
+    "label": {
+      "description": "The operator's name for the token.",
+      "type": ["string", "null"]
+    },
+    "issued": {
+      "description": "When the token was signed.",
+      "oneOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }]
+    },
+    "subject": {
+      "description": "The identity the token was issued to.",
+      "oneOf": [{ "$ref": "#/$defs/identity" }, { "type": "null" }]
+    },
+    "delegations": {
+      "description": "Each delegation block, in order, as it was read.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["from", "to", "keep", "directives", "expires"],
+        "properties": {
+          "from": { "description": "The holder that delegated.", "$ref": "#/$defs/identity" },
+          "to": { "description": "The recipient.", "$ref": "#/$defs/identity" },
+          "keep": {
+            "description": "The grants the block keeps, each with its `name` and `value`, whether or not they are effective.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "value"],
+              "properties": {
+                "name": { "type": "string" },
+                "value": { "type": "string" }
+              }
+            }
+          },
+          "directives": { "description": "The directives the block adds.", "type": "array", "items": { "type": "string" } },
+          "expires": { "description": "The expiry the block sets, or null when it sets none.", "oneOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }] }
+        }
+      }
+    },
+    "recipient": {
+      "description": "The `to` of the last delegation, or the subject when there is none.",
+      "oneOf": [{ "$ref": "#/$defs/identity" }, { "type": "null" }]
+    },
+    "holder-checked": {
+      "description": "Whether the holder rule was applied. False when the holder's identities were not known, or when an earlier rule failed.",
+      "type": "boolean"
+    },
+    "revocation-checked": {
+      "description": "Whether the revocation rule was applied. False when no revoked list was available, or when an earlier rule failed.",
+      "type": "boolean"
+    },
+    "grants": {
+      "description": "The effective grants, each marked delegable or not.",
+      "type": "array",
+      "items": {
+        "allOf": [{ "$ref": "#/$defs/grant" }],
+        "type": "object",
+        "unevaluatedProperties": false,
+        "required": ["delegable"],
+        "properties": { "delegable": { "description": "Whether the current holder may pass the grant on.", "type": "boolean" } }
+      }
+    },
+    "directives": {
+      "description": "The effective directives: the operator's, then each delegation's in order.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "by"],
+        "properties": {
+          "text": { "description": "The directive, as written.", "type": "string" },
+          "by": {
+            "description": "`operator` when the operator wrote it, or the `from` of the delegation that added it.",
+            "oneOf": [{ "const": "operator" }, { "$ref": "#/$defs/identity" }]
+          }
+        }
+      }
+    },
+    "expires": {
+      "description": "The effective expiry: the earliest of every block's, or null for none.",
+      "oneOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }]
+    },
+    "sealed": {
+      "description": "Whether the token is sealed, or null when it could not be read.",
+      "type": ["boolean", "null"]
+    }
+  },
+  "$defs": {
+    "reason": {
+      "description": "Why a token is invalid: the rule it failed first.",
+      "oneOf": [
+        { "const": "malformed", "description": "The text is not in the wire form, its Biscuit part does not parse, a block holds content Kynes does not write, or the check failed for another reason." },
+        { "const": "unknown-operator", "description": "No public key is known for the operator named in the wire form." },
+        { "const": "bad-signature", "description": "The signatures do not verify against the operator's public key." },
+        { "const": "unsupported-version", "description": "The token is written in a format version other than 1." },
+        { "const": "expired", "description": "The expiry of a block has passed." },
+        { "const": "revoked", "description": "The operator revoked the token, or a token it was delegated from." },
+        { "const": "broken-chain", "description": "A delegation does not start from the holder the block before it passed the token to." },
+        { "const": "not-holder", "description": "None of the holder's identities is the token's current recipient." }
+      ]
+    },
+    "handle": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "identity": {
+      "description": "`<kind>:<id>`, split at the first colon. A `dagu-run` id is `<DAG name>/<run id>`.",
+      "type": "string",
+      "pattern": "^(t3-thread:[\\s\\S]+|dagu-workflow:[\\s\\S]+|dagu-run:[\\s\\S]+/[^/]+|other:[\\s\\S]+)$"
+    },
+    "grant": {
+      "type": "object",
+      "required": ["name", "value"],
+      "properties": {
+        "name": { "description": "The grant's name.", "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+        "value": { "description": "The grant's value.", "type": "string", "minLength": 1 }
+      }
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}
