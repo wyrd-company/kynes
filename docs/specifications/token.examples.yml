@@ -1,0 +1,844 @@
+description: >-
+  Example blocks and verification cases for the token specification in `docs/specifications/token.yml`. The repository's test suite builds every case's token, runs it through the verifier or the delegation, and fails when the outcome differs from what the case states.
+
+  Keys. The keys of the operators `alice`, `bob`, `carol` and `mallory` are generated for each run. The verifier knows the public keys of `alice` and `bob` only.
+
+  A case's token is one of: `wire`, a literal token text; `issue`, a token request that Kynes signs; or `authority`, an authority block written in Datalog and signed as is, for content Kynes would never write. `operator` is the handle in the wire form (default `alice`), and `signed-by` names the key that signs the authority block (default the operator's own). `then` lists what is done to the token next, in order: `delegate` appends a delegation through Kynes, `append` appends a block written in Datalog, and `seal` seals the token. Times default to `2026-06-01T11:00:00Z` for issuing and `2026-06-01T12:00:00Z` for delegating and verifying.
+
+  A case either verifies the token, with the context in `verify`, or asks for a delegation, with `delegate`. In `verify`, an absent `holder` means the holder's identities are not known and an absent `revoked` means the revoked list is not available; `revoked` lists the positions of the blocks whose revocation identifiers are revoked, the authority block being 0. A delegation case states `refused` when the delegation is refused; otherwise the new token is verified with the holder set to the recipient, and `expect` applies to that result.
+
+  `expect` states only what the case is about. `grants` lists the effective grants as `<name>=<value>` and `delegable` those marked delegable; `directives` lists each effective directive as `<author>: <text>`; `delegations` lists each as `<from> -> <to>`; `asked` maps each grant asked about to whether it is held.
+defaults:
+  issued: 2026-06-01T11:00:00Z
+  now: 2026-06-01T12:00:00Z
+cases:
+  # A token as Kynes issues it.
+
+  - name: an issued token is valid for its subject
+    covers: [rule-1, rule-2, rule-3, rule-4, rule-5, rule-6, rule-7, rule-8, effective-grants-without-delegation, kind-t3-thread]
+    token:
+      issue: &release
+        label: Release 0.1.0
+        subject: t3-thread:lead
+        operator-choice: {delegable: true}
+        grants: [merge=kynes, release=kynes]
+        delegable: [merge=kynes]
+        directives: [Do not force-push.]
+        expires: 2026-06-02T11:00:00Z
+    verify:
+      holder: [t3-thread:lead]
+      revoked: []
+      asked: [merge=kynes]
+    expect:
+      valid: true
+      operator: alice
+      label: Release 0.1.0
+      issued: 2026-06-01T11:00:00Z
+      subject: t3-thread:lead
+      recipient: t3-thread:lead
+      delegations: []
+      grants: [operator=alice, merge=kynes, release=kynes]
+      delegable: [operator=alice, merge=kynes]
+      directives: ["operator: Do not force-push."]
+      expires: 2026-06-02T11:00:00Z
+      asked: {merge=kynes: true}
+      holder-checked: true
+      revocation-checked: true
+      sealed: false
+
+  - name: a verifier that knows neither the holder nor the revoked list skips both rules
+    covers: [holder-unknown, revocation-unknown]
+    token:
+      issue: *release
+    verify: {}
+    expect:
+      valid: true
+      holder-checked: false
+      revocation-checked: false
+
+  - name: a valid token that lacks a grant asked about is still valid
+    covers: [grants-asked-about]
+    token:
+      issue: *release
+    verify:
+      holder: [t3-thread:lead]
+      asked: [release=kynes, release=other, deploy=production]
+    expect:
+      valid: true
+      asked: {release=kynes: true, release=other: false, deploy=production: false}
+
+  - name: a token without a time to live has no expiry
+    covers: [effective-expiry]
+    token:
+      issue:
+        label: No expiry
+        subject: t3-thread:lead
+        grants: [merge=kynes]
+    verify:
+      now: 2036-01-01T00:00:00Z
+      holder: [t3-thread:lead]
+    expect:
+      valid: true
+      expires: null
+      grants: [merge=kynes]
+      delegable: []
+
+  - name: text that holds Datalog syntax, quotes and new lines reads back unchanged and adds nothing
+    covers: [parameters]
+    token:
+      issue:
+        label: "x\"); grant(\"release\", \"everything\"); label(\"y"
+        subject: "other:a \"quoted\"\nid"
+        grants: ["merge=a\") or true; check if false; //", "merge=line one\nline two"]
+        directives: ["\\\"); directive(\"injected", "trusting authority"]
+    verify:
+      holder: ["other:a \"quoted\"\nid"]
+    expect:
+      valid: true
+      label: "x\"); grant(\"release\", \"everything\"); label(\"y"
+      subject: "other:a \"quoted\"\nid"
+      grants: ["merge=a\") or true; check if false; //", "merge=line one\nline two"]
+      directives: ["operator: \\\"); directive(\"injected", "operator: trusting authority"]
+
+  # Identities.
+
+  - name: a run of a workflow holds a token issued to the workflow
+    covers: [kind-dagu-workflow, kind-dagu-run, workflow-to-run-match]
+    token:
+      issue: &workflow
+        label: Nightly release
+        subject: dagu-workflow:release
+        grants: [release=kynes]
+        delegable: [release=kynes]
+    verify:
+      holder: [dagu-run:release/42]
+    expect:
+      valid: true
+      recipient: dagu-workflow:release
+      holder-checked: true
+
+  - name: a run of another workflow does not hold it
+    covers: [workflow-to-run-match, not-holder]
+    token:
+      issue: *workflow
+    verify:
+      holder: [dagu-run:releases/42]
+    expect:
+      valid: false
+      reason: not-holder
+
+  - name: a workflow does not hold a token issued to one of its runs
+    covers: [kind-dagu-run, not-holder]
+    token:
+      issue:
+        label: One run
+        subject: dagu-run:release/42
+    verify:
+      holder: [dagu-run:release/43]
+    expect:
+      valid: false
+      reason: not-holder
+
+  - name: a token issued to a run is held by that run
+    covers: [kind-dagu-run]
+    token:
+      issue:
+        label: One run
+        subject: dagu-run:group/release/42
+    verify:
+      holder: [dagu-run:group/release/42]
+    expect:
+      valid: true
+
+  - name: a holder with several identities holds the token when any one matches
+    covers: [kind-other, several-identities]
+    token:
+      issue:
+        label: A bot
+        subject: other:ci-bot
+    verify:
+      holder: [t3-thread:lead, other:ci-bot]
+    expect:
+      valid: true
+
+  # Rule 1: the wire form.
+
+  - name: a token without its Biscuit part is malformed
+    covers: [malformed, rule-1]
+    token:
+      wire: kynes.alice
+    verify: {}
+    expect:
+      valid: false
+      reason: malformed
+      operator: null
+
+  - name: a token with another prefix is malformed
+    covers: [malformed, rule-1]
+    token:
+      wire: biscuit.alice.En0KEwoE
+    verify: {}
+    expect:
+      valid: false
+      reason: malformed
+
+  - name: a handle that is not lower case is malformed
+    covers: [malformed, rule-1]
+    token:
+      wire: kynes.Alice.En0KEwoE
+    verify: {}
+    expect:
+      valid: false
+      reason: malformed
+
+  - name: a Biscuit part that does not parse is malformed
+    covers: [malformed, rule-1]
+    token:
+      wire: kynes.alice.not-a-biscuit
+    verify: {}
+    expect:
+      valid: false
+      reason: malformed
+      operator: alice
+      sealed: null
+
+  # Rules 2 and 3: the key and the signature.
+
+  - name: a token from an operator whose key is not known is refused
+    covers: [unknown-operator, rule-2]
+    token:
+      operator: carol
+      issue: *release
+    verify: {}
+    expect:
+      valid: false
+      reason: unknown-operator
+      operator: carol
+
+  - name: a token signed with another key is refused
+    covers: [bad-signature, rule-3]
+    token:
+      signed-by: mallory
+      issue: *release
+    verify: {}
+    expect:
+      valid: false
+      reason: bad-signature
+
+  # Rule 4: the content of the blocks.
+
+  - name: a token of another format version is unsupported
+    covers: [unsupported-version, rule-4]
+    token:
+      authority: |
+        kynes(2);
+        issuer("alice");
+        label("From the future");
+        issued(2026-06-01T11:00:00Z);
+        subject("t3-thread", "lead");
+        colour("blue");
+    verify: {}
+    expect:
+      valid: false
+      reason: unsupported-version
+
+  - name: an authority block without a label is malformed
+    covers: [malformed, rule-4]
+    token:
+      authority: |
+        kynes(1);
+        issuer("alice");
+        issued(2026-06-01T11:00:00Z);
+        subject("t3-thread", "lead");
+    verify: {}
+    expect:
+      valid: false
+      reason: malformed
+
+  - name: an authority block with two subjects is malformed
+    covers: [malformed, rule-4]
+    token:
+      authority: |
+        kynes(1);
+        issuer("alice");
+        label("Two subjects");
+        issued(2026-06-01T11:00:00Z);
+        subject("t3-thread", "lead");
+        subject("t3-thread", "other");
+    verify: {}
+    expect:
+      valid: false
+      reason: malformed
+
+  - name: an issuer other than the handle in the wire form is malformed
+    covers: [malformed, rule-4]
+    token:
+      authority: |
+        kynes(1);
+        issuer("bob");
+        label("Whose?");
+        issued(2026-06-01T11:00:00Z);
+        subject("t3-thread", "lead");
+    verify: {}
+    expect:
+      valid: false
+      reason: malformed
+
+  - name: a delegable fact that names no grant of its block is malformed
+    covers: [malformed, rule-4]
+    token:
+      authority: |
+        kynes(1);
+        issuer("alice");
+        label("Delegable nothing");
+        issued(2026-06-01T11:00:00Z);
+        subject("t3-thread", "lead");
+        grant("merge", "kynes");
+        delegable("release", "kynes");
+    verify: {}
+    expect:
+      valid: false
+      reason: malformed
+
+  - name: a grant whose name is not a grant name is malformed
+    covers: [malformed, rule-4]
+    token:
+      authority: |
+        kynes(1);
+        issuer("alice");
+        label("Bad name");
+        issued(2026-06-01T11:00:00Z);
+        subject("t3-thread", "lead");
+        grant("Merge", "kynes");
+    verify: {}
+    expect:
+      valid: false
+      reason: malformed
+
+  - name: an expiry without its check is malformed
+    covers: [malformed, rule-4]
+    token:
+      authority: |
+        kynes(1);
+        issuer("alice");
+        label("Unchecked expiry");
+        issued(2026-06-01T11:00:00Z);
+        subject("t3-thread", "lead");
+        expires(2026-06-02T11:00:00Z);
+    verify: {}
+    expect:
+      valid: false
+      reason: malformed
+
+  - name: a check other than the expiry check is malformed
+    covers: [malformed, rule-4]
+    token:
+      authority: |
+        kynes(1);
+        issuer("alice");
+        label("Other check");
+        issued(2026-06-01T11:00:00Z);
+        subject("t3-thread", "lead");
+        check if time($t), $t <= 2026-06-02T11:00:00Z, $t >= 2026-06-01T00:00:00Z;
+    verify: {}
+    expect:
+      valid: false
+      reason: malformed
+
+  - name: a block that holds a rule is malformed
+    covers: [malformed, rule-4]
+    token:
+      issue: *release
+      then:
+        - append: |
+            delegation("t3-thread", "lead", "t3-thread", "helper");
+            grant($name, $value) <- keep($name, $value);
+    verify: {}
+    expect:
+      valid: false
+      reason: malformed
+
+  - name: a grant fact in a delegation block counts for nothing and makes the token malformed
+    covers: [malformed, rule-4, facts-count-only-in-their-block]
+    token:
+      issue: *release
+      then:
+        - append: |
+            delegation("t3-thread", "lead", "t3-thread", "helper");
+            grant("deploy", "production");
+    verify: {}
+    expect:
+      valid: false
+      reason: malformed
+
+  - name: a keep fact in the authority block makes the token malformed
+    covers: [malformed, rule-4, facts-count-only-in-their-block]
+    token:
+      authority: |
+        kynes(1);
+        issuer("alice");
+        label("Keep in the wrong block");
+        issued(2026-06-01T11:00:00Z);
+        subject("t3-thread", "lead");
+        grant("merge", "kynes");
+        keep("merge", "kynes");
+    verify: {}
+    expect:
+      valid: false
+      reason: malformed
+
+  - name: a later block without a delegation fact is malformed
+    covers: [malformed, rule-4]
+    token:
+      issue: *release
+      then:
+        - append: |
+            directive("No delegation here.");
+    verify: {}
+    expect:
+      valid: false
+      reason: malformed
+
+  # Rule 5: expiry.
+
+  - name: a token past its expiry has expired
+    covers: [expired, rule-5]
+    token:
+      issue: *release
+    verify:
+      now: 2026-06-02T11:00:01Z
+      holder: [t3-thread:lead]
+    expect:
+      valid: false
+      reason: expired
+      label: Release 0.1.0
+      asked: {}
+
+  - name: a token is valid at the second it expires
+    covers: [rule-5]
+    token:
+      issue: *release
+    verify:
+      now: 2026-06-02T11:00:00Z
+      holder: [t3-thread:lead]
+    expect:
+      valid: true
+
+  - name: a delegation that shortens the time to live expires the token sooner
+    covers: [expired, rule-5, effective-expiry]
+    token:
+      issue: *release
+      then:
+        - delegate:
+            as: [t3-thread:lead]
+            to: t3-thread:helper
+            keep: [merge=kynes]
+            expires: 2026-06-01T13:00:00Z
+    verify:
+      now: 2026-06-01T14:00:00Z
+      holder: [t3-thread:helper]
+    expect:
+      valid: false
+      reason: expired
+      expires: 2026-06-01T13:00:00Z
+
+  # Rule 6: revocation.
+
+  - name: a revoked token is refused
+    covers: [revoked, rule-6]
+    token:
+      issue: *release
+    verify:
+      holder: [t3-thread:lead]
+      revoked: [0]
+    expect:
+      valid: false
+      reason: revoked
+      revocation-checked: true
+
+  - name: revoking the authority block revokes every token delegated from it
+    covers: [revoked, rule-6]
+    token:
+      issue: *release
+      then:
+        - delegate:
+            as: [t3-thread:lead]
+            to: t3-thread:helper
+            keep: [merge=kynes]
+    verify:
+      holder: [t3-thread:helper]
+      revoked: [0]
+    expect:
+      valid: false
+      reason: revoked
+
+  - name: a revoked delegation block is refused too
+    covers: [revoked, rule-6]
+    token:
+      issue: *release
+      then:
+        - delegate:
+            as: [t3-thread:lead]
+            to: t3-thread:helper
+            keep: [merge=kynes]
+    verify:
+      holder: [t3-thread:helper]
+      revoked: [1]
+    expect:
+      valid: false
+      reason: revoked
+
+  # Rule 7: the chain of delegations.
+
+  - name: a delegation from someone who does not hold the token breaks the chain
+    covers: [broken-chain, rule-7]
+    token:
+      issue: *release
+      then:
+        - append: |
+            delegation("t3-thread", "stranger", "t3-thread", "helper");
+            keep("merge", "kynes");
+    verify:
+      holder: [t3-thread:helper]
+    expect:
+      valid: false
+      reason: broken-chain
+
+  - name: a second delegation from someone other than the first's recipient breaks the chain
+    covers: [broken-chain, rule-7]
+    token:
+      issue: *release
+      then:
+        - delegate:
+            as: [t3-thread:lead]
+            to: t3-thread:helper
+            keep: [merge=kynes]
+        - append: |
+            delegation("t3-thread", "lead", "t3-thread", "second");
+            keep("merge", "kynes");
+    verify:
+      holder: [t3-thread:second]
+    expect:
+      valid: false
+      reason: broken-chain
+
+  - name: a run delegates a token issued to its workflow without breaking the chain
+    covers: [rule-7, workflow-to-run-match]
+    token:
+      issue: *workflow
+      then:
+        - append: |
+            delegation("dagu-run", "release/42", "t3-thread", "helper");
+            keep("release", "kynes");
+    verify:
+      holder: [t3-thread:helper]
+    expect:
+      valid: true
+      grants: [release=kynes]
+
+  # Rule 8: the holder.
+
+  - name: a holder that is not the subject does not hold the token
+    covers: [not-holder, rule-8]
+    token:
+      issue: *release
+    verify:
+      holder: [t3-thread:someone-else]
+      asked: [merge=kynes]
+    expect:
+      valid: false
+      reason: not-holder
+      holder-checked: true
+      asked: {merge=kynes: false}
+
+  - name: after a delegation the subject no longer holds the token
+    covers: [not-holder, rule-8]
+    token:
+      issue: *release
+      then:
+        - delegate:
+            as: [t3-thread:lead]
+            to: t3-thread:helper
+            keep: [merge=kynes]
+    verify:
+      holder: [t3-thread:lead]
+    expect:
+      valid: false
+      reason: not-holder
+      recipient: t3-thread:helper
+
+  # Effective content.
+
+  - name: a delegation passes on only the grants it keeps that are delegable
+    covers: [effective-grants-with-delegation, effective-directives]
+    token:
+      issue: *release
+      then:
+        - delegate:
+            as: [t3-thread:lead]
+            to: t3-thread:helper
+            keep: [merge=kynes]
+            directives: [Open the pull request as a draft.]
+    verify:
+      holder: [t3-thread:helper]
+      asked: [merge=kynes, release=kynes]
+    expect:
+      valid: true
+      delegations: [t3-thread:lead -> t3-thread:helper]
+      recipient: t3-thread:helper
+      grants: [merge=kynes]
+      delegable: [merge=kynes]
+      directives: ["operator: Do not force-push.", "t3-thread:lead: Open the pull request as a draft."]
+      expires: 2026-06-02T11:00:00Z
+      asked: {merge=kynes: true, release=kynes: false}
+
+  - name: keeping a grant that is not delegable has no effect
+    covers: [effective-grants-with-delegation]
+    token:
+      issue: *release
+      then:
+        - append: |
+            delegation("t3-thread", "lead", "t3-thread", "helper");
+            keep("merge", "kynes");
+            keep("release", "kynes");
+    verify:
+      holder: [t3-thread:helper]
+    expect:
+      valid: true
+      grants: [merge=kynes]
+
+  - name: keeping a grant the token does not hold has no effect
+    covers: [keep-names-other-grant]
+    token:
+      issue: *release
+      then:
+        - append: |
+            delegation("t3-thread", "lead", "t3-thread", "helper");
+            keep("deploy", "production");
+    verify:
+      holder: [t3-thread:helper]
+      asked: [deploy=production]
+    expect:
+      valid: true
+      grants: []
+      asked: {deploy=production: false}
+
+  - name: a grant dropped by one delegation stays dropped when a later one keeps it
+    covers: [effective-grants-with-delegation]
+    token:
+      issue: *release
+      then:
+        - delegate:
+            as: [t3-thread:lead]
+            to: t3-thread:helper
+            keep: []
+        - append: |
+            delegation("t3-thread", "helper", "t3-thread", "second");
+            keep("merge", "kynes");
+    verify:
+      holder: [t3-thread:second]
+    expect:
+      valid: true
+      grants: []
+
+  - name: directives from every block bind the holder, each attributed to its author
+    covers: [effective-directives, facts-by-block]
+    token:
+      issue: *release
+      then:
+        - delegate:
+            as: [t3-thread:lead]
+            to: t3-thread:helper
+            keep-all: true
+            directives: [Ask before merging.]
+        - delegate:
+            as: [t3-thread:helper]
+            to: dagu-run:release/7
+            keep: [merge=kynes]
+            directives: [Only merge green builds., Report back.]
+    verify:
+      holder: [dagu-run:release/7]
+    expect:
+      valid: true
+      delegations: [t3-thread:lead -> t3-thread:helper, t3-thread:helper -> dagu-run:release/7]
+      directives:
+        - "operator: Do not force-push."
+        - "t3-thread:lead: Ask before merging."
+        - "t3-thread:helper: Only merge green builds."
+        - "t3-thread:helper: Report back."
+
+  - name: the effective expiry is the earliest of every block's
+    covers: [effective-expiry, facts-by-block]
+    token:
+      issue: *release
+      then:
+        - delegate:
+            as: [t3-thread:lead]
+            to: t3-thread:helper
+            keep: [merge=kynes]
+            expires: 2026-06-01T18:00:00Z
+        - append: |
+            delegation("t3-thread", "helper", "t3-thread", "second");
+            keep("merge", "kynes");
+            expires(2026-06-02T09:00:00Z);
+            check if time($t), $t <= 2026-06-02T09:00:00Z;
+    verify:
+      holder: [t3-thread:second]
+    expect:
+      valid: true
+      expires: 2026-06-01T18:00:00Z
+
+  - name: a delegation that sets no expiry leaves the expiry as it is
+    covers: [effective-expiry]
+    token:
+      issue: *release
+      then:
+        - delegate:
+            as: [t3-thread:lead]
+            to: t3-thread:helper
+            keep-all: true
+    verify:
+      holder: [t3-thread:helper]
+    expect:
+      valid: true
+      expires: 2026-06-02T11:00:00Z
+      grants: [operator=alice, merge=kynes]
+      delegable: [operator=alice, merge=kynes]
+
+  - name: a sealed token still verifies
+    covers: [sealed-verifies]
+    token:
+      issue: *release
+      then:
+        - delegate:
+            as: [t3-thread:lead]
+            to: t3-thread:helper
+            keep: [merge=kynes]
+            seal: true
+    verify:
+      holder: [t3-thread:helper]
+    expect:
+      valid: true
+      sealed: true
+
+  # Delegating.
+
+  - name: a run delegates as itself, not as its workflow
+    covers: [delegating, workflow-to-run-match]
+    token:
+      issue: *workflow
+    delegate:
+      as: [dagu-run:release/42]
+      to: t3-thread:helper
+      keep-all: true
+    expect:
+      valid: true
+      delegations: [dagu-run:release/42 -> t3-thread:helper]
+      grants: [release=kynes]
+
+  - name: a delegation that keeps nothing passes on the directives only
+    covers: [delegating]
+    token:
+      issue: *release
+    delegate:
+      as: [t3-thread:lead]
+      to: t3-thread:helper
+      keep: []
+      directives: [Read only.]
+    expect:
+      valid: true
+      grants: []
+      directives: ["operator: Do not force-push.", "t3-thread:lead: Read only."]
+
+  - name: keeping a grant that is not delegable is refused
+    covers: [grant-not-delegable]
+    token:
+      issue: *release
+    delegate:
+      as: [t3-thread:lead]
+      to: t3-thread:helper
+      keep: [release=kynes]
+    expect:
+      refused: grant-not-delegable
+
+  - name: keeping a grant the token does not hold is refused
+    covers: [grant-not-delegable]
+    token:
+      issue: *release
+    delegate:
+      as: [t3-thread:lead]
+      to: t3-thread:helper
+      keep: [deploy=production]
+    expect:
+      refused: grant-not-delegable
+
+  - name: keeping a grant an earlier delegation dropped is refused
+    covers: [grant-not-delegable]
+    token:
+      issue: *release
+      then:
+        - delegate:
+            as: [t3-thread:lead]
+            to: t3-thread:helper
+            keep: []
+    delegate:
+      as: [t3-thread:helper]
+      to: t3-thread:second
+      keep: [merge=kynes]
+    expect:
+      refused: grant-not-delegable
+
+  - name: an expiry later than the token's own is refused, not shortened
+    covers: [expiry-too-late]
+    token:
+      issue: *release
+    delegate:
+      as: [t3-thread:lead]
+      to: t3-thread:helper
+      keep: [merge=kynes]
+      expires: 2026-06-03T11:00:00Z
+    expect:
+      refused: expiry-too-late
+
+  - name: a sealed token cannot be delegated
+    covers: [sealed]
+    token:
+      issue: *release
+      then:
+        - seal: true
+    delegate:
+      as: [t3-thread:lead]
+      to: t3-thread:helper
+      keep: [merge=kynes]
+    expect:
+      refused: sealed
+
+  - name: a holder that does not hold the token cannot delegate it
+    covers: [not-holder, delegating]
+    token:
+      issue: *release
+    delegate:
+      as: [t3-thread:someone-else]
+      to: t3-thread:helper
+    expect:
+      refused: not-holder
+
+  - name: a delegation needs the holder's identities
+    covers: [not-holder, delegating]
+    token:
+      issue: *release
+    delegate:
+      to: t3-thread:helper
+    expect:
+      refused: not-holder
+
+  - name: an expired token cannot be delegated
+    covers: [expired, delegating]
+    token:
+      issue: *release
+    delegate:
+      now: 2026-06-03T00:00:00Z
+      as: [t3-thread:lead]
+      to: t3-thread:helper
+    expect:
+      refused: expired
