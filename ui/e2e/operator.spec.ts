@@ -43,6 +43,8 @@ test("an operator creates their keypair", async ({ page, request }) => {
   await expect(page.getByText(`Signed in as ${OPERATOR}`)).toBeVisible();
   await page.keyboard.press("Tab");
   await expect(page.getByRole("link", { name: "Skip to content" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: "Kynes" })).toBeFocused();
   await checkView(page, "tokens-first-use");
 
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Key" }).click();
