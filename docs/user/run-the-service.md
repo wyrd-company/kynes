@@ -15,12 +15,10 @@ You need:
 
 ## Write the configuration
 
-The service reads `/etc/kynes/server.yml`. Start from [`examples/server.yml`](examples/server.yml); the [configuration reference](configuration.md) lists every setting. This configuration keeps state under `/data`, reads the sign-in client secret from a file, and reads the cookie key and the OpenBao credentials from OpenBao and a file:
+The service reads `/etc/kynes/server.yml`. Start from [`examples/server.yml`](examples/server.yml); the [configuration reference](configuration.md) lists every setting. This configuration reads the sign-in client secret from a file, and reads the cookie key and the OpenBao credentials from OpenBao and a file:
 
 ```yaml
-listen-address: 0.0.0.0:8080
 public-url: https://kynes.example.com
-state-dir: /data
 
 oidc:
   issuer-url: https://id.example.com
@@ -48,6 +46,8 @@ A secret is never written in the file itself: each names one source, `file`, `co
 
 Every setting that is a single value or a list of strings also has an environment variable and a flag, derived from its path: `oidc.client-id` is `KYNES_OIDC_CLIENT_ID` and `--oidc-client-id`. The environment overrides the file, and a flag overrides both.
 
+The image sets two settings through its environment: `KYNES_STATE_DIR=/data`, so the state is kept on the volume, and `KYNES_LISTEN_ADDRESS=0.0.0.0:8080`, so the service is reachable from outside the container. Because the environment overrides the file, `state-dir` and `listen-address` in the file have no effect in the container; to change either, pass the variable with `-e`.
+
 ## Check the configuration
 
 `kynes config validate` checks the file without reading any secret or contacting OpenBao, and names each problem with the setting and where it came from:
@@ -60,7 +60,7 @@ It exits `0` when the configuration is valid. `kynes config show --mode server` 
 
 ## Start the service
 
-Mount the configuration, the files its secrets name, and a volume for `/data`, which holds the service's database, `kynes.db`:
+Mount the configuration, the files its secrets name, and a volume for `/data`, which holds the service's database, `kynes.db`. The service runs as the image's user `nonroot`, user and group id 65532, so the files its secrets name must be readable by that user.
 
 ```sh
 docker volume create kynes-data
@@ -70,6 +70,17 @@ docker run -d --name kynes \
   -v "$PWD/secrets:/run/secrets:ro" \
   -v kynes-data:/data \
   ghcr.io/wyrd-company/kynes
+```
+
+To keep the state in a directory on the host instead of a volume, give the directory to that user first, then mount it in place of the volume:
+
+```sh
+sudo mkdir -p /srv/kynes/data
+sudo chown 65532:65532 /srv/kynes/data
+```
+
+```sh
+  -v /srv/kynes/data:/data \
 ```
 
 The container runs `kynes serve` as a user that is not root. At start-up the service opens the state directory, reads the cookie key and signs in to OpenBao; when one of them fails, it exits with a message that says why. It prints `listening on` and its address once it is ready, and stops cleanly on an interrupt or terminate signal.
@@ -87,4 +98,4 @@ Then open the public URL in a browser and sign in, as [Create and revoke a token
 
 ## Upgrade
 
-Pull the new image and start the container again with the same volume. The keypairs live in OpenBao and the tokens in `/data`, so both survive.
+Pull the new image and start the container again with the same volume or directory. The keypairs live in OpenBao and the tokens in `/data`, so both survive.

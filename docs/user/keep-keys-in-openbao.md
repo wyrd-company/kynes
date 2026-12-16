@@ -61,9 +61,11 @@ Choose how the service authenticates, and write it under `vault.auth` in its con
 
 **AppRole**, for a service that runs on its own:
 
+The service signs in to OpenBao again for each signature, and for each request with a session when the cookie key is kept in OpenBao, so give its tokens a short lifetime: each sign-in creates a token that OpenBao keeps until it expires.
+
 ```sh
 bao auth enable approle
-bao write auth/approle/role/kynes token_policies=kynes
+bao write auth/approle/role/kynes token_policies=kynes token_ttl=1m token_max_ttl=5m
 bao read -field=role_id auth/approle/role/kynes/role-id
 bao write -f -field=secret_id auth/approle/role/kynes/secret-id > kynes-openbao-secret-id
 ```
