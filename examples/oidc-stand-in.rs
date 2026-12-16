@@ -4,7 +4,7 @@
 //! cargo run --example oidc-stand-in -- --operator alice
 //! ```
 //!
-//! It signs every sign-in in as the one user its flags describe, without asking anything. Point Kynes's `oidc.issuer-url` at the issuer it prints, with the same client id and secret. Never expose it beyond the machine: anyone who reaches it is signed in.
+//! It signs every sign-in in as the one user its flags describe, without asking anything. Given more than one user, such as `--operator alice --no-operator`, it asks which of them signs in, on a page of links; a request whose `login_hint` is a user's subject skips the page. Point Kynes's `oidc.issuer-url` at the issuer it prints, with the same client id and secret. Never expose it beyond the machine: anyone who reaches it is signed in.
 
 #[path = "../tests/support/oidc.rs"]
 mod oidc;
@@ -36,16 +36,16 @@ struct Arguments {
     /// The name of the claim that carries the operator's handle.
     #[arg(long, default_value = "operator")]
     claim: String,
-    /// The claim's value. It is sent as given, so a value that is not a valid handle can be tried.
-    #[arg(long, conflicts_with = "no_operator")]
-    operator: Option<String>,
-    /// Leave the claim out.
+    /// A user whose claim has this value, sent as given, so a value that is not a valid handle can be tried. May repeat, to offer a choice of users.
+    #[arg(long)]
+    operator: Vec<String>,
+    /// A user without the claim. With --operator, it is offered as one more choice.
     #[arg(long)]
     no_operator: bool,
     /// Where the claim is sent.
     #[arg(long, value_enum, default_value_t = ClaimIn::IdToken)]
     claim_in: ClaimIn,
-    /// The user's `sub` claim. Defaults to stand-in- and the operator.
+    /// The user's `sub` claim, for a single user. Defaults to stand-in- and the operator, or stand-in-user for the user without the claim.
     #[arg(long)]
     subject: Option<String>,
     /// Refuse every sign-in with access_denied.
@@ -64,16 +64,31 @@ enum ClaimIn {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::io::Result<()> {
     let arguments = Arguments::parse();
-    if arguments.operator.is_none() && !arguments.no_operator {
-        eprintln!("error: give --operator <handle>, or --no-operator to leave the claim out");
-        std::process::exit(2);
-    }
     let placement = match arguments.claim_in {
         ClaimIn::IdToken => Placement::IdToken,
         ClaimIn::Userinfo => Placement::UserInfo,
     };
-    let subject = arguments.subject.clone().unwrap_or_else(|| format!("stand-in-{}", arguments.operator.as_deref().unwrap_or("user")));
-    let user = User { subject, claim: arguments.operator.clone().map(Value::String), placement };
+    let mut users: Vec<User> = arguments
+        .operator
+        .iter()
+        .map(|operator| User { subject: format!("stand-in-{operator}"), claim: Some(Value::String(operator.clone())), placement })
+        .collect();
+    if arguments.no_operator {
+        users.push(User { subject: "stand-in-user".to_owned(), claim: None, placement });
+    }
+    match (users.len(), &arguments.subject) {
+        (0, _) => {
+            eprintln!("error: give --operator <handle>, or --no-operator to leave the claim out");
+            std::process::exit(2);
+        }
+        (1, Some(subject)) => users[0].subject = subject.clone(),
+        (_, Some(_)) => {
+            eprintln!("error: --subject is for a single user");
+            std::process::exit(2);
+        }
+        _ => {}
+    }
+    let user = users.remove(0);
     let options = Options {
         issuer: arguments.issuer,
         client_id: arguments.client_id,
@@ -81,6 +96,7 @@ async fn main() -> std::io::Result<()> {
         redirect_uri: arguments.redirect_uri,
         claim: arguments.claim,
         user,
+        others: users,
         deny: arguments.deny,
         forgery: Default::default(),
     };

@@ -1,6 +1,6 @@
 //! A stand-in OpenID Connect provider, for tests and for running Kynes by hand.
 //!
-//! It publishes discovery metadata and a key set, and signs every user in as the one user it is configured with, without asking anything: `/authorize` sends the browser straight back with a code. It checks what a strict provider checks (the client id and secret, the registered redirect URI, PKCE with S256, a code used once), signs ID tokens with an ES256 key it generates at start, and serves a user-info endpoint. The user's `operator` claim, or another claim name, can be put in the ID token, in the user-info response only, or left out, and it can hold any JSON value, so a value that is not a valid handle can be tried. A [`Forgery`] makes it answer as a broken or hostile provider would, so tests can show that the client refuses each such answer.
+//! It publishes discovery metadata and a key set, and signs every user in as the one user it is configured with, without asking anything: `/authorize` sends the browser straight back with a code. When it is configured with more than one user, `/authorize` first shows a page that asks which of them signs in, unless the request's `login_hint` names one by its subject. It checks what a strict provider checks (the client id and secret, the registered redirect URI, PKCE with S256, a code used once), signs ID tokens with an ES256 key it generates at start, and serves a user-info endpoint. The user's `operator` claim, or another claim name, can be put in the ID token, in the user-info response only, or left out, and it can hold any JSON value, so a value that is not a valid handle can be tried. A [`Forgery`] makes it answer as a broken or hostile provider would, so tests can show that the client refuses each such answer.
 //!
 //! The integration tests start it in-process with [`StandIn::start`]. `cargo run --example oidc-stand-in -- --help` runs it as a process.
 
@@ -62,7 +62,7 @@ pub enum Forgery {
     UserInfoSubject,
 }
 
-/// The one user the provider signs in.
+/// A user the provider signs in.
 #[derive(Clone, Debug)]
 pub struct User {
     /// The `sub` claim.
@@ -96,6 +96,8 @@ pub struct Options {
     /// The name of the claim that carries the user's handle.
     pub claim: String,
     pub user: User,
+    /// More users to offer besides `user`. With any, `/authorize` asks which user signs in, unless `login_hint` is one's subject.
+    pub others: Vec<User>,
     /// Answer every authorization request with `access_denied`.
     pub deny: bool,
     /// A fault to put in the answers.
@@ -111,6 +113,7 @@ impl Default for Options {
             redirect_uri: None,
             claim: "operator".to_owned(),
             user: User::without_claim(),
+            others: Vec::new(),
             deny: false,
             forgery: Forgery::None,
         }
@@ -194,6 +197,11 @@ impl StandIn {
     /// Signs in `user` from the next authorization on.
     pub fn set_user(&self, user: User) {
         self.provider.options.lock().unwrap().user = user;
+    }
+
+    /// Offers `others` besides the user from the next authorization on, or no choice when it is empty.
+    pub fn set_others(&self, others: Vec<User>) {
+        self.provider.options.lock().unwrap().others = others;
     }
 
     /// Answers authorization requests with `access_denied`, or stops doing so.
@@ -286,7 +294,7 @@ async fn jwks(State(provider): State<Arc<Provider>>) -> Json<Value> {
     }] }))
 }
 
-/// Signs the user in at once and sends the browser back with a code, or with `access_denied`.
+/// Signs the user in at once and sends the browser back with a code, or with `access_denied`. With more than one user, and no `login_hint` naming one, it answers with a page that asks which user signs in.
 async fn authorize(State(provider): State<Arc<Provider>>, Query(query): Query<HashMap<String, String>>) -> Response {
     let options = provider.options.lock().unwrap().clone();
     let field = |name: &str| query.get(name).map(String::as_str).unwrap_or_default();
@@ -308,6 +316,18 @@ async fn authorize(State(provider): State<Arc<Provider>>, Query(query): Query<Ha
     } else {
         None
     };
+    let chosen = if options.others.is_empty() {
+        Some(options.user.clone())
+    } else {
+        let hint = query.get("login_hint");
+        std::iter::once(&options.user).chain(&options.others).find(|user| hint == Some(&user.subject)).cloned()
+    };
+    let user = match chosen {
+        Some(user) => user,
+        None if problem.is_none() && !options.deny => return choose_user(&options, &query),
+        // The browser goes back with the error, and no code is issued for anyone.
+        None => options.user.clone(),
+    };
     {
         let mut pairs = back.query_pairs_mut();
         if let Some(problem) = problem {
@@ -317,7 +337,7 @@ async fn authorize(State(provider): State<Arc<Provider>>, Query(query): Query<Ha
         } else {
             let code = random_text();
             let grant = Grant {
-                user: options.user.clone(),
+                user,
                 nonce: query.get("nonce").cloned(),
                 challenge: field("code_challenge").to_owned(),
                 redirect_uri: redirect_uri.to_owned(),
@@ -331,6 +351,43 @@ async fn authorize(State(provider): State<Arc<Provider>>, Query(query): Query<Ha
         }
     }
     (StatusCode::SEE_OTHER, [(header::LOCATION, back.to_string())]).into_response()
+}
+
+/// The page that asks which of the configured users signs in: a link for each, to the same authorization request with the user's subject as `login_hint`.
+fn choose_user(options: &Options, query: &HashMap<String, String>) -> Response {
+    let mut items = String::new();
+    for user in std::iter::once(&options.user).chain(&options.others) {
+        let mut url = Url::parse("http://authorize.invalid/authorize").expect("a fixed URL");
+        {
+            let mut pairs = url.query_pairs_mut();
+            for (name, value) in query.iter().filter(|(name, _)| name.as_str() != "login_hint") {
+                pairs.append_pair(name, value);
+            }
+            pairs.append_pair("login_hint", &user.subject);
+        }
+        let claim = match &user.claim {
+            Some(value) => format!("{} {value}", options.claim),
+            None => format!("no {} claim", options.claim),
+        };
+        let place = match (&user.claim, user.placement) {
+            (Some(_), Placement::UserInfo) => " in the user-info response",
+            _ => "",
+        };
+        items.push_str(&format!(
+            "<li><a href=\"?{}\">{}</a>: {}{place}</li>\n",
+            html_escaped(url.query().unwrap_or_default()),
+            html_escaped(&user.subject),
+            html_escaped(&claim),
+        ));
+    }
+    let page = format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Stand-in sign-in</title></head>\n<body>\n<h1>Sign in to the stand-in provider</h1>\n<p>Choose the user to sign in as. This provider is for tests and local runs only.</p>\n<ul>\n{items}</ul>\n</body>\n</html>\n"
+    );
+    (StatusCode::OK, [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], page).into_response()
+}
+
+fn html_escaped(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
 /// Decodes one form-urlencoded component, as a client writes the id and secret in HTTP Basic authentication.

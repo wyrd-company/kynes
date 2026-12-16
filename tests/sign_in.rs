@@ -274,6 +274,33 @@ async fn the_refusal_names_the_configured_claim() {
     assert_eq!(me.body["operator"], json!("carol"));
 }
 
+/// The provider's page that asks which user signs in, for the authorization request at `location`, and the link it offers for `subject`.
+async fn choose(harness: &Harness, location: &str, subject: &str) -> String {
+    let page = harness.browser.get(location).send().await.unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    let page = page.text().await.unwrap();
+    let links: Vec<String> = page.split("href=\"?").skip(1).map(|rest| rest.split('"').next().unwrap().replace("&amp;", "&")).collect();
+    assert_eq!(links.len(), 2, "a link for each user: {page}");
+    let link = links.iter().find(|link| link.contains(&format!("login_hint={subject}"))).unwrap_or_else(|| panic!("{page}"));
+    format!("{}/authorize?{link}", harness.provider.issuer().trim_end_matches('/'))
+}
+
+#[tokio::test]
+async fn a_provider_with_a_choice_of_users_signs_in_the_one_chosen() {
+    let harness = Harness::new().await;
+    harness.provider.set_user(User::operator("alice"));
+    harness.provider.set_others(vec![User::without_claim()]);
+
+    let (login, flow) = harness.login().await;
+    let back = harness.authorize(&choose(&harness, login.location(), "stand-in-alice").await).await;
+    let signed_in = harness.callback(&back, Some(&flow)).await;
+    assert_eq!(harness.me(signed_in.cookie("kynes_session").as_deref()).await.body["operator"], json!("alice"));
+
+    let (login, flow) = harness.login().await;
+    let back = harness.authorize(&choose(&harness, login.location(), "stand-in-user").await).await;
+    assert_refused(&harness.callback(&back, Some(&flow)).await, &[("refused", "missing-claim"), ("claim", "operator")]);
+}
+
 // The flow's own checks.
 
 #[tokio::test]
