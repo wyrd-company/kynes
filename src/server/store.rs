@@ -117,10 +117,10 @@ impl Store {
     /// Opens `kynes.db` in `state_dir`, creating the directory and the schema when they are new, and checks that the database can be written.
     pub fn open(state_dir: &Path) -> Result<Store, StoreError> {
         let unusable = |error: &dyn fmt::Display| StoreError(format!("the state directory {} is not usable: {error}", state_dir.display()));
-        std::fs::create_dir_all(state_dir).map_err(|error| unusable(&error))?;
-        if !state_dir.is_dir() {
+        if state_dir.exists() && !state_dir.is_dir() {
             return Err(unusable(&"it is not a directory"));
         }
+        std::fs::create_dir_all(state_dir).map_err(|error| unusable(&error))?;
         let path = state_dir.join(FILE_NAME);
         let mut connection = Connection::open(&path).map_err(|error| unusable(&error))?;
         connection.busy_timeout(Duration::from_secs(5)).map_err(|error| unusable(&error))?;
@@ -414,7 +414,7 @@ mod tests {
         let file = dir.path().join("state");
         std::fs::write(&file, "").unwrap();
         let error = Store::open(&file).unwrap_err().to_string();
-        assert!(error.starts_with(&format!("the state directory {} is not usable", file.display())), "{error}");
+        assert_eq!(error, format!("the state directory {} is not usable: it is not a directory", file.display()));
     }
 
     #[test]
