@@ -64,3 +64,18 @@ The README's demo, `docs/user/assets/demo.gif`, is recorded with [VHS](https://g
 ```sh
 task demo
 ```
+
+## Working on the web interface
+
+The interface in `ui/` is a Vite application that the binary embeds. Its look is set by [DESIGN.md](DESIGN.md), and its tokens are in `ui/src/index.css`: change both together.
+
+To work on it with hot reload, run a development service and the Vite server side by side:
+
+```sh
+task dev:service   # http://127.0.0.1:8080
+task dev           # http://127.0.0.1:5173
+```
+
+The development service, `examples/dev-service.rs`, is the real HTTP interface with keys in memory and its database in a scratch directory, both gone when it stops. It reads no configuration and no OpenBao settings. It has one route the service does not: open <http://127.0.0.1:5173/dev/sign-in?operator=alice> to sign in as `alice`.
+
+`task dev` sends `/api`, `/auth`, `/dev` and `/healthz` to the service at `KYNES_URL`, `http://127.0.0.1:8080` by default. The service accepts a changing request only from its own origin, so the Vite server rewrites the browser's `Origin` header to the service's. To work against a full `kynes serve` instead, set `KYNES_URL` to its address and its `public-url` to the same. Sign-in then returns the browser to the service's own address; the session cookie is for the host, so open the Vite server on the same host name afterwards. When you run `kynes serve` by hand in a workspace that sets `BAO_ADDR` or `VAULT_ADDR`, unset both first, and give it a throwaway OpenBao.

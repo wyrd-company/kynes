@@ -51,11 +51,17 @@ tasks:
       - cargo build --release --locked
 
   dev:
-    desc: Run the web interface with hot reload, proxying /api to a local kynes (KYNES_URL)
+    desc: Run the web interface with hot reload, proxying the service's paths to a local kynes (KYNES_URL)
     deps: [deps:ui]
     dir: ui
     cmds:
       - pnpm dev
+
+  dev:service:
+    desc: Run a development service for the web interface on 127.0.0.1:8080, with keys in memory and sign-in at /dev/sign-in?operator=<handle>
+    deps: [build:ui]
+    cmds:
+      - cargo run --locked --example dev-service
 
   test:
     desc: Run the full test suite, which needs neither Docker nor the network
