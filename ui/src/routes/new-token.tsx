@@ -81,7 +81,8 @@ export function NewTokenView() {
       "form",
     ];
     const first = order.find((key) => found[key]);
-    if (first) fields.current[first]?.focus();
+    // After the render that shows the error, which may be the one that adds the element.
+    if (first) requestAnimationFrame(() => fields.current[first]?.focus());
   }
 
   function update(change: Partial<TokenForm>) {
@@ -122,8 +123,9 @@ export function NewTokenView() {
       setErrors(found);
       focusFirst(found);
     } else {
-      setErrors({ form: describeError(error) });
-      fields.current.form?.focus();
+      const found = { form: describeError(error) };
+      setErrors(found);
+      focusFirst(found);
     }
   }
 
