@@ -1,0 +1,588 @@
+//! The HTTP interface through its router, with keys in memory, held to `docs/specifications/http-api.openapi.yml`: every exchange a test makes is checked against the document's route, status and schemas.
+
+mod support;
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use http_body_util::BodyExt;
+use kynes::config::secret::{Secret, SecretSource, SecretString};
+use kynes::server::auth::Sessions;
+use kynes::server::custody::Memory;
+use kynes::server::store::{FILE_NAME, Store};
+use kynes::server::{Service, api, router};
+use kynes::token::{self, Context, PublicKey, Reason};
+use reqwest::Url;
+use serde_json::{Value, json};
+use support::OpenApi;
+use tempfile::TempDir;
+use time::OffsetDateTime;
+use time::macros::datetime;
+use tower::ServiceExt;
+
+const PUBLIC_URL: &str = "https://kynes.example.com";
+const COOKIE_KEY: &str = "a cookie key for the tests, at least 32 bytes";
+
+/// A service on a clock the test moves, with its keys in memory and its database in a scratch directory.
+struct Harness {
+    router: Router,
+    service: Arc<Service>,
+    custody: Arc<Memory>,
+    clock: Arc<Mutex<OffsetDateTime>>,
+    openapi: OpenApi,
+    state_dir: TempDir,
+}
+
+/// A response, already checked against the OpenAPI document.
+#[derive(Debug)]
+struct Answer {
+    status: StatusCode,
+    headers: HeaderMap,
+    text: String,
+    body: Value,
+}
+
+impl Answer {
+    fn code(&self) -> &str {
+        self.body["code"].as_str().unwrap_or_default()
+    }
+}
+
+/// A signed-in operator's cookie.
+#[derive(Clone)]
+struct Session(String);
+
+fn key_secret(text: &str) -> Secret {
+    Secret { source: SecretSource::Value(SecretString::new(text.to_owned())), dir: Default::default() }
+}
+
+impl Harness {
+    fn new() -> Harness {
+        let state_dir = tempfile::tempdir().unwrap();
+        let store = Store::open(state_dir.path()).unwrap();
+        let custody = Arc::new(Memory::new());
+        let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap());
+        let clock = Arc::new(Mutex::new(datetime!(2026-12-16 08:00 UTC)));
+        let read = clock.clone();
+        let service = Arc::new(Service::new(store, custody.clone(), sessions).with_clock(Arc::new(move || *read.lock().unwrap())));
+        Harness { router: router(service.clone()), service, custody, clock, openapi: OpenApi::load(), state_dir }
+    }
+
+    fn now(&self) -> OffsetDateTime {
+        *self.clock.lock().unwrap()
+    }
+
+    fn advance(&self, by: time::Duration) {
+        *self.clock.lock().unwrap() += by;
+    }
+
+    /// Acts as a signed-in operator, the way the sign-in callback starts a session.
+    async fn sign_in(&self, operator: &str) -> Session {
+        let set_cookie = self.service.sessions().start(operator, self.now()).await.unwrap();
+        Session(set_cookie.to_str().unwrap().split(';').next().unwrap().to_owned())
+    }
+
+    /// Sends a request as the web interface does: a changing request from the service's own origin with a JSON body.
+    async fn call(&self, method: Method, uri: &str, session: Option<&Session>, body: Option<Value>) -> Answer {
+        let mut request = Request::builder().method(method.clone()).uri(uri);
+        if let Some(Session(cookie)) = session {
+            request = request.header(header::COOKIE, cookie);
+        }
+        if method != Method::GET {
+            request = request.header(header::ORIGIN, PUBLIC_URL).header(header::CONTENT_TYPE, "application/json");
+        }
+        let body_text = body.as_ref().map(Value::to_string).unwrap_or_default();
+        self.send(request.body(Body::from(body_text)).unwrap(), body.as_ref()).await
+    }
+
+    async fn get(&self, uri: &str, session: Option<&Session>) -> Answer {
+        self.call(Method::GET, uri, session, None).await
+    }
+
+    async fn post(&self, uri: &str, session: &Session, body: Value) -> Answer {
+        self.call(Method::POST, uri, Some(session), Some(body)).await
+    }
+
+    /// Sends any request and checks the exchange against the OpenAPI document.
+    async fn send(&self, request: Request<Body>, sent: Option<&Value>) -> Answer {
+        let (method, uri) = (request.method().clone(), request.uri().to_string());
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let (parts, body) = response.into_parts();
+        let bytes = body.collect().await.unwrap().to_bytes();
+        let content_type = parts.headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok());
+        if let Err(error) = self.openapi.check(method.as_str(), &uri, sent, parts.status.as_u16(), content_type, &bytes) {
+            panic!("the exchange differs from the OpenAPI document: {error}");
+        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        Answer { status: parts.status, headers: parts.headers, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null), text }
+    }
+
+    /// Signs `operator` in and creates their keypair.
+    async fn operator_with_keypair(&self, operator: &str) -> Session {
+        let session = self.sign_in(operator).await;
+        let created = self.call(Method::POST, "/api/key", Some(&session), None).await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.text);
+        session
+    }
+
+    /// Every row of every table in the database, as text.
+    fn database_text(&self) -> String {
+        let connection = rusqlite::Connection::open(self.state_dir.path().join(FILE_NAME)).unwrap();
+        let tables: Vec<String> = connection
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let mut text = String::new();
+        for table in tables {
+            let mut statement = connection.prepare(&format!("SELECT * FROM {table}")).unwrap();
+            let columns = statement.column_count();
+            let mut rows = statement.query([]).unwrap();
+            while let Some(row) = rows.next().unwrap() {
+                for column in 0..columns {
+                    let value: rusqlite::types::Value = row.get(column).unwrap();
+                    text.push_str(&format!("{value:?}\n"));
+                }
+            }
+        }
+        text
+    }
+}
+
+/// The token request of the issue's acceptance scenario.
+fn release_night(expires_at: &str) -> Value {
+    json!({
+        "label": "Kynes release night",
+        "subject": { "kind": "t3-thread", "id": "lead-thread" },
+        "operator-choice": { "delegable": true },
+        "grants": [
+            { "name": "merge", "value": "wyrd-company/kynes", "delegable": true },
+            { "name": "release", "value": "wyrd-company/kynes", "delegable": false }
+        ],
+        "directives": ["Do not merge until CI is green"],
+        "expires-at": expires_at
+    })
+}
+
+fn public_key(text: &str) -> PublicKey {
+    text.parse().unwrap()
+}
+
+// The routes.
+
+#[tokio::test]
+async fn the_service_serves_the_routes_of_the_openapi_document() {
+    let harness = Harness::new();
+    // Sign-in is the next task's; remove each route here as it is served.
+    let not_yet_served = BTreeSet::from(["GET /auth/login".to_owned(), "GET /auth/callback".to_owned(), "POST /auth/logout".to_owned()]);
+    let documented: BTreeSet<String> = harness.openapi.endpoints().difference(&not_yet_served).cloned().collect();
+    let served: BTreeSet<String> = api::endpoints().iter().map(|(method, path)| format!("{method} {path}")).collect();
+    assert_eq!(served, documented);
+
+    // Each one answers on its route rather than as an unknown path or method.
+    let session = harness.sign_in("alice").await;
+    for endpoint in &served {
+        let (method, path) = endpoint.split_once(' ').unwrap();
+        let uri = path.replace("{operator}", "alice").replace("{id}", "0123456789abcdef0123456789abcdef");
+        let answer = harness.call(method.parse().unwrap(), &uri, Some(&session), None).await;
+        assert_ne!(answer.status, StatusCode::METHOD_NOT_ALLOWED, "{endpoint}");
+        assert!(!answer.text.contains("no such endpoint"), "{endpoint}: {}", answer.text);
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_path_or_method_is_answered_with_an_error_body() {
+    let harness = Harness::new();
+    let session = harness.sign_in("alice").await;
+    let unknown = harness.get("/api/nothing/here", Some(&session)).await;
+    assert_eq!((unknown.status, unknown.code()), (StatusCode::NOT_FOUND, "not-found"));
+    for path in harness.openapi.path_templates().iter().filter(|path| !path.starts_with("/auth/")) {
+        let uri = path.replace("{operator}", "alice").replace("{id}", "x");
+        for method in [Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::PATCH] {
+            if harness.openapi.endpoints().contains(&format!("{method} {path}")) {
+                continue;
+            }
+            let answer = harness.call(method.clone(), &uri, Some(&session), None).await;
+            assert_eq!((answer.status, answer.code()), (StatusCode::METHOD_NOT_ALLOWED, "method-not-allowed"), "{method} {uri}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn health_reports_the_service_is_up() {
+    let answer = Harness::new().get("/healthz", None).await;
+    assert_eq!((answer.status, answer.body), (StatusCode::OK, json!({ "status": "ok" })));
+}
+
+// The validation criteria.
+
+#[tokio::test]
+async fn every_public_endpoint_answers_without_a_session_and_holds_no_private_key_token_or_label() {
+    let harness = Harness::new();
+    let alice = harness.operator_with_keypair("alice").await;
+    let created = harness.post("/api/tokens", &alice, release_night("2026-12-17T08:00:00Z")).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.text);
+    let revoked =
+        harness.call(Method::POST, &format!("/api/tokens/{}/revoke", created.body["id"].as_str().unwrap()), Some(&alice), None).await;
+    assert_eq!(revoked.status, StatusCode::OK);
+
+    let private = harness.custody.private_key("alice").unwrap();
+    let secrets = [private.to_bytes_hex(), created.body["token"].as_str().unwrap().to_owned(), "Kynes release night".to_owned()];
+    let endpoints = harness.openapi.endpoints();
+    let public: Vec<&String> =
+        endpoints.iter().filter(|endpoint| endpoint.contains("/api/public/") || endpoint.ends_with("/healthz")).collect();
+    assert_eq!(public.len(), 4, "{public:?}");
+    for endpoint in public {
+        let path = endpoint.split_once(' ').unwrap().1.replace("{operator}", "alice");
+        let answer = harness.get(&path, None).await;
+        assert_eq!(answer.status, StatusCode::OK, "{endpoint}: {}", answer.text);
+        let headers = format!("{:?}", answer.headers);
+        for secret in &secrets {
+            assert!(
+                !answer.text.contains(secret.as_str()) && !headers.contains(secret.as_str()),
+                "{endpoint} holds {secret}: {}",
+                answer.text
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn neither_of_two_operators_can_read_list_or_revoke_the_other_s_tokens() {
+    let harness = Harness::new();
+    let alice = harness.operator_with_keypair("alice").await;
+    let bob = harness.operator_with_keypair("bob").await;
+    let alices = harness.post("/api/tokens", &alice, release_night("2026-12-17T08:00:00Z")).await;
+    let bobs = harness.post("/api/tokens", &bob, json!({ "label": "Bob's", "subject": { "kind": "other", "id": "x" } })).await;
+    let (alices, bobs) = (alices.body["id"].as_str().unwrap().to_owned(), bobs.body["id"].as_str().unwrap().to_owned());
+
+    for (session, own, other) in [(&alice, &alices, &bobs), (&bob, &bobs, &alices)] {
+        for query in ["", "?state=all"] {
+            let listed = harness.get(&format!("/api/tokens{query}"), Some(session)).await;
+            let ids: Vec<&str> = listed.body["tokens"].as_array().unwrap().iter().map(|entry| entry["id"].as_str().unwrap()).collect();
+            assert_eq!(ids, [own.as_str()]);
+        }
+        let read = harness.get(&format!("/api/tokens/{other}"), Some(session)).await;
+        assert_eq!((read.status, read.code()), (StatusCode::NOT_FOUND, "not-found"));
+        let revoke = harness.call(Method::POST, &format!("/api/tokens/{other}/revoke"), Some(session), None).await;
+        assert_eq!((revoke.status, revoke.code()), (StatusCode::NOT_FOUND, "not-found"));
+    }
+    for (session, id) in [(&alice, &alices), (&bob, &bobs)] {
+        assert_eq!(
+            harness.get(&format!("/api/tokens/{id}"), Some(session)).await.body["state"],
+            "live",
+            "the other's attempt changed nothing"
+        );
+    }
+    assert_eq!(harness.get("/api/public/revocations", None).await.body, json!({ "revoked": [] }));
+}
+
+// Sessions and changing requests.
+
+#[tokio::test]
+async fn every_session_endpoint_answers_401_without_a_valid_session() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    let other_key = Sessions::new(key_secret("another cookie key, also at least 32 bytes"), &Url::parse(PUBLIC_URL).unwrap());
+    let forged = other_key.start("alice", harness.now()).await.unwrap();
+    let forged = Session(forged.to_str().unwrap().split(';').next().unwrap().to_owned());
+    let endpoints = harness.openapi.session_endpoints();
+    assert_eq!(endpoints.len(), 9, "{endpoints:?}");
+    harness.advance(time::Duration::hours(12));
+    for session in [None, Some(&forged), Some(&alice)] {
+        for endpoint in &endpoints {
+            let (method, path) = endpoint.split_once(' ').unwrap();
+            let uri = path.replace("{id}", "x");
+            let answer = harness.call(method.parse().unwrap(), &uri, session, None).await;
+            assert_eq!((answer.status, answer.code()), (StatusCode::UNAUTHORIZED, "signed-out"), "{endpoint}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_session_lasts_twelve_hours() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    harness.advance(time::Duration::hours(12) - time::Duration::seconds(1));
+    let me = harness.get("/api/me", Some(&alice)).await;
+    assert_eq!(me.body, json!({ "operator": "alice", "has-keypair": false, "public-key": null }));
+}
+
+#[tokio::test]
+async fn a_changing_request_is_accepted_only_from_the_service_s_origin_with_a_json_body() {
+    let harness = Harness::new();
+    let Session(cookie) = harness.sign_in("alice").await;
+    let request = |origin: Option<&str>, content_type: Option<&str>| {
+        let mut builder = Request::post("/api/key").header(header::COOKIE, &cookie);
+        if let Some(origin) = origin {
+            builder = builder.header(header::ORIGIN, origin);
+        }
+        if let Some(content_type) = content_type {
+            builder = builder.header(header::CONTENT_TYPE, content_type);
+        }
+        builder.body(Body::empty()).unwrap()
+    };
+    for origin in [None, Some("https://elsewhere.example.com"), Some("http://kynes.example.com")] {
+        let answer = harness.send(request(origin, Some("application/json")), None).await;
+        assert_eq!((answer.status, answer.code()), (StatusCode::FORBIDDEN, "cross-origin"), "{origin:?}");
+    }
+    for content_type in [None, Some("application/x-www-form-urlencoded"), Some("text/plain")] {
+        let answer = harness.send(request(Some(PUBLIC_URL), content_type), None).await;
+        assert_eq!((answer.status, answer.code()), (StatusCode::UNSUPPORTED_MEDIA_TYPE, "not-json"), "{content_type:?}");
+    }
+    assert_eq!(harness.get("/api/public/operators", None).await.body, json!({ "operators": [] }), "nothing was created");
+    let answer = harness.send(request(Some(PUBLIC_URL), Some("application/json")), None).await;
+    assert_eq!(answer.status, StatusCode::CREATED);
+}
+
+// The keypair.
+
+#[tokio::test]
+async fn an_operator_creates_one_keypair_and_anyone_reads_its_public_key() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    assert_eq!(harness.get("/api/public/operators/alice", None).await.status, StatusCode::NOT_FOUND);
+
+    let created = harness.call(Method::POST, "/api/key", Some(&alice), Some(json!({}))).await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let key = created.body["public-key"].as_str().unwrap().to_owned();
+    assert_eq!(created.body, json!({ "operator": "alice", "public-key": key }));
+    assert_eq!(public_key(&key), harness.custody.private_key("alice").unwrap().public());
+
+    let again = harness.call(Method::POST, "/api/key", Some(&alice), None).await;
+    assert_eq!((again.status, again.code()), (StatusCode::CONFLICT, "keypair-exists"));
+    assert_eq!(harness.get("/api/me", Some(&alice)).await.body, json!({ "operator": "alice", "has-keypair": true, "public-key": key }));
+    assert_eq!(harness.get("/api/public/operators/alice", None).await.body, json!({ "operator": "alice", "public-key": key }));
+
+    harness.operator_with_keypair("aaron").await;
+    let listed = harness.get("/api/public/operators", None).await;
+    let handles: Vec<&str> =
+        listed.body["operators"].as_array().unwrap().iter().map(|operator| operator["operator"].as_str().unwrap()).collect();
+    assert_eq!(handles, ["aaron", "alice"]);
+}
+
+#[tokio::test]
+async fn a_token_cannot_be_signed_without_a_keypair() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    let answer = harness.post("/api/tokens", &alice, release_night("2026-12-17T08:00:00Z")).await;
+    assert_eq!((answer.status, answer.code()), (StatusCode::CONFLICT, "no-keypair"));
+}
+
+// Tokens.
+
+#[tokio::test]
+async fn a_signed_token_verifies_with_the_published_key_and_revoking_it_puts_it_on_the_revoked_list() {
+    let harness = Harness::new();
+    let alice = harness.operator_with_keypair("alice").await;
+    let created = harness.post("/api/tokens", &alice, release_night("2026-12-17T08:00:00Z")).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.text);
+    let entry = &created.body;
+    assert_eq!(entry["state"], "live");
+    assert_eq!(entry["issued-at"], "2026-12-16T08:00:00Z");
+    assert_eq!(entry["expires-at"], "2026-12-17T08:00:00Z");
+    assert_eq!(entry["revoked-at"], Value::Null);
+    assert_eq!(entry["operator-choice"], json!({ "delegable": true }));
+    assert_eq!(entry["grants"], release_night("")["grants"]);
+    assert_eq!(entry["directives"], json!(["Do not merge until CI is green"]));
+    let text = entry["token"].as_str().unwrap().to_owned();
+    assert!(text.starts_with("kynes.alice."), "{text}");
+
+    let published = harness.get("/api/public/operators/alice", None).await;
+    let keys = HashMap::from([("alice".to_owned(), public_key(published.body["public-key"].as_str().unwrap()))]);
+    let verify = |revoked: &Value| {
+        let revoked: HashSet<String> = revoked["revoked"].as_array().unwrap().iter().map(|id| id.as_str().unwrap().to_owned()).collect();
+        let context = Context {
+            now: harness.now(),
+            keys: &keys,
+            revoked: Some(revoked),
+            holder: Some(vec!["t3-thread:lead-thread".parse().unwrap()]),
+            asked: vec!["release=wyrd-company/kynes".parse().unwrap()],
+        };
+        token::verify(&text, &context)
+    };
+    let verification = verify(&harness.get("/api/public/revocations", None).await.body);
+    assert!(verification.valid, "{verification:?}");
+    assert_eq!(verification.label.as_deref(), Some("Kynes release night"));
+    assert!(verification.asked[0].held);
+    assert_eq!(verification.grants.len(), 3, "the operator choice, merge and release");
+
+    harness.advance(time::Duration::minutes(5));
+    let id = entry["id"].as_str().unwrap();
+    let revoked = harness.call(Method::POST, &format!("/api/tokens/{id}/revoke"), Some(&alice), None).await;
+    assert_eq!(revoked.status, StatusCode::OK);
+    assert_eq!((revoked.body["state"].as_str(), revoked.body["revoked-at"].as_str()), (Some("revoked"), Some("2026-12-16T08:05:00Z")));
+    let list = harness.get("/api/public/revocations", None).await.body;
+    assert_eq!(list["revoked"].as_array().unwrap().len(), 1);
+    assert_eq!(verify(&list).reason, Some(Reason::Revoked));
+
+    let again = harness.call(Method::POST, &format!("/api/tokens/{id}/revoke"), Some(&alice), Some(json!({}))).await;
+    assert_eq!(again.status, StatusCode::OK, "revoking twice is not an error");
+    assert_eq!(again.body["revoked-at"], "2026-12-16T08:05:00Z");
+    assert_eq!(harness.get("/api/public/revocations", None).await.body, list);
+
+    harness.advance(time::Duration::days(1));
+    assert_eq!(harness.get("/api/public/revocations", None).await.body, json!({ "revoked": [] }), "dropped once it has expired");
+}
+
+#[tokio::test]
+async fn the_list_holds_live_tokens_unless_all_are_asked_for() {
+    let harness = Harness::new();
+    let alice = harness.operator_with_keypair("alice").await;
+    let mut ids = Vec::new();
+    for (label, expires) in [("open", Value::Null), ("ends", json!("2026-12-16T09:00:00Z")), ("gone", Value::Null)] {
+        let created = harness
+            .post("/api/tokens", &alice, json!({ "label": label, "subject": { "kind": "other", "id": "x" }, "expires-at": expires }))
+            .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.text);
+        ids.push(created.body["id"].as_str().unwrap().to_owned());
+        harness.advance(time::Duration::seconds(1));
+    }
+    harness.call(Method::POST, &format!("/api/tokens/{}/revoke", ids[2]), Some(&alice), None).await;
+    let labels = |answer: Answer| -> Vec<(String, String)> {
+        answer.body["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| (entry["label"].as_str().unwrap().to_owned(), entry["state"].as_str().unwrap().to_owned()))
+            .collect()
+    };
+    let pairs = |items: &[(&str, &str)]| items.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+    assert_eq!(labels(harness.get("/api/tokens", Some(&alice)).await), pairs(&[("ends", "live"), ("open", "live")]));
+    harness.advance(time::Duration::hours(1));
+    assert_eq!(labels(harness.get("/api/tokens?state=live", Some(&alice)).await), pairs(&[("open", "live")]));
+    assert_eq!(
+        labels(harness.get("/api/tokens?state=all", Some(&alice)).await),
+        pairs(&[("gone", "revoked"), ("ends", "expired"), ("open", "live")])
+    );
+    let bad = harness.get("/api/tokens?state=some", Some(&alice)).await;
+    assert_eq!((bad.status, bad.code()), (StatusCode::BAD_REQUEST, "bad-request"));
+}
+
+#[tokio::test]
+async fn a_token_request_that_does_not_conform_is_answered_422_with_the_field() {
+    let harness = Harness::new();
+    let alice = harness.operator_with_keypair("alice").await;
+    let base = json!({ "label": "A label", "subject": { "kind": "other", "id": "x" } });
+    let with = |key: &str, value: Value| {
+        let mut request = base.clone();
+        request[key] = value;
+        request
+    };
+    let grant = |name: &str, value: &str| json!({ "name": name, "value": value, "delegable": false });
+    let cases = [
+        (with("label", json!("")), "label"),
+        (with("label", json!("x".repeat(201))), "label"),
+        (with("subject", json!({ "kind": "robot", "id": "x" })), "subject.kind"),
+        (with("subject", json!({ "kind": "other", "id": "" })), "subject.id"),
+        (with("subject", json!({ "kind": "dagu-run", "id": "no-run-id" })), "subject.id"),
+        (with("grants", json!([grant("operator", "alice")])), "grants[0]"),
+        (with("grants", json!([grant("merge", "a"), grant("merge", "a")])), "grants[1]"),
+        (with("grants", json!([grant("Merge", "a")])), "grants[0].name"),
+        (with("grants", json!([grant("merge", "")])), "grants[0].value"),
+        (with("directives", json!(["fine", ""])), "directives[1]"),
+        (with("expires-at", json!("2026-12-16T08:00:00Z")), "expires-at"),
+        (with("expires-at", json!("tomorrow")), "expires-at"),
+        (with("grants", json!([{ "name": "merge", "value": "a" }])), "grants[0].delegable"),
+        (with("colour", json!("red")), "colour"),
+        (json!({ "subject": { "kind": "other", "id": "x" } }), "label"),
+    ];
+    for (request, field) in cases {
+        for path in ["/api/tokens", "/api/tokens/preview"] {
+            let answer = harness.post(path, &alice, request.clone()).await;
+            assert_eq!(
+                (answer.status, answer.code()),
+                (StatusCode::UNPROCESSABLE_ENTITY, "invalid-request"),
+                "{path} {request}: {}",
+                answer.text
+            );
+            assert_eq!(answer.body["field"], field, "{path} {request}: {}", answer.text);
+            assert!(!answer.body["message"].as_str().unwrap().is_empty());
+        }
+    }
+    assert_eq!(harness.get("/api/tokens?state=all", Some(&alice)).await.body, json!({ "tokens": [] }), "nothing was signed");
+}
+
+#[tokio::test]
+async fn a_body_that_is_not_json_is_answered_400() {
+    let harness = Harness::new();
+    let Session(cookie) = harness.operator_with_keypair("alice").await;
+    for body in ["{", "not json", r#"{"label": "x", "subject": {"kind": "other", "id": "x"}} and more"#] {
+        let request = Request::post("/api/tokens")
+            .header(header::COOKIE, &cookie)
+            .header(header::ORIGIN, PUBLIC_URL)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let answer = harness.send(request, None).await;
+        assert_eq!((answer.status, answer.code()), (StatusCode::BAD_REQUEST, "bad-request"), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn the_preview_shows_the_authority_block_and_signs_and_stores_nothing() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    let mut request = release_night("2026-12-17T08:00:00Z");
+    request["directives"] = json!(["Say \"done\".\nThen stop."]);
+    let answer = harness.post("/api/tokens/preview", &alice, request).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text);
+    let datalog = answer.body["datalog"].as_str().unwrap();
+    for line in [
+        r#"label("Kynes release night");"#,
+        r#"issuer("alice");"#,
+        r#"grant("release", "wyrd-company/kynes");"#,
+        r#"directive("Say \"done\".\nThen stop.");"#,
+    ] {
+        assert!(datalog.contains(line), "{line} is not in:\n{datalog}");
+    }
+    assert_eq!(harness.get("/api/tokens?state=all", Some(&alice)).await.body, json!({ "tokens": [] }));
+    assert!(harness.custody.private_key("alice").is_none(), "the preview needs no keypair and creates none");
+}
+
+#[tokio::test]
+async fn the_grant_names_start_as_merge_and_release_and_any_operator_replaces_them() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    let bob = harness.sign_in("bob").await;
+    assert_eq!(harness.get("/api/grant-names", Some(&alice)).await.body, json!({ "names": ["merge", "release"] }));
+
+    let names = json!({ "names": ["deploy", "merge"] });
+    let replaced = harness.call(Method::PUT, "/api/grant-names", Some(&alice), Some(names.clone())).await;
+    assert_eq!((replaced.status, &replaced.body), (StatusCode::OK, &names));
+    assert_eq!(harness.get("/api/grant-names", Some(&bob)).await.body, names, "one list for every operator");
+
+    for (names, field) in
+        [(json!(["merge", "Merge"]), "names[1]"), (json!(["operator"]), "names[0]"), (json!(["merge", "merge"]), "names[1]")]
+    {
+        let answer = harness.call(Method::PUT, "/api/grant-names", Some(&bob), Some(json!({ "names": names }))).await;
+        assert_eq!(
+            (answer.status, answer.code(), answer.body["field"].as_str()),
+            (StatusCode::UNPROCESSABLE_ENTITY, "invalid-request", Some(field))
+        );
+    }
+    assert_eq!(harness.get("/api/grant-names", Some(&bob)).await.body, json!({ "names": ["deploy", "merge"] }));
+}
+
+#[tokio::test]
+async fn the_private_key_is_in_no_response_and_no_database_row() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    let mut texts = vec![harness.call(Method::POST, "/api/key", Some(&alice), None).await.text];
+    let created = harness.post("/api/tokens", &alice, release_night("2026-12-17T08:00:00Z")).await;
+    let id = created.body["id"].as_str().unwrap().to_owned();
+    texts.push(created.text);
+    for uri in ["/api/me".to_owned(), "/api/tokens?state=all".to_owned(), format!("/api/tokens/{id}"), "/api/public/operators".to_owned()] {
+        texts.push(harness.get(&uri, Some(&alice)).await.text);
+    }
+    texts.push(harness.database_text());
+    let private = harness.custody.private_key("alice").unwrap();
+    for text in texts {
+        assert!(!text.contains(&private.to_bytes_hex()), "{text}");
+    }
+}
