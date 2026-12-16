@@ -167,14 +167,14 @@ impl VaultClient {
         url
     }
 
-    /// Sends one request to the OpenBao API and returns its JSON body.
-    pub async fn request(
+    /// Sends one request to the OpenBao API and returns its status and body, whatever the status.
+    async fn send(
         &self,
         method: Method,
         api_path: &str,
         token: Option<&SecretString>,
         body: Option<&Value>,
-    ) -> Result<Value, VaultError> {
+    ) -> Result<(reqwest::StatusCode, String), VaultError> {
         let mut request = self.http.request(method, self.url(api_path)).header("X-Vault-Request", "true");
         if let Some(namespace) = &self.connection.namespace {
             request = request.header("X-Vault-Namespace", namespace);
@@ -190,17 +190,76 @@ impl VaultClient {
             request.send().await.map_err(|error| VaultError(format!("cannot reach OpenBao at {server}: {}", error_chain(&error))))?;
         let status = response.status();
         let text = response.text().await.map_err(|error| VaultError(format!("cannot read OpenBao's response from {server}: {error}")))?;
+        Ok((status, text))
+    }
+
+    /// The error for a response that is not a success.
+    fn refusal(&self, status: reqwest::StatusCode, api_path: &str, text: &str) -> VaultError {
+        // OpenBao's `errors` never echo a request's credentials or body.
+        let errors = serde_json::from_str::<Value>(text)
+            .ok()
+            .and_then(|body| body.get("errors").cloned())
+            .map(|errors| format!(": {errors}"))
+            .unwrap_or_default();
+        VaultError(format!("OpenBao at {} answered {status} for /v1/{api_path}{errors}", self.connection.address))
+    }
+
+    fn json(&self, api_path: &str, text: &str) -> Result<Value, VaultError> {
+        serde_json::from_str(text).map_err(|_| {
+            VaultError(format!("OpenBao at {} answered /v1/{api_path} with something other than JSON", self.connection.address))
+        })
+    }
+
+    /// Sends one request to the OpenBao API and returns its JSON body.
+    pub async fn request(
+        &self,
+        method: Method,
+        api_path: &str,
+        token: Option<&SecretString>,
+        body: Option<&Value>,
+    ) -> Result<Value, VaultError> {
+        let (status, text) = self.send(method, api_path, token, body).await?;
         if !status.is_success() {
-            // OpenBao's `errors` never echo a request's credentials.
-            let errors = serde_json::from_str::<Value>(&text)
-                .ok()
-                .and_then(|body| body.get("errors").cloned())
-                .map(|errors| format!(": {errors}"))
-                .unwrap_or_default();
-            return Err(VaultError(format!("OpenBao at {server} answered {status} for /v1/{api_path}{errors}")));
+            return Err(self.refusal(status, api_path, &text));
         }
-        serde_json::from_str(&text)
-            .map_err(|_| VaultError(format!("OpenBao at {server} answered /v1/{api_path} with something other than JSON")))
+        self.json(api_path, &text)
+    }
+
+    /// The data of a KV version 2 secret, or `None` when there is no such secret.
+    pub async fn get_kv(
+        &self,
+        token: Option<&SecretString>,
+        mount: &str,
+        path: &str,
+    ) -> Result<Option<serde_json::Map<String, Value>>, VaultError> {
+        let api_path = format!("{mount}/data/{path}");
+        let (status, text) = self.send(Method::GET, &api_path, token, None).await?;
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(self.refusal(status, &api_path, &text));
+        }
+        match self.json(&api_path, &text)?.pointer_mut("/data/data").map(Value::take) {
+            Some(Value::Object(data)) => Ok(Some(data)),
+            _ => Err(VaultError(format!("OpenBao at {} returned no data for {mount}/{path}", self.connection.address))),
+        }
+    }
+
+    /// Writes a KV version 2 secret. With `cas`, the write happens only when the secret's current version is that one, `0` meaning the secret does not exist.
+    pub async fn put_kv(
+        &self,
+        token: Option<&SecretString>,
+        mount: &str,
+        path: &str,
+        data: Value,
+        cas: Option<u64>,
+    ) -> Result<(), VaultError> {
+        let mut body = serde_json::json!({ "data": data });
+        if let Some(cas) = cas {
+            body["options"] = serde_json::json!({ "cas": cas });
+        }
+        self.request(Method::POST, &format!("{mount}/data/{path}"), token, Some(&body)).await.map(drop)
     }
 
     /// The token to send, from the configured authentication: none, a
@@ -225,8 +284,10 @@ impl VaultClient {
     /// Reads one key of a KV version 2 secret.
     pub async fn read_kv(&self, mount: &str, path: &str, key: &str) -> Result<SecretString, SecretError> {
         let token = self.login().await?;
-        let response = self.request(Method::GET, &format!("{mount}/data/{path}"), token.as_ref(), None).await?;
-        match response.pointer("/data/data").and_then(|data| data.get(key)) {
+        let Some(data) = self.get_kv(token.as_ref(), mount, path).await? else {
+            return Err(SecretError(format!("there is no secret {mount}/{path} in OpenBao at {}", self.connection.address)));
+        };
+        match data.get(key) {
             Some(Value::String(value)) => Ok(SecretString::new(value.clone())),
             Some(_) => Err(SecretError(format!("the key `{key}` of {mount}/{path} in OpenBao is not text"))),
             None => Err(SecretError(format!("{mount}/{path} in OpenBao has no key `{key}`"))),
