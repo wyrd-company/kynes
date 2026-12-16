@@ -4,3 +4,7 @@ description: >-
 evidence:
   - >-
       The claim was added to the operators' accounts in the homelab's Pocket ID instance. No sign-in against that instance has been observed to return it.
+  - >-
+      Unproven as of 2026-12-16. Kynes's sign-in has run only against the stand-in provider in `tests/support/oidc.rs`. It reads the claim from the ID token, and asks the user-info endpoint when the ID token lacks it, so the assumption holds if Pocket ID puts the claim in either for the configured scopes, `openid` and `profile` by default.
+  - >-
+      To prove it, the operator registers Kynes as a client in Pocket ID with the redirect URI `<public-url>/auth/callback`, gives Kynes that client's id and secret and Pocket ID's URL as `oidc.issuer-url`, opens `<public-url>/auth/login` and signs in with their passkey. Landing in the web interface signed in as their handle proves it. Landing on the sign-in page with `refused=missing-claim` disproves it for the scopes requested; the service's log then names the account's subject, and the next step is to check which scope Pocket ID releases custom claims under and add it to `oidc.scopes`.

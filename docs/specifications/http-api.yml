@@ -12,7 +12,7 @@ description: >-
 
   `GET /healthz` reports that the service is up.
 
-  Sign-in. `GET /auth/login` starts the OIDC authorization code flow with PKCE, `GET /auth/callback` completes it, and `POST /auth/logout` ends the session. A session is a cookie that is HTTP-only, `SameSite=Lax`, and `Secure` when the public URL is HTTPS. The operator's handle is the value of the configured claim, `operator` by default, read from the ID token or the user-info response. A sign-in without that claim, or with a value that is not a valid handle, is refused with a page that says why.
+  Sign-in. `GET /auth/login` starts the OIDC authorization code flow with PKCE, `GET /auth/callback` completes it, and `POST /auth/logout` ends the session. A session is a cookie that is HTTP-only, `SameSite=Lax`, and `Secure` when the public URL is HTTPS. The operator's handle is the value of the configured claim, `operator` by default, read from the ID token or the user-info response. The ID token is read first, and the user-info response only when the ID token lacks the claim. A sign-in without that claim, or with a value that is not a valid handle, is refused with a page that says which of the two it was and names the claim. A sign-in in progress is kept in a short-lived sealed cookie, so the service keeps no state for it either.
 
   Session endpoints return 401 without a session. An operator sees and changes only their own key and tokens. Requests that change state are accepted only with a JSON content type from the service's own origin.
 
