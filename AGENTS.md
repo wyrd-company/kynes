@@ -43,6 +43,6 @@ Kynes is a delegated security system. An operator signs a token that states what
 
 ## Thar be Dragons
 
-- Only `src/token.rs` writes Datalog or reads Biscuit facts. Every other module goes through its three functions.
+- Only the `token` module (`src/token.rs` and `src/token/`) writes Datalog or reads Biscuit facts. Every other module goes through its functions.
 - Pass a label, a grant value or a directive to Datalog only as a bound parameter, and never parse the text Biscuit prints for a block.
 - The default test run needs neither Docker nor the network. Put a test that needs either in its own task.

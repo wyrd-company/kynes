@@ -36,7 +36,7 @@ description: >-
 
   `expires(<time>)` together with the same check as in the authority block, when the delegation shortens the time to live.
 
-  Building blocks. Every value that comes from a person or an environment is bound as a Datalog parameter, never spliced into Datalog source. A token may be sealed, as Biscuit defines, after which no block can be appended.
+  Building blocks. Every value that comes from a person or an environment is bound as a Datalog parameter, never spliced into Datalog source. Where a block is shown to a person as Datalog text, each string is written with `\`, `"` and new lines escaped as the Datalog grammar reads them, so the text parses back to the same facts; the text Biscuit prints for a block does not escape strings and is never shown or parsed. A token may be sealed, as Biscuit defines, after which no block can be appended.
 
   Holder identities. A verifier that runs for a holder learns its identities from the environment: `t3-thread:$T3CODE_THREAD_ID` when `T3CODE_THREAD_ID` is set and not empty; `dagu-run:$DAG_NAME/$DAG_RUN_ID` when both `DAG_NAME` and `DAG_RUN_ID` are set and not empty. Identities stated explicitly replace the detected ones. A holder may have several identities, and it holds a token when any of them matches.
 
@@ -64,7 +64,7 @@ description: >-
 
   Result. A verification result states: valid or not, with the reason when not; each grant asked about, held or not; the operator; the label; when it was issued; the subject; each delegation in order; the current recipient; whether the holder and revocation were checked; the effective grants, each marked delegable or not; the effective directives with their attribution; the effective expiry; and whether the token is sealed.
 
-  Delegating. A delegation is appended only to a token that verifies with the holder's identities known and matching. Its `from` is the holder identity that matched, and for a Dagu step that is the `dagu-run` identity. Each kept grant is an effective grant marked delegable. A delegation that sets no expiry leaves the effective expiry as it is. A new expiry later than the effective expiry is refused and never shortened to fit. A sealed token cannot be delegated. Reason for a kept grant that is not effective and delegable: `grant-not-delegable`. Reason for a later expiry: `expiry-too-late`. Reason for a sealed token: `sealed`.
+  Delegating. A delegation is appended only to a token that verifies with the holder's identities known and matching. Its `from` is the holder identity that matched, and for a Dagu step that is the `dagu-run` identity. Each kept grant is an effective grant marked delegable. A delegation that sets no expiry leaves the effective expiry as it is. A new expiry later than the effective expiry is refused and never shortened to fit. A sealed token cannot be delegated. Reason when the holder's identities are not known or none of them matches the current recipient: `not-holder`. Reason for a kept grant that is not effective and delegable: `grant-not-delegable`. Reason for a later expiry: `expiry-too-late`. Reason for a sealed token: `sealed`.
 
   A recipient is named by its identity, so it exists before the delegation is made. A T3 Code thread has its id only once it is started, so a holder starts the thread, delegates to its id, and then sends it the token.
 
