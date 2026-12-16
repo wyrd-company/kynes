@@ -39,9 +39,9 @@
         "additionalProperties": false,
         "required": ["name", "value", "held"],
         "properties": {
-          "name": { "type": "string" },
-          "value": { "type": "string" },
-          "held": { "type": "boolean" }
+          "name": { "description": "The grant's name, as asked.", "type": "string" },
+          "value": { "description": "The grant's value, as asked.", "type": "string" },
+          "held": { "description": "Whether the token is valid and the grant is one of its effective grants.", "type": "boolean" }
         }
       }
     },
@@ -69,10 +69,10 @@
         "additionalProperties": false,
         "required": ["from", "to", "keep", "directives", "expires"],
         "properties": {
-          "from": { "$ref": "#/$defs/identity" },
-          "to": { "$ref": "#/$defs/identity" },
+          "from": { "description": "The holder that delegated.", "$ref": "#/$defs/identity" },
+          "to": { "description": "The recipient.", "$ref": "#/$defs/identity" },
           "keep": {
-            "description": "The grants the block keeps, whether or not they are effective.",
+            "description": "The grants the block keeps, each with its `name` and `value`, whether or not they are effective.",
             "type": "array",
             "items": {
               "type": "object",
@@ -84,13 +84,13 @@
               }
             }
           },
-          "directives": { "type": "array", "items": { "type": "string" } },
-          "expires": { "oneOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }] }
+          "directives": { "description": "The directives the block adds.", "type": "array", "items": { "type": "string" } },
+          "expires": { "description": "The expiry the block sets, or null when it sets none.", "oneOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }] }
         }
       }
     },
     "recipient": {
-      "description": "The to of the last delegation, or the subject when there is none.",
+      "description": "The `to` of the last delegation, or the subject when there is none.",
       "oneOf": [{ "$ref": "#/$defs/identity" }, { "type": "null" }]
     },
     "holder-checked": {
@@ -109,7 +109,7 @@
         "type": "object",
         "unevaluatedProperties": false,
         "required": ["delegable"],
-        "properties": { "delegable": { "type": "boolean" } }
+        "properties": { "delegable": { "description": "Whether the current holder may pass the grant on.", "type": "boolean" } }
       }
     },
     "directives": {
@@ -120,9 +120,9 @@
         "additionalProperties": false,
         "required": ["text", "by"],
         "properties": {
-          "text": { "type": "string" },
+          "text": { "description": "The directive, as written.", "type": "string" },
           "by": {
-            "description": "operator, or the from of the delegation that added the directive.",
+            "description": "`operator` when the operator wrote it, or the `from` of the delegation that added it.",
             "oneOf": [{ "const": "operator" }, { "$ref": "#/$defs/identity" }]
           }
         }
@@ -139,15 +139,16 @@
   },
   "$defs": {
     "reason": {
-      "enum": [
-        "malformed",
-        "unknown-operator",
-        "bad-signature",
-        "unsupported-version",
-        "expired",
-        "revoked",
-        "broken-chain",
-        "not-holder"
+      "description": "Why a token is invalid: the rule it failed first.",
+      "oneOf": [
+        { "const": "malformed", "description": "The text is not in the wire form, its Biscuit part does not parse, a block holds content Kynes does not write, or the check failed for another reason." },
+        { "const": "unknown-operator", "description": "No public key is known for the operator named in the wire form." },
+        { "const": "bad-signature", "description": "The signatures do not verify against the operator's public key." },
+        { "const": "unsupported-version", "description": "The token is written in a format version other than 1." },
+        { "const": "expired", "description": "The expiry of a block has passed." },
+        { "const": "revoked", "description": "The operator revoked the token, or a token it was delegated from." },
+        { "const": "broken-chain", "description": "A delegation does not start from the holder the block before it passed the token to." },
+        { "const": "not-holder", "description": "None of the holder's identities is the token's current recipient." }
       ]
     },
     "handle": {
@@ -155,7 +156,7 @@
       "pattern": "^[a-z0-9][a-z0-9-]*$"
     },
     "identity": {
-      "description": "<kind>:<id>, split at the first colon. A dagu-run id is <DAG name>/<run id>.",
+      "description": "`<kind>:<id>`, split at the first colon. A `dagu-run` id is `<DAG name>/<run id>`.",
       "type": "string",
       "pattern": "^(t3-thread:[\\s\\S]+|dagu-workflow:[\\s\\S]+|dagu-run:[\\s\\S]+/[^/]+|other:[\\s\\S]+)$"
     },
@@ -163,8 +164,8 @@
       "type": "object",
       "required": ["name", "value"],
       "properties": {
-        "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
-        "value": { "type": "string", "minLength": 1 }
+        "name": { "description": "The grant's name.", "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+        "value": { "description": "The grant's value.", "type": "string", "minLength": 1 }
       }
     },
     "time": {
