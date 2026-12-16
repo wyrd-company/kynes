@@ -1,0 +1,26 @@
+# Dependency policy, checked by `task lint` through `cargo deny`. Licenses and
+# sources are checked offline. Known vulnerabilities are audited in CI by the
+# `audit` workflow, so a new advisory does not block an unrelated change.
+
+[graph]
+all-features = true
+
+[licenses]
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-3-Clause",
+  "ISC",
+  "MIT",
+  "Unicode-3.0",
+  "Zlib",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
