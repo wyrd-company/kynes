@@ -1,0 +1,26 @@
+[package]
+name = "kynes"
+version = "0.0.0"
+description = "A delegated security system"
+license = "Apache-2.0"
+repository = "https://github.com/wyrd-company/kynes"
+rust-version = "1.100"
+edition = "2024"
+
+[lib]
+name = "kynes"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kynes"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8"
+clap = { version = "4", features = ["derive"] }
+rust-embed = { version = "8", features = ["debug-embed", "mime-guess"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
