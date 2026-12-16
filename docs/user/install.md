@@ -17,7 +17,7 @@ Install it with Homebrew, on macOS or Linux:
 brew install wyrd-company/tools/kynes
 ```
 
-Each [GitHub release](https://github.com/wyrd-company/kynes/releases) also has the binary for Linux on x86_64 and aarch64 and for macOS on aarch64, with their checksums.
+Each [GitHub release](https://github.com/wyrd-company/kynes/releases) also has the binary for Linux on x86_64 and aarch64 and for macOS on aarch64, with their checksums. The Linux binaries need glibc 2.39 or later, as in Ubuntu 24.04 and Debian 13.
 
 Check that it runs:
 
