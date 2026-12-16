@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Subject
+description: >-
+  The one thread, workflow or run that an operator issues a token to. It is written as a kind and an id, such as `t3-thread:a9c4ff14`.

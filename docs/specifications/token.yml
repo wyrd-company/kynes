@@ -1,0 +1,80 @@
+$schema: https://refinery.systems/ontology/specification
+description: >-
+  Defines the Kynes token: its wire form, the content of its blocks, how a holder is identified, and the rules a verifier applies. A token is an Eclipse Biscuit token (format and Datalog as in the Biscuit specification that `biscuit-auth` 7 implements). `docs/specifications/token.schema.json` is the raw definition: a JSON Schema for the verification result, which is the form a token's content takes when a program reads it. `docs/specifications/token.examples.yml` holds example blocks and verification cases, each with the outcome this specification requires.
+
+  Wire form. A token is written `kynes.<operator>.<biscuit>`. `<operator>` is the issuing operator's handle, matching `[a-z0-9][a-z0-9-]*`. `<biscuit>` is the Biscuit token in URL-safe base64 as the Biscuit library serializes it. The whole string contains no whitespace, so it survives being pasted into a prompt. The handle tells a verifier whose public key to use before the token can be read.
+
+  Identities. A subject, a holder and each end of a delegation is an identity: a kind and an id, written `<kind>:<id>`. The kinds are `t3-thread` (id: the T3 Code thread id), `dagu-workflow` (id: the DAG name; it stands for every run of that DAG), `dagu-run` (id: `<DAG name>/<run id>`) and `other` (id: any text). The text is split at its first `:`. The kind is one of the four, and the id is not empty; anything else is not an identity. The id of a `dagu-run` is split at its last `/`, and both parts are not empty. An identity matches a target when the two are equal, or when the target is `dagu-workflow:<name>` and the identity is `dagu-run:<name>/<run id>` with the same name.
+
+  Authority block. The first block is signed with the operator's key and holds only these facts and at most one check. Every value is a string unless stated.
+
+  `kynes(1)`: the format version, an integer. Exactly one.
+
+  `issuer(<operator>)`: the operator's handle. Exactly one, equal to the handle in the wire form.
+
+  `label(<text>)`: the operator's name for the token. Exactly one.
+
+  `issued(<time>)`: when the token was signed, a Datalog date. Exactly one.
+
+  `subject(<kind>, <id>)`: the identity the token is issued to. Exactly one.
+
+  `grant(<name>, <value>)`: one per grant. The operator choice is the grant named `operator` whose value is the operator's handle. A grant name matches `[a-z0-9][a-z0-9-]*`. A value is any non-empty text. Two grants are the same grant when their names and values are equal character for character; a value is never a pattern. A block holds each grant once. Where a grant is written `<name>=<value>`, the text is split at its first `=`.
+
+  `delegable(<name>, <value>)`: one for each grant that may be passed on. It names a grant in the same block.
+
+  `directive(<text>)`: one per directive. Text may hold any characters, including quotes and new lines.
+
+  `expires(<time>)` together with the check `check if time($t), $t <= <time>`: present together when the token has a time to live, and both absent when it has none.
+
+  Delegation block. Each later block records one delegation and holds only these facts and at most one check.
+
+  `delegation(<from kind>, <from id>, <to kind>, <to id>)`: the delegating holder and the recipient. Exactly one.
+
+  `keep(<name>, <value>)`: one for each grant the recipient keeps.
+
+  `directive(<text>)`: one per directive the delegating holder adds.
+
+  `expires(<time>)` together with the same check as in the authority block, when the delegation shortens the time to live.
+
+  Building blocks. Every value that comes from a person or an environment is bound as a Datalog parameter, never spliced into Datalog source. A token may be sealed, as Biscuit defines, after which no block can be appended.
+
+  Holder identities. A verifier that runs for a holder learns its identities from the environment: `t3-thread:$T3CODE_THREAD_ID` when `T3CODE_THREAD_ID` is set and not empty; `dagu-run:$DAG_NAME/$DAG_RUN_ID` when both `DAG_NAME` and `DAG_RUN_ID` are set and not empty. Identities stated explicitly replace the detected ones. A holder may have several identities, and it holds a token when any of them matches.
+
+  Verification. A verifier needs the token, the current time, a way to look up an operator's public key, optionally the list of revoked identifiers, and optionally the holder's identities. It applies these rules in order and stops at the first that fails, reporting that rule's reason. A token that passes every rule is valid.
+
+  1. The string has the wire form and the Biscuit part parses. Reason: `malformed`.
+
+  2. The operator in the wire form has a known public key. Reason: `unknown-operator`.
+
+  3. The Biscuit signature chain verifies against that key. Reason: `bad-signature`.
+
+  4. The authority block has the content defined above, with `kynes(1)`, and every later block has the content of a delegation block. Reasons: `unsupported-version` when the `kynes` fact holds another number, otherwise `malformed`.
+
+  5. A Biscuit authorizer given the fact `time(<now>)` and the policy `allow if true` passes every check in every block. Reason: `expired` when a check fails. The verifier gives the authorizer a time limit of one second in place of Biscuit's default, and any other authorizer error has the reason `malformed`.
+
+  6. No block's Biscuit revocation identifier is in the revoked list. Reason: `revoked`. When no list is available the rule is skipped and the result says revocation was not checked.
+
+  7. The chain is unbroken. The first delegation's `from` matches the subject, and each later delegation's `from` matches the `to` of the one before it. Reason: `broken-chain`.
+
+  8. The current recipient is the `to` of the last delegation, or the subject when there is none. When the holder's identities are known, one of them matches the current recipient. Reason: `not-holder`. When they are not known the rule is skipped and the result says the holder was not checked.
+
+  Effective content. A verifier reads facts by the block that carries them; a fact counts only in the kind of block this specification gives it. With no delegation, the effective grants are every `grant` in the authority block. With one or more delegations, a grant is effective when the authority block has both its `grant` and its `delegable` fact and every delegation block has its `keep` fact. A `keep` that names any other grant has no effect. The effective directives are every `directive` in every block, each attributed to the operator or to the `from` of its delegation. The effective expiry is the earliest `expires` in any block, or none.
+
+  Grants asked about. A caller may ask whether particular grants are held. The answer for each is held, when the token is valid and the grant is an effective grant, or not held. Asking does not change whether the token is valid: a valid token that lacks a grant asked about is still valid, and the result names each grant that is not held.
+
+  Result. A verification result states: valid or not, with the reason when not; each grant asked about, held or not; the operator; the label; when it was issued; the subject; each delegation in order; the current recipient; whether the holder and revocation were checked; the effective grants, each marked delegable or not; the effective directives with their attribution; the effective expiry; and whether the token is sealed.
+
+  Delegating. A delegation is appended only to a token that verifies with the holder's identities known and matching. Its `from` is the holder identity that matched, and for a Dagu step that is the `dagu-run` identity. Each kept grant is an effective grant marked delegable. A delegation that sets no expiry leaves the effective expiry as it is. A new expiry later than the effective expiry is refused and never shortened to fit. A sealed token cannot be delegated. Reason for a kept grant that is not effective and delegable: `grant-not-delegable`. Reason for a later expiry: `expiry-too-late`. Reason for a sealed token: `sealed`.
+
+  A recipient is named by its identity, so it exists before the delegation is made. A T3 Code thread has its id only once it is started, so a holder starts the thread, delegates to its id, and then sends it the token.
+
+  Revocation. Revoking a token means adding the Biscuit revocation identifier of its authority block, in lower-case hexadecimal, to the service's revoked list. Every token delegated from it carries that block, so rule 6 rejects them too.
+
+  What a token does not prove. A holder states its own identities, and anyone holding a copy of a token can append a block to it. A token therefore proves what the operator signed. It does not prove who delegated or who presents it.
+format: json-schema
+validation-criteria: >-
+  A verification result printed as JSON validates against `docs/specifications/token.schema.json`. Every case in `docs/specifications/token.examples.yml` produces the outcome it states when run through the verifier, in the repository's test suite.
+
+  The Biscuit part of a token Kynes issues verifies with an unmodified Biscuit library given the operator's public key and a `time` fact.
+
+  A value that contains Datalog syntax, quotes or new lines round-trips through a token unchanged and adds no fact, rule or check.

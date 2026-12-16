@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Delegation
+description: >-
+  A block a holder appends to a token to pass it on. It names the holder it comes from and the recipient, keeps a subset of the delegable grants, and may shorten the time to live and add directives.

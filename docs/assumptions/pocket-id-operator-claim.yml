@@ -1,0 +1,6 @@
+$schema: https://refinery.systems/ontology/assumption
+description: >-
+  Pocket ID returns the custom `operator` claim set on a user account in the ID token or the user-info response, so the service can read an operator's handle at sign-in.
+evidence:
+  - >-
+      The claim was added to the operators' accounts in the homelab's Pocket ID instance. No sign-in against that instance has been observed to return it.

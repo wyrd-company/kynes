@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Holder
+description: >-
+  The thread, workflow or run that is using a token now: the subject, or the recipient of the last delegation. A holder states its own identity from its environment.

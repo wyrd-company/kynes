@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Grant
+description: >-
+  A named authority with a value, such as `merge` for `wyrd-company/kynes`. Kynes gives a grant's name and value no meaning of its own; the agents and tools that read the token do.
