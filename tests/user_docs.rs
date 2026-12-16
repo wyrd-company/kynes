@@ -17,6 +17,7 @@ use serde_json::{Map, Value};
 
 const CLI_JSON: &str = include_str!("../docs/specifications/command-line.cli.json");
 const RESULT_SCHEMA: &str = include_str!("../docs/specifications/token.schema.json");
+const OPENAPI: &str = include_str!("../docs/specifications/http-api.openapi.yml");
 
 /// The note at the top of every generated page, which the published page does not show.
 const GENERATED: &str =
@@ -38,9 +39,11 @@ fn generated() -> Vec<(&'static str, String)> {
         ("command-line.md", command_line()),
         ("configuration.md", configuration()),
         ("verification-result.md", verification_result()),
+        ("http-api.md", http_api()),
         ("schemas/configuration.client.schema.json", Mode::Client.schema().to_owned()),
         ("schemas/configuration.server.schema.json", Mode::Server.schema().to_owned()),
         ("schemas/token.schema.json", RESULT_SCHEMA.to_owned()),
+        ("schemas/http-api.openapi.yml", OPENAPI.to_owned()),
     ]
 }
 
@@ -76,7 +79,7 @@ fn the_generated_reference_is_committed() {
     );
     for (path, text) in &generated {
         for design in ["docs/specifications", "docs/technical-designs", "docs/concepts", "docs/terms", "docs/assumptions"] {
-            assert!(path.ends_with(".json") || !text.contains(design), "{path} names the design document folder {design}");
+            assert!(path.starts_with("schemas/") || !text.contains(design), "{path} names the design document folder {design}");
         }
     }
 }
@@ -617,6 +620,94 @@ fn result_type(node: &Value) -> String {
         }
         Some(Value::String(kind)) => kind.clone(),
         _ => "any".to_owned(),
+    }
+}
+
+// The HTTP interface reference, from the OpenAPI document.
+
+fn http_api() -> String {
+    let root: Value = serde_saphyr::from_str(OPENAPI).unwrap();
+    let mut page = front_matter("HTTP interface", 23);
+    page.push_str(
+        "The Kynes service answers JSON over HTTP, with kebab-case field names and every time in RFC 3339, in UTC. The public endpoints \
+         need no credentials: `kynes verify` and `kynes attenuate` read operators' public keys and the revoked list from them, and any \
+         other client may too. The other endpoints serve the web interface for a signed-in operator, whose session is the \
+         `kynes_session` cookie that signing in sets; a request that changes state is accepted only from the service's own origin, with \
+         `Content-Type: application/json`.\n\nEvery error is a JSON object with a `code` that names the kind of error and a `message` a \
+         person can act on. The OpenAPI document, [`http-api.openapi.yml`](schemas/http-api.openapi.yml), defines every request and \
+         response.\n",
+    );
+    let tags = root["tags"].as_array().unwrap();
+    for tag in tags {
+        let name = tag["name"].as_str().unwrap();
+        let title = match name {
+            "public" => "Public endpoints",
+            "sign-in" => "Signing in",
+            "session" => "Session endpoints",
+            other => other,
+        };
+        write!(page, "\n## {title}\n\n{}\n", prose(tag["description"].as_str().unwrap())).unwrap();
+        for (path, item) in root["paths"].as_object().unwrap() {
+            for method in ["get", "put", "post", "delete", "patch"] {
+                let Some(operation) = item.get(method) else { continue };
+                if !operation["tags"].as_array().unwrap().iter().any(|tag| tag == name) {
+                    continue;
+                }
+                write!(
+                    page,
+                    "\n### {}\n\n{}\n",
+                    code(&format!("{} {path}", method.to_uppercase())),
+                    prose(operation["summary"].as_str().unwrap())
+                )
+                .unwrap();
+                if let Some(description) = operation["description"].as_str() {
+                    write!(page, "\n{}\n", prose(description)).unwrap();
+                }
+                if operation.get("security").is_some() {
+                    page.push_str("\nNeeds a session.\n");
+                }
+                let parameters: Vec<Value> =
+                    operation["parameters"].as_array().into_iter().flatten().map(|parameter| resolve(&root, parameter).clone()).collect();
+                if !parameters.is_empty() {
+                    page.push_str("\n| Parameter | In | Description |\n|---|---|---|\n");
+                    for parameter in &parameters {
+                        let description = parameter["description"].as_str().map(prose).unwrap_or_default();
+                        writeln!(
+                            page,
+                            "| {} | {} | {} |",
+                            code(parameter["name"].as_str().unwrap()),
+                            parameter["in"].as_str().unwrap(),
+                            cell(&description)
+                        )
+                        .unwrap();
+                    }
+                }
+                if let Some(body) = operation.get("requestBody") {
+                    let body = resolve(&root, body);
+                    if let Some(description) = body["description"].as_str() {
+                        write!(page, "\nRequest body: {}\n", prose(description)).unwrap();
+                    }
+                }
+                page.push_str("\n| Status | Response |\n|---|---|\n");
+                for (status, response) in operation["responses"].as_object().unwrap() {
+                    let response = resolve(&root, response);
+                    let status = if status == "default" { "other".to_owned() } else { code(status) };
+                    writeln!(page, "| {status} | {} |", cell(&prose(response["description"].as_str().unwrap_or_default()))).unwrap();
+                }
+            }
+        }
+    }
+    page
+}
+
+/// An OpenAPI object with its `$ref` followed, within the document.
+fn resolve<'a>(root: &'a Value, node: &'a Value) -> &'a Value {
+    match node.get("$ref").and_then(Value::as_str) {
+        Some(reference) => {
+            let target = reference.strip_prefix("#/").unwrap().split('/').fold(root, |node, part| &node[part]);
+            resolve(root, target)
+        }
+        None => node,
     }
 }
 
