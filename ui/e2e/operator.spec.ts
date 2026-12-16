@@ -1,0 +1,250 @@
+import { expect, type Page, test } from "@playwright/test";
+import { checkView } from "./check";
+
+// One operator's story through every view, in order: the service keeps its state between the tests.
+test.describe.configure({ mode: "serial" });
+
+const OPERATOR = "boblangley";
+let signedToken = "";
+
+/** Starts a session the way the sign-in callback does, through the development service's own route. */
+async function signIn(page: Page) {
+  await page.goto(`/dev/sign-in?operator=${OPERATOR}`);
+}
+
+async function clipboard(page: Page): Promise<string> {
+  return page.evaluate(() => navigator.clipboard.readText());
+}
+
+/** The time `hours` from now, as the interface shows it in the browser's time zone. */
+function localDate(hours: number): string {
+  return new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", month: "short", day: "numeric" }).format(
+    new Date(Date.now() + hours * 3_600_000),
+  );
+}
+
+test("a visitor without a session is sent to sign in, and a refused sign-in says why", async ({ page }) => {
+  await page.goto("/tokens");
+  await expect(page).toHaveURL(/\/sign-in$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/auth/login");
+  await checkView(page, "sign-in");
+
+  await page.goto("/sign-in?refused=missing-claim");
+  await expect(page.getByRole("alert")).toContainText("Your account has no operator claim");
+  await expect(page.getByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/auth/login");
+  await checkView(page, "sign-in-refused");
+});
+
+test("an operator creates their keypair", async ({ page, request }) => {
+  await signIn(page);
+  await expect(page).toHaveURL(/\/tokens$/);
+  await expect(page.getByRole("heading", { name: "No live tokens" })).toBeVisible();
+  await expect(page.getByText(`Signed in as ${OPERATOR}`)).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: "Skip to content" })).toBeFocused();
+  await checkView(page, "tokens-first-use");
+
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Key" }).click();
+  await expect(page.getByRole("heading", { name: "You have no signing key yet" })).toBeVisible();
+  await checkView(page, "key-none");
+
+  await page.getByRole("button", { name: "Create keypair" }).click();
+  const shown = page.getByTestId("public-key");
+  await expect(shown).toHaveText(/^ed25519\/[0-9a-f]{64}$/);
+  const published = await (await request.get(`/api/public/operators/${OPERATOR}`)).json();
+  await expect(shown).toHaveText(published["public-key"]);
+  await page.getByRole("button", { name: "Copy public key" }).click();
+  expect(await clipboard(page)).toBe(published["public-key"]);
+  await checkView(page, "key");
+});
+
+test("an operator edits the grant names", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Settings" }).click();
+  const names = page.getByRole("list", { name: "Grant names" });
+  await expect(names.getByRole("listitem")).toHaveText(["merge", "release"]);
+
+  const field = page.getByLabel("Add a name");
+  await field.fill("Deploy Now");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(field).toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByText("A grant name uses lower-case letters")).toBeVisible();
+
+  await field.fill("deploy");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByText("Unsaved changes")).toBeVisible();
+  await checkView(page, "settings-unsaved");
+  await page.getByRole("button", { name: "Save grant names" }).click();
+  await expect(page.getByText("Saved the grant names.")).toBeVisible();
+
+  await page.reload();
+  await expect(names.getByRole("listitem")).toHaveText(["merge", "release", "deploy"]);
+  await checkView(page, "settings");
+});
+
+test("a request the service rejects shows the field and the reason beside it", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/tokens/new");
+
+  // Leaving an empty label says what is missing there and then.
+  await page.getByLabel("Label").focus();
+  await page.getByLabel("Id").focus();
+  await expect(page.getByText("Give the token a label")).toBeVisible();
+
+  await page.getByLabel("Label").fill("Twice");
+  await page.getByLabel("Id").fill("thread-twice");
+  const first = page.getByRole("group", { name: "Grant 1" });
+  await first.getByLabel("Name").fill("merge");
+  await first.getByLabel("Value").fill("wyrd-company/kynes");
+  await page.getByRole("button", { name: "Add grant" }).click();
+  const second = page.getByRole("group", { name: "Grant 2" });
+  await second.getByLabel("Name").fill("merge");
+  await second.getByLabel("Value").fill("wyrd-company/kynes");
+  await page.getByRole("button", { name: "Preview" }).click();
+
+  // The service refuses the repeated grant, and the interface puts its reason by the second grant's name.
+  const name = second.getByLabel("Name");
+  await expect(name).toHaveAttribute("aria-invalid", "true");
+  await expect(name).toBeFocused();
+  await expect(second.getByText("The same grant is given twice.")).toBeVisible();
+  await expect(page.getByTestId("preview")).toHaveCount(0);
+  await checkView(page, "new-token-rejected");
+});
+
+test("an operator creates the acceptance scenario's token, preview included", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "New token" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "New token" })).toBeVisible();
+  await checkView(page, "new-token-empty");
+
+  await page.getByLabel("Label").fill("Kynes release night");
+  await expect(page.getByRole("combobox", { name: "Kind" })).toHaveText("T3 Code thread");
+  await page.getByLabel("Id").fill("lead-thread");
+  await page.getByLabel("Include the operator choice").check();
+  await page.getByLabel("Delegable").first().check();
+
+  const merge = page.getByRole("group", { name: "Grant 1" });
+  await merge.getByLabel("Name").fill("merge");
+  await merge.getByLabel("Value").fill("wyrd-company/kynes");
+  await merge.getByLabel("Delegable").check();
+  await page.getByRole("button", { name: "Add grant" }).click();
+  const release = page.getByRole("group", { name: "Grant 2" });
+  await release.getByLabel("Name").fill("release");
+  await release.getByLabel("Value").fill("wyrd-company/kynes");
+  await page.getByRole("button", { name: "Add directive" }).click();
+  await page.getByRole("group", { name: "Directive 1" }).getByLabel("Text").fill("Do not merge until CI is green");
+
+  // The time to live starts at 24 hours and shows the expiry in local time; the other choices are there.
+  const ttl = page.getByRole("group", { name: "Time to live" });
+  await expect(ttl.getByRole("radio", { name: "24 hours" })).toBeChecked();
+  for (const choice of ["1 hour", "8 hours", "7 days", "Until a date", "No expiry"])
+    await expect(ttl.getByRole("radio", { name: choice })).toBeVisible();
+  await expect(ttl).toContainText(new RegExp(`Expires .*${localDate(24)}.*P[SD]T if you sign it now`));
+  await ttl.getByRole("radio", { name: "Until a date" }).click();
+  await expect(ttl.getByLabel("Expires at (your local time)")).toHaveAttribute("type", "datetime-local");
+  await ttl.getByRole("radio", { name: "No expiry" }).click();
+  await expect(ttl).toContainText("The token never expires.");
+  await ttl.getByRole("radio", { name: "24 hours" }).click();
+
+  await page.getByRole("button", { name: "Preview" }).click();
+  const preview = page.getByTestId("preview");
+  for (const line of [
+    'label("Kynes release night");',
+    `issuer("${OPERATOR}");`,
+    'subject("t3-thread", "lead-thread");',
+    `grant("operator", "${OPERATOR}");`,
+    'grant("merge", "wyrd-company/kynes");',
+    'grant("release", "wyrd-company/kynes");',
+    'directive("Do not merge until CI is green");',
+  ])
+    await expect(preview).toContainText(line);
+  await expect(page.getByRole("heading", { name: "Preview" })).toBeFocused();
+  await checkView(page, "new-token-preview");
+
+  await page.getByRole("button", { name: "Sign token" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Token signed" })).toBeVisible();
+  signedToken = (await page.getByTestId("signed-token").textContent()) ?? "";
+  expect(signedToken).toMatch(new RegExp(`^kynes\\.${OPERATOR}\\.[A-Za-z0-9_=-]+$`));
+  await page.getByRole("button", { name: "Copy token" }).click();
+  expect(await clipboard(page)).toBe(signedToken);
+  await checkView(page, "new-token-signed");
+});
+
+test("the token is in the live list, copies from it, and leaves it when revoked", async ({ page }) => {
+  await signIn(page);
+  const live = page.getByRole("list", { name: "Live tokens" });
+  const item = live.getByRole("listitem").filter({ has: page.getByRole("heading", { name: "Kynes release night" }) });
+  await expect(item).toContainText("T3 Code thread: lead-thread");
+  await expect(item).toContainText(`operator = ${OPERATOR}delegable`);
+  await expect(item).toContainText("merge = wyrd-company/kynesdelegable");
+  await expect(item).toContainText("release = wyrd-company/kynesnot delegable");
+  await expect(item).toContainText("Do not merge until CI is green");
+  await expect(item).toContainText(/Expires in (23|24) hours/);
+  await checkView(page, "tokens");
+
+  await item.getByRole("button", { name: "Copy token" }).click();
+  expect(await clipboard(page)).toBe(signedToken);
+
+  // By keyboard: the dialog takes the focus on its cancel, and Escape returns it to the button that opened it.
+  const revoke = item.getByRole("button", { name: "Revoke" });
+  await revoke.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(revoke).toBeFocused();
+
+  await revoke.click();
+  await expect(dialog).toContainText("Revoke Kynes release night?");
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await checkView(page, "tokens-revoke");
+  await dialog.getByRole("button", { name: "Revoke token" }).click();
+
+  await expect(page.getByRole("heading", { name: "Kynes release night" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "No live tokens" })).toBeVisible();
+  const revocations = await (await page.request.get("/api/public/revocations")).json();
+  expect(revocations.revoked).toHaveLength(1);
+
+  await page.getByLabel("Show expired and revoked tokens").click();
+  await expect(page).toHaveURL(/all=true/);
+  const all = page.getByRole("list", { name: "All tokens" });
+  await expect(all.getByRole("listitem").filter({ hasText: "Kynes release night" })).toContainText("Revoked");
+  await checkView(page, "tokens-all");
+});
+
+test("characters that would be invisible show as marks", async ({ page, baseURL }) => {
+  await signIn(page);
+  await page.goto("/tokens/new");
+  await page.getByLabel("Label").fill("invoice\u202Etxt.exe");
+  await expect(page.getByText("This holds characters you cannot see")).toContainText("U+202E");
+  await page.getByLabel("Id").fill("other-thread");
+  const grant = page.getByRole("group", { name: "Grant 1" });
+  await grant.getByLabel("Name").fill("deploy");
+  await grant.getByLabel("Value").fill("staging\u200B");
+  await page.getByRole("button", { name: "Preview" }).click();
+
+  const preview = page.getByTestId("preview");
+  for (const mark of ["U+202E", "U+200B"]) await expect(preview).toContainText(mark);
+  await checkView(page, "new-token-hidden-characters");
+  await page.getByRole("button", { name: "Sign token" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Token signed" })).toBeVisible();
+
+  // A text area turns a carriage return into a line feed, so a token holding one is signed through the HTTP interface, as
+  // another client could sign it.
+  const signed = await page.request.post("/api/tokens", {
+    headers: { Origin: baseURL ?? "" },
+    data: { label: "two\rlines", subject: { kind: "other", id: "x" }, directives: ["Line one\rLine two"] },
+  });
+  expect(signed.status()).toBe(201);
+
+  await page.getByRole("link", { name: "See your tokens" }).click();
+  const live = page.getByRole("list", { name: "Live tokens" });
+  const item = (label: RegExp) =>
+    live.getByRole("listitem").filter({ has: page.getByRole("heading", { name: label }) });
+  await expect(item(/^two/)).toContainText("twoU+000D (carriage return)lines");
+  await expect(item(/^two/)).toContainText("Line oneU+000D (carriage return)Line two");
+  for (const mark of ["U+202E", "U+200B"]) await expect(item(/^invoice/)).toContainText(mark);
+  await checkView(page, "tokens-hidden-characters");
+});

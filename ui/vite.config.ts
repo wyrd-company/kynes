@@ -27,6 +27,8 @@ export default defineConfig({
     // The service's content security policy allows no data: scripts or fonts.
     assetsInlineLimit: 0,
   },
+  // The browser test in e2e/ runs with Playwright, not Vitest.
+  test: { include: ["src/**/*.test.{ts,tsx}"] },
   server: {
     // The same host as the service's, so a session cookie it sets reaches both.
     host: "127.0.0.1",

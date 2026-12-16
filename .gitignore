@@ -26,6 +26,9 @@ rustc-ice-*.txt
 # The web interface: dependencies and the build that the binary embeds
 node_modules/
 /ui/dist/
+# The browser test's output
+/ui/test-results/
+/ui/playwright-report/
 
 # Local files
 .env

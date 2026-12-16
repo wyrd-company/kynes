@@ -70,6 +70,13 @@ tasks:
       - cargo test --locked
       - cd ui && pnpm test
 
+  test:browser:
+    desc: Run the browser test of the web interface against a development service with keys in memory
+    deps: [build:ui]
+    cmds:
+      - cargo build --locked --example dev-service
+      - cd ui && pnpm exec playwright test
+
   test:openbao:
     desc: Run the key custody test against an OpenBao development server in Docker, which it then removes
     vars:

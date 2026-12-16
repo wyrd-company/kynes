@@ -31,6 +31,26 @@ jobs:
       - run: pipx install ryl==0.30.0
       - run: task check
 
+  # The web interface in a browser, against a development service with keys in memory. It downloads a browser, so it is not part of `task check`.
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
+        with:
+          package_json_file: ui/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e  # v2.2.0
+      - run: task deps:ui
+      - run: pnpm exec playwright install --with-deps chromium-headless-shell
+        working-directory: ui
+      - run: task test:browser
+
   # Key custody against an OpenBao development server, which needs Docker and so is not part of `task check`.
   openbao:
     runs-on: ubuntu-latest
