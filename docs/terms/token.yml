@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Token
+description: >-
+  A Biscuit token signed with an operator's key. Its first block states the subject, the grants and the directives. Each later block records one delegation.

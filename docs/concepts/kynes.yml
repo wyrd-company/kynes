@@ -1,0 +1,39 @@
+$schema: https://refinery.systems/ontology/concept
+description:
+  - >-
+    Kynes is a delegated security system for operators who work through agents. An operator signs a token that states what one thread or workflow may do on their behalf. That holder passes narrower copies of the token to the agents it delegates to. Any agent can check a token against the operator's public key and read who granted what to whom.
+  - >-
+    Tokens are Eclipse Biscuit tokens. Biscuit gives Kynes a signed root block, blocks that any holder can append without contacting the issuer, and verification with the public key alone.
+  - >-
+    In 0.1.0 a token is evidence and enforces nothing. It replaces authority that operators extend in prose, which a receiving agent cannot check.
+properties:
+  operator-signed: >-
+    Authority that starts with an operator, signed with a key only the Kynes service can use for them.
+  narrowing-delegation: >-
+    Delegation that can keep or drop what was received and never add to it.
+  offline-verification: >-
+    Verification that needs the token and the operator's public key, and no call to the issuer.
+  single-binary: >-
+    One executable that is both the service and the command-line tool.
+features:
+  issue-tokens: >-
+    Lets an operator sign in, create a keypair and sign a token for one subject, with grants, directives and an optional time to live.
+  list-and-revoke: >-
+    Shows an operator their live tokens and revokes one, together with every token delegated from it.
+  delegate: >-
+    Appends a block that names the delegating holder and the recipient and keeps a subset of the delegable grants.
+  verify: >-
+    Checks a token and reports the chain of authority, the grants the holder holds and the directives that bind it.
+  instruct-agents: >-
+    Ships a skill that tells an agent what a valid token means and how to verify and delegate.
+exclusions:
+  enforcement: >-
+    No application refuses an action because of a token. Enforcement comes after 0.1.0.
+  dishonest-agents: >-
+    A holder states its own identity. Keys for each thread or workflow, which would prove it, come later.
+  key-rotation: >-
+    An operator has one keypair and cannot replace it.
+  delegation-tree: >-
+    The service sees only the tokens it issued, not the delegations made from them.
+  homelab-deployment: >-
+    The release is an image and a formula. Deploying the image is separate work.

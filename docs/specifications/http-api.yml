@@ -1,0 +1,39 @@
+$schema: https://refinery.systems/ontology/specification
+relationships:
+  realizes:
+    - kynes
+  related-to:
+    - token
+description: >-
+  Defines the HTTP interface of the Kynes service. `docs/specifications/http-api.openapi.yml` is the raw definition. Requests and responses are JSON with kebab-case field names. The interface has a public part that any client may call and a session part that the web UI calls for a signed-in operator.
+
+  Public endpoints need no credentials and return only public data.
+  `GET /api/public/operators` lists every operator that has a keypair, with their handle and Biscuit public key in the `ed25519/<hex>` form.
+  `GET /api/public/operators/{operator}` returns one, or 404.
+  `GET /api/public/revocations` returns the revoked list: the revocation identifiers of revoked tokens that have not yet expired, in lower-case hexadecimal.
+  `GET /healthz` reports that the service is up.
+
+  Sign-in. `GET /auth/login` starts the OIDC authorization code flow with PKCE, `GET /auth/callback` completes it, and `POST /auth/logout` ends the session. A session is a cookie that is HTTP-only, `SameSite=Lax`, and `Secure` when the public URL is HTTPS. The operator's handle is the value of the configured claim, `operator` by default, read from the ID token or the user-info response. A sign-in without that claim, or with a value that is not a valid handle, is refused with a page that says why.
+
+  Session endpoints return 401 without a session. An operator sees and changes only their own key and tokens. Requests that change state are accepted only with a JSON content type from the service's own origin.
+  `GET /api/me` returns the operator's handle, whether they have a keypair, and their public key.
+  `POST /api/key` creates the operator's keypair, stores the private key in OpenBao and returns the public key. It returns 409 when the operator already has one.
+  `GET /api/tokens` lists the operator's tokens. By default it returns live tokens: neither expired nor revoked. `state=all` includes the rest. Each entry has its id, label, subject, grants with their delegable flags, directives, issue time, expiry, state and the token string.
+  `POST /api/tokens/preview` takes a token request and returns the authority block as Datalog text for the operator to read. It signs and stores nothing.
+  `POST /api/tokens` takes the same request, signs the token and returns the stored entry. It returns 409 when the operator has no keypair.
+  `GET /api/tokens/{id}` returns one entry.
+  `POST /api/tokens/{id}/revoke` revokes a token. Revoking twice is not an error.
+  `GET /api/grant-names` returns the shared list of grant names offered in the token form. `PUT /api/grant-names` replaces it. The list starts as `merge` and `release` and is the same for every operator.
+
+  A token request holds: a label; the subject's kind and id; `operator-choice`, absent or an object with a `delegable` flag; `grants`, a list of name, value and `delegable`; `directives`, a list of text; and `expires-at`, an RFC 3339 time or absent for no expiry. The service validates it against the token specification and answers 422 with the field and the reason when it does not conform. The service fills in the issuer and the issue time.
+
+  Errors are JSON objects with a `code` and a `message` a person can act on.
+format: >-
+  HTTP with JSON bodies, described by an OpenAPI 3.1 document.
+validation-criteria:
+  definition-matches: >-
+    A test fails when a route the service serves, or the shape of a request or response, differs from `docs/specifications/http-api.openapi.yml`.
+  public-is-public: >-
+    Every public endpoint answers without a session, and no public response holds a private key, a token string or a label.
+  own-tokens-only: >-
+    A test with two operators shows that neither can read, list or revoke the other's tokens.

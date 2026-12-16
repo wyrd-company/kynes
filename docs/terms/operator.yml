@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Operator
+description: >-
+  A person who works through agents and whose authority a token carries. An operator is known by a handle, such as `boblangley`, taken from the `operator` claim of their OIDC sign-in.

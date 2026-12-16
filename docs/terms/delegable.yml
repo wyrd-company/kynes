@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Delegable
+description: >-
+  Said of a grant that a holder may pass on to another holder. A grant that is not delegable counts only for the subject.

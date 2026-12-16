@@ -1,0 +1,40 @@
+$schema: https://refinery.systems/ontology/specification
+relationships:
+  realizes:
+    - kynes
+  related-to:
+    - token
+    - http-api
+description: >-
+  Defines the `kynes` command line. `docs/specifications/command-line.cli.json` is the raw definition: every command, flag, environment variable and exit code. Terminal behaviour follows the terminal standard, and configuration follows the application configuration standard; this specification states only what is particular to Kynes.
+
+  Commands.
+  `kynes verify` checks a token and prints its verification result, as `docs/specifications/token.yml` defines it.
+  `kynes attenuate` appends a delegation to a token and prints the new token alone on standard output, so it can be captured.
+  `kynes whoami` prints the holder identities detected from the environment.
+  `kynes skill` prints the agent skill that ships with this version.
+  `kynes serve` runs the service.
+  `kynes config validate` and `kynes config show` inspect configuration, as the configuration standard defines them, with `--mode client` or `--mode server`.
+
+  The token. `verify` and `attenuate` read the token from exactly one of: the `KYNES_TOKEN` environment variable, `--token-file <path>`, or `--token-stdin`. A flag wins over the environment variable. The token is never a command-line argument. Surrounding whitespace is trimmed.
+
+  The holder. `verify` and `attenuate` detect the holder's identities from the environment. `--as <kind>:<id>`, which may repeat, replaces them. `verify --no-holder` skips the holder rule. `attenuate` fails when no identity is known.
+
+  `verify`. `--grant <name>=<value>`, which may repeat, asks whether the holder holds that grant. The default output is plain text a person or an agent can read without knowing Biscuit: one line that says valid or invalid and why, then the operator, the label, the subject, each delegation, the current recipient, the grants held with those that may be passed on marked, each directive with who wrote it, the expiry in UTC and as time remaining, and a line for each rule that was skipped. `--json` prints the same result as one JSON object. A result is printed for an invalid token too, with as much as could be read.
+
+  `attenuate`. `--to <kind>:<id>` names the recipient and is required. `--keep <name>=<value>`, which may repeat, keeps a grant; `--keep-all` keeps every effective grant that is delegable; with neither, the recipient keeps no grant and receives the directives only. `--ttl <duration>` sets an expiry that far from now, written as a number and a unit such as `90m`, `2h` or `1d`. `--directive <text>` may repeat. `--seal` seals the new token.
+
+  Public keys and revocation. The client looks up an operator's public key first in its configuration's pinned keys, then from the service's public endpoint. It fetches the revoked list from the service on every `verify` and `attenuate`. `--offline` makes no network call: only pinned keys are used and revocation is reported as not checked. When the service cannot be reached without `--offline`, a pinned key still verifies the token, revocation is reported as not checked, and a warning goes to standard error.
+
+  Exit codes. `0`: the command succeeded, and for `verify` the token is valid and holds every grant asked about. `1`: the token is invalid, or a delegation was refused; the reason is the one the token specification names, printed on standard error and in the result. `2`: the command line or configuration is wrong. `3`: a public key could not be looked up because the service was unreachable and no key is pinned.
+
+  Configuration. The client reads `~/.config/kynes/client.yml` and the service reads `/etc/kynes/server.yml`, located and layered as the configuration standard defines. Their settings are defined in `docs/specifications/configuration.yml`. The client's settings are the service URL, pinned operator public keys, and whether to work offline.
+format: >-
+  A command-line interface. Results go to standard output, diagnostics to standard error.
+validation-criteria:
+  definition-matches: >-
+    A test fails when the commands, flags, environment variables or exit codes the binary accepts differ from `docs/specifications/command-line.cli.json`.
+  reasons-match: >-
+    For every failure reason in the token specification, a test shows `kynes verify` exits `1` and names that reason in both the text and the JSON result.
+  token-not-in-arguments: >-
+    No command accepts a token as an argument or flag value.

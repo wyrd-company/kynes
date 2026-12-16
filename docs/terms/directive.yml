@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Directive
+description: >-
+  A rule of engagement in prose that an operator or a delegating holder writes into a token. Every directive in a token binds every holder of it.
