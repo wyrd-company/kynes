@@ -1,4 +1,5 @@
 # A local stack for development and acceptance: Kynes from its image, an OpenBao development server and the stand-in OpenID Connect provider. It is not a deployment. `task stack:up` starts it and `task stack:down` removes it; CONTRIBUTING.md says how to use it.
+# (Acceptance sandbox: a throwaway comment for the Kynes 0.1.0 acceptance run. This pull request is never merged into the epic or main.)
 #
 # The browser and Kynes must reach the provider at the same issuer URL. Kynes shares the provider's network namespace, so both are published on 127.0.0.1 at the same ports inside and outside: the browser opens http://127.0.0.1:<port>, and Kynes reaches the issuer at http://127.0.0.1:<oidc port> from inside.
 name: ${KYNES_STACK_PROJECT:-kynes-stack}
