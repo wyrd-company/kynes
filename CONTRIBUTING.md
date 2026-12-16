@@ -141,23 +141,25 @@ The steps, from a clean checkout of `main` with every change for the release mer
    task check
    ```
 
-3. Commit the result, the plan included, and open a pull request into `main` with only that commit. Merge it so that the commit itself lands on `main`, with a rebase or a fast-forward.
+3. Commit the result, the plan included, and open a pull request into `main` with only that commit. It changes release inputs, so the release workflow rehearses on it; wait for it and CI to be green. Merge it so that the commit itself lands on `main`, with a rebase or a fast-forward. Nothing else may merge into `main` between the plan and this merge: the plan records the commit it was made from, and `intentional tag --plan` refuses a release commit whose parent is another one. If `main` moved, close the pull request and start again from step 2 on the new `main`.
 
    ```sh
    git add -A && git commit -m "chore(release): $(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
    ```
 
-4. On `main` at that commit, create the tags from the saved plan, check them, and push them. Push the tags by name, never from a branch other than `main`.
+4. On `main` at that commit, create the tags from the saved plan, check them, and push them. Push the tags by name, never from a branch other than `main`. The commands below are for 0.1.0; use the version step 2 gave.
 
    ```sh
+   git switch main && git pull --ff-only
+   git log -1 --format=%s   # chore(release): 0.1.0
    intentional tag --plan release-plan.json
    intentional verify 0.1.0
    git push origin 0.1.0 kynes-docs@0.1.0
    ```
 
-5. Watch the run under **Actions → release**. When it is green, check the [GitHub release](https://github.com/wyrd-company/kynes/releases), `docker pull ghcr.io/wyrd-company/kynes:X.Y.Z`, and `brew install wyrd-company/tools/kynes` on a machine that has not installed it before.
+5. Watch the run under **Actions → release**. When it is green, check the [GitHub release](https://github.com/wyrd-company/kynes/releases), `docker pull ghcr.io/wyrd-company/kynes:X.Y.Z`, and `brew install wyrd-company/tools/kynes` on a machine that has not installed it before. After the first release, `docker pull` needs credentials until the package is made public, as the table below says.
 
-If a job fails for a passing reason, such as a runner or the network, rerun the failed jobs: the release step updates a release that already exists, the manifest step writes the same three tags again, and the formula step commits nothing when the formula is unchanged. If it fails because of the code or the workflow, fix the cause in a pull request into `main` and make a patch release; never move a tag that was pushed.
+If a job fails for a passing reason, such as a runner or the network, rerun the failed jobs: the release step updates a release that already exists, the manifest step writes the same three tags again, and the formula step commits nothing when the formula is unchanged. The image jobs hand their digests to the manifest job in artifacts kept for one day, so after a day rerun both image jobs as well as the failed ones. If it fails because of the code or the workflow, including a refusal by the first job, rerunning cannot help: a rerun uses the workflow and the code of the tagged commit. Fix the cause in a pull request into `main` that also records a `patch` intent, and release that as the next version; never move or delete a tag that was pushed, and leave the failed version's changelog section as it is.
 
 ### What the release workflow needs
 
