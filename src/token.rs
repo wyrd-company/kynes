@@ -922,6 +922,16 @@ fn wire(operator: &str, biscuit: &Biscuit) -> Result<Token, biscuit_auth::error:
     Ok(Token { text: format!("kynes.{operator}.{}", biscuit.to_base64()?), revocation_id })
 }
 
+/// Whether `text` is an operator's handle, as the wire form requires.
+pub fn is_handle(text: &str) -> bool {
+    is_name(text)
+}
+
+/// Whether `text` is a grant name.
+pub fn is_grant_name(text: &str) -> bool {
+    is_name(text)
+}
+
 /// Whether `text` matches `[a-z0-9][a-z0-9-]*`.
 fn is_name(text: &str) -> bool {
     let mut chars = text.chars();
