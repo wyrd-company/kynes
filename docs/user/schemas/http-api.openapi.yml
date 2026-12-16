@@ -9,6 +9,8 @@ info:
 
     Sessions. Signing in sets the cookie `kynes_session`: HTTP-only, `SameSite=Lax`, `Path=/`, `Secure` when the public URL is HTTPS, and valid for 12 hours. It holds the operator's handle and its expiry, signed and encrypted with the configured cookie key, so the service keeps no session state and changing the key signs every operator out. An endpoint marked with the `session` scheme answers 401 `signed-out` without a valid session.
 
+    Signing in. A sign-in in progress is kept in the browser too: `/auth/login` sets the cookie `kynes_sign_in`, HTTP-only, `SameSite=Lax`, `Path=/auth/callback`, `Secure` when the public URL is HTTPS, and valid for 10 minutes. It holds the PKCE verifier, the `state` and the nonce of that sign-in, sealed with the cookie key for that cookie alone, so it cannot stand in for a session. `/auth/callback` clears it whatever the outcome. A sign-in that is refused or fails sends the browser to `/sign-in?refused=<reason>`, where the web interface says why. The reason is one of `missing-claim` (the provider sent no value for the configured claim), `invalid-handle` (the value is not a valid operator handle) and `failed` (anything else: the provider could not be reached or did not authorize, the sign-in expired or was started in another browser, or a check on the provider's answer failed). For `missing-claim` and `invalid-handle` the query also holds `claim`, the name of the configured claim. No other text reaches the page, and the web interface shows `claim` as text, since anyone can write such a link. The details go to the service's log.
+
     Changing requests. A request to `/api/` or `/auth/logout` whose method is not GET is accepted only from the service's own origin and only with a JSON body: its `Origin` header must equal the origin of the configured public URL, or it answers 403 `cross-origin`, and its `Content-Type` must be `application/json`, or it answers 415 `not-json`. A request that changes state but takes no input sends `Content-Type: application/json` with an empty body or `{}`. On a session endpoint these checks follow the session check, so a request without a session answers 401 first.
 servers:
   - url: /
@@ -90,13 +92,18 @@ paths:
       operationId: signIn
       tags: [sign-in]
       summary: Start signing in.
-      description: Starts the OpenID Connect authorization code flow with PKCE and sends the browser to the provider.
+      description: Starts the OpenID Connect authorization code flow with PKCE, with the provider's metadata discovered from the configured issuer, and sends the browser to the provider. The request asks for the configured scopes, a `state` and a nonce, and the provider sends the browser back to `/auth/callback` on the public URL's origin, which is the redirect URI to register with the provider.
       responses:
         "303":
-          description: The browser is sent to the provider's authorization endpoint.
+          description: >-
+            The browser is sent to the provider's authorization endpoint, with the sign-in cookie `kynes_sign_in` set. When the sign-in cannot start, because the provider cannot be reached or its metadata is not valid, or the cookie key is not usable, the browser is sent to `/sign-in?refused=failed` instead and no cookie is set.
           headers:
             Location:
-              description: The provider's authorization URL for this sign-in.
+              description: The provider's authorization URL for this sign-in, or `/sign-in?refused=failed`.
+              schema:
+                type: string
+            Set-Cookie:
+              description: The sign-in cookie `kynes_sign_in`, when the browser is sent to the provider.
               schema:
                 type: string
   /auth/callback:
@@ -104,7 +111,7 @@ paths:
       operationId: completeSignIn
       tags: [sign-in]
       summary: Complete signing in.
-      description: The provider sends the browser here. The operator's handle is the value of the configured claim, `operator` by default, from the ID token or the user-info response. A sign-in without that claim, or with a value that is not a valid handle, is refused and starts no session.
+      description: The provider sends the browser here. The callback is accepted only with the sign-in cookie of the sign-in this browser started, within its 10 minutes and with the same `state`. The code is exchanged with the client secret and the PKCE verifier, and the ID token's signature, issuer, audience, expiry and nonce are checked. The operator's handle is the value of the configured claim, `operator` by default, from the ID token, or from the user-info response when the ID token lacks it. A sign-in without that claim, or with a value that is not a string that is a valid handle, is refused and starts no session.
       parameters:
         - name: code
           in: query
@@ -126,14 +133,15 @@ paths:
             type: string
       responses:
         "303":
-          description: On success the session cookie is set and the browser is sent to `/`. On refusal the browser is sent to `/sign-in?refused=<reason>`, where the web interface says why, with the reason `missing-claim`, `invalid-handle` or `failed`.
+          description: >-
+            On success the session cookie is set and the browser is sent to `/`. On refusal no session starts and the browser is sent to `/sign-in?refused=<reason>`, with `&claim=<name>` for `missing-claim` and `invalid-handle`, as the Signing in section above describes. The sign-in cookie is cleared either way.
           headers:
             Location:
               description: Where the browser goes next.
               schema:
                 type: string
             Set-Cookie:
-              description: The session cookie, on success.
+              description: The session cookie, on success, and the cleared sign-in cookie.
               schema:
                 type: string
   /auth/logout:
@@ -141,6 +149,7 @@ paths:
       operationId: signOut
       tags: [sign-in]
       summary: End the session, if there is one.
+      description: Clears the session cookie in the browser. The service keeps no session state, so a copy of the cookie kept elsewhere stays valid until it expires or the cookie key changes.
       requestBody:
         $ref: "#/components/requestBodies/Empty"
       responses:

@@ -63,7 +63,7 @@ Signing in through the configured OpenID Connect provider and signing out.
 
 Complete signing in.
 
-The provider sends the browser here. The operator's handle is the value of the configured claim, `operator` by default, from the ID token or the user-info response. A sign-in without that claim, or with a value that is not a valid handle, is refused and starts no session.
+The provider sends the browser here. The callback is accepted only with the sign-in cookie of the sign-in this browser started, within its 10 minutes and with the same `state`. The code is exchanged with the client secret and the PKCE verifier, and the ID token's signature, issuer, audience, expiry and nonce are checked. The operator's handle is the value of the configured claim, `operator` by default, from the ID token, or from the user-info response when the ID token lacks it. A sign-in without that claim, or with a value that is not a string that is a valid handle, is refused and starts no session.
 
 | Parameter | In | Description |
 |---|---|---|
@@ -73,21 +73,23 @@ The provider sends the browser here. The operator's handle is the value of the c
 
 | Status | Response |
 |---|---|
-| `303` | On success the session cookie is set and the browser is sent to `/`. On refusal the browser is sent to `/sign-in?refused=<reason>`, where the web interface says why, with the reason `missing-claim`, `invalid-handle` or `failed`. |
+| `303` | On success the session cookie is set and the browser is sent to `/`. On refusal no session starts and the browser is sent to `/sign-in?refused=<reason>`, with `&claim=<name>` for `missing-claim` and `invalid-handle`, as the Signing in section above describes. The sign-in cookie is cleared either way. |
 
 ### `GET /auth/login`
 
 Start signing in.
 
-Starts the OpenID Connect authorization code flow with PKCE and sends the browser to the provider.
+Starts the OpenID Connect authorization code flow with PKCE, with the provider's metadata discovered from the configured issuer, and sends the browser to the provider. The request asks for the configured scopes, a `state` and a nonce, and the provider sends the browser back to `/auth/callback` on the public URL's origin, which is the redirect URI to register with the provider.
 
 | Status | Response |
 |---|---|
-| `303` | The browser is sent to the provider's authorization endpoint. |
+| `303` | The browser is sent to the provider's authorization endpoint, with the sign-in cookie `kynes_sign_in` set. When the sign-in cannot start, because the provider cannot be reached or its metadata is not valid, or the cookie key is not usable, the browser is sent to `/sign-in?refused=failed` instead and no cookie is set. |
 
 ### `POST /auth/logout`
 
 End the session, if there is one.
+
+Clears the session cookie in the browser. The service keeps no session state, so a copy of the cookie kept elsewhere stays valid until it expires or the cookie key changes.
 
 Request body: No input. The body is empty or `{}`, sent as `application/json`.
 
