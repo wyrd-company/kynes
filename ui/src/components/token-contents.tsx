@@ -15,8 +15,9 @@ export function GrantList({
   if (rows.length === 0) return <p className="text-muted-foreground text-sm">No grants</p>;
   return (
     <ul className="flex flex-col gap-1 text-sm">
-      {rows.map((grant) => (
-        <li key={grant.name} className="flex flex-wrap items-baseline gap-x-2">
+      {rows.map((grant, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: a token's grants never reorder, and two may share a name.
+        <li key={index} className="flex flex-wrap items-baseline gap-x-2">
           <span className="font-mono">
             <span className="font-semibold">{grant.name}</span>
             <span className="text-muted-foreground"> = </span>

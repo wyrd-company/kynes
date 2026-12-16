@@ -30,7 +30,14 @@ test("a visitor without a session is sent to sign in, and a refused sign-in says
   await expect(page.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/auth/login");
   await checkView(page, "sign-in");
 
-  await page.goto("/sign-in?refused=missing-claim");
+  await page.goto("/sign-in?refused=missing-claim&claim=kynes_operator");
+  await expect(page.getByRole("alert")).toContainText("Your account has no kynes_operator claim");
+  // Anyone can write such a link: the claim is plain text, and its hidden characters show.
+  await page.goto("/sign-in?refused=invalid-handle&claim=%3Cb%3E%E2%80%AEevil");
+  await expect(page.getByRole("alert")).toContainText(
+    "Your <b>U+202E (right-to-left override)evil claim is not a handle",
+  );
+  await page.goto("/sign-in?refused=missing-claim&claim=operator");
   await expect(page.getByRole("alert")).toContainText("Your account has no operator claim");
   await expect(page.getByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/auth/login");
   await checkView(page, "sign-in-refused");

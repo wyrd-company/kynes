@@ -609,8 +609,11 @@ function TimeToLive({
   const dateId = `${id}-expires-at`;
   return (
     <fieldset aria-describedby={`${id}-result`}>
-      <legend className="mb-3 text-sm font-medium">Time to live</legend>
+      <legend id={`${id}-legend`} className="mb-3 text-sm font-medium">
+        Time to live
+      </legend>
       <RadioGroup
+        aria-labelledby={`${id}-legend`}
         value={form.ttl}
         onValueChange={(ttl) => {
           const change: Partial<TokenForm> = { ttl: ttl as Ttl };

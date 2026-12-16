@@ -1,5 +1,13 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { createRootRouteWithContext, createRoute, createRouter, Link, Outlet, redirect } from "@tanstack/react-router";
+import {
+  createRootRouteWithContext,
+  createRoute,
+  createRouter,
+  Link,
+  Outlet,
+  redirect,
+  useLocation,
+} from "@tanstack/react-router";
 import { CircleAlertIcon, RotateCwIcon } from "lucide-react";
 import { AppLayout } from "@/components/layout";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -7,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
 import { ApiError, describeError } from "@/lib/api";
 import { meQuery } from "@/lib/queries";
+import { readRefusal } from "@/lib/sign-in";
 import { KeyView } from "@/routes/key";
 import { NewTokenView } from "@/routes/new-token";
 import { SettingsView } from "@/routes/settings";
@@ -35,11 +44,11 @@ const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
 const signInRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/sign-in",
-  validateSearch: (search: Record<string, unknown>): { refused?: string } =>
-    typeof search.refused === "string" ? { refused: search.refused } : {},
   component: function SignInRoute() {
-    const { refused } = signInRoute.useSearch();
-    return <SignIn refused={refused} />;
+    // Read from the query string itself: the router's own parsing reads JSON, so `claim=123` would become a number.
+    const searchStr = useLocation({ select: (location) => location.searchStr });
+    const { refused, claim } = readRefusal(searchStr);
+    return <SignIn refused={refused} claim={claim} />;
   },
 });
 
