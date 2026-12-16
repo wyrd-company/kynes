@@ -18,7 +18,7 @@ use kynes::server::auth::sign_in::SignIn;
 use kynes::server::custody::Memory;
 use kynes::server::store::Store;
 use kynes::server::{Service, router};
-use oidc::{Options, Placement, StandIn, User};
+use oidc::{Forgery, Options, Placement, StandIn, User};
 use reqwest::Url;
 use serde_json::{Value, json};
 use support::OpenApi;
@@ -371,6 +371,30 @@ async fn a_provider_that_does_not_authorize_fails_the_sign_in() {
     harness.provider.set_deny(true);
     assert_refused(&harness.sign_in().await, &[("refused", "failed")]);
     assert_eq!(harness.provider.exchanges(), 0);
+}
+
+#[tokio::test]
+async fn an_answer_the_provider_did_not_sign_for_this_sign_in_fails_it() {
+    let harness = Harness::new().await;
+    let cases = [
+        (Forgery::Issuer, Placement::IdToken),
+        (Forgery::Audience, Placement::IdToken),
+        (Forgery::Nonce, Placement::IdToken),
+        (Forgery::Expired, Placement::IdToken),
+        (Forgery::Key, Placement::IdToken),
+        (Forgery::Hmac, Placement::IdToken),
+        (Forgery::Unsigned, Placement::IdToken),
+        (Forgery::UserInfoSubject, Placement::UserInfo),
+    ];
+    for (forgery, placement) in cases {
+        harness.provider.set_user(User { placement, ..User::operator("alice") });
+        harness.provider.set_forgery(forgery);
+        let refused = harness.sign_in().await;
+        assert_eq!(refused.location(), "/sign-in?refused=failed", "{forgery:?}");
+        assert_refused(&refused, &[("refused", "failed")]);
+    }
+    harness.provider.set_forgery(Forgery::None);
+    assert_eq!(harness.sign_in().await.location(), "/", "the same provider answering correctly signs in");
 }
 
 #[tokio::test]

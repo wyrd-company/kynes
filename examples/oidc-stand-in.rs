@@ -82,6 +82,7 @@ async fn main() -> std::io::Result<()> {
         claim: arguments.claim,
         user,
         deny: arguments.deny,
+        forgery: Default::default(),
     };
     let stand_in = StandIn::start(arguments.listen, options).await?;
     eprintln!("stand-in OIDC provider: issuer {} on {}", stand_in.issuer(), stand_in.address());

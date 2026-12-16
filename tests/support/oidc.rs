@@ -1,6 +1,6 @@
 //! A stand-in OpenID Connect provider, for tests and for running Kynes by hand.
 //!
-//! It publishes discovery metadata and a key set, and signs every user in as the one user it is configured with, without asking anything: `/authorize` sends the browser straight back with a code. It checks what a strict provider checks (the client id and secret, the registered redirect URI, PKCE with S256, a code used once), signs ID tokens with an ES256 key it generates at start, and serves a user-info endpoint. The user's `operator` claim, or another claim name, can be put in the ID token, in the user-info response only, or left out, and it can hold any JSON value, so a value that is not a valid handle can be tried.
+//! It publishes discovery metadata and a key set, and signs every user in as the one user it is configured with, without asking anything: `/authorize` sends the browser straight back with a code. It checks what a strict provider checks (the client id and secret, the registered redirect URI, PKCE with S256, a code used once), signs ID tokens with an ES256 key it generates at start, and serves a user-info endpoint. The user's `operator` claim, or another claim name, can be put in the ID token, in the user-info response only, or left out, and it can hold any JSON value, so a value that is not a valid handle can be tried. A [`Forgery`] makes it answer as a broken or hostile provider would, so tests can show that the client refuses each such answer.
 //!
 //! The integration tests start it in-process with [`StandIn::start`]. `cargo run --example oidc-stand-in -- --help` runs it as a process.
 
@@ -36,6 +36,30 @@ pub enum Placement {
     IdToken,
     /// In the user-info response only.
     UserInfo,
+}
+
+/// A fault in the provider's answers, for testing that the client refuses them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Forgery {
+    /// Answer correctly.
+    #[default]
+    None,
+    /// An ID token whose `iss` is another issuer.
+    Issuer,
+    /// An ID token whose `aud` is another client.
+    Audience,
+    /// An ID token with another nonce than the authorization request's.
+    Nonce,
+    /// An ID token that expired before it was issued.
+    Expired,
+    /// An ID token signed with a key the key set does not hold.
+    Key,
+    /// An ID token signed with HMAC under the client secret.
+    Hmac,
+    /// An ID token with no signature, `alg: none`.
+    Unsigned,
+    /// A user-info response for another subject than the ID token's.
+    UserInfoSubject,
 }
 
 /// The one user the provider signs in.
@@ -74,6 +98,8 @@ pub struct Options {
     pub user: User,
     /// Answer every authorization request with `access_denied`.
     pub deny: bool,
+    /// A fault to put in the answers.
+    pub forgery: Forgery,
 }
 
 impl Default for Options {
@@ -86,6 +112,7 @@ impl Default for Options {
             claim: "operator".to_owned(),
             user: User::without_claim(),
             deny: false,
+            forgery: Forgery::None,
         }
     }
 }
@@ -172,6 +199,11 @@ impl StandIn {
     /// Answers authorization requests with `access_denied`, or stops doing so.
     pub fn set_deny(&self, deny: bool) {
         self.provider.options.lock().unwrap().deny = deny;
+    }
+
+    /// Puts `forgery` in the answers from now on.
+    pub fn set_forgery(&self, forgery: Forgery) {
+        self.provider.options.lock().unwrap().forgery = forgery;
     }
 
     /// How many codes have been exchanged for tokens.
@@ -345,14 +377,19 @@ async fn exchange(State(provider): State<Arc<Provider>>, headers: HeaderMap, For
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant", "the PKCE code_verifier does not match the code_challenge");
     }
 
+    let forgery = options.forgery;
     let issued = now();
     let mut claims = Map::new();
-    claims.insert("iss".to_owned(), json!(provider.issuer));
+    let issuer = if forgery == Forgery::Issuer { "https://another-issuer.example.com".to_owned() } else { provider.issuer.clone() };
+    claims.insert("iss".to_owned(), json!(issuer));
     claims.insert("sub".to_owned(), json!(grant.user.subject));
-    claims.insert("aud".to_owned(), json!(options.client_id));
+    let audience = if forgery == Forgery::Audience { "another-client".to_owned() } else { options.client_id.clone() };
+    claims.insert("aud".to_owned(), json!(audience));
     claims.insert("iat".to_owned(), json!(issued));
-    claims.insert("exp".to_owned(), json!(issued + LIFETIME));
+    let expires = if forgery == Forgery::Expired { issued - 600 } else { issued + LIFETIME };
+    claims.insert("exp".to_owned(), json!(expires));
     if let Some(nonce) = &grant.nonce {
+        let nonce = if forgery == Forgery::Nonce { random_text() } else { nonce.clone() };
         claims.insert("nonce".to_owned(), json!(nonce));
     }
     if grant.user.placement == Placement::IdToken
@@ -360,13 +397,39 @@ async fn exchange(State(provider): State<Arc<Provider>>, headers: HeaderMap, For
     {
         claims.insert(options.claim.clone(), value.clone());
     }
-    let header = json!({ "alg": "ES256", "typ": "JWT", "kid": KEY_ID });
+    let alg = match forgery {
+        Forgery::Hmac => "HS256",
+        Forgery::Unsigned => "none",
+        _ => "ES256",
+    };
+    let header = json!({ "alg": alg, "typ": "JWT", "kid": KEY_ID });
     let signing_input =
         format!("{}.{}", URL_SAFE_NO_PAD.encode(header.to_string()), URL_SAFE_NO_PAD.encode(Value::Object(claims).to_string()));
-    let Ok(signature) = provider.key.sign(&SystemRandom::new(), signing_input.as_bytes()) else {
-        return oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "signing failed");
+    let signature = match forgery {
+        Forgery::Hmac => {
+            let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, options.client_secret.as_bytes());
+            ring::hmac::sign(&key, signing_input.as_bytes()).as_ref().to_vec()
+        }
+        Forgery::Unsigned => Vec::new(),
+        Forgery::Key => {
+            let random = SystemRandom::new();
+            let Ok(other) = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random)
+                .map_err(|_| ())
+                .and_then(|pkcs8| EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &random).map_err(|_| ()))
+            else {
+                return oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "cannot generate a key");
+            };
+            match other.sign(&random, signing_input.as_bytes()) {
+                Ok(signature) => signature.as_ref().to_vec(),
+                Err(_) => return oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "signing failed"),
+            }
+        }
+        _ => match provider.key.sign(&SystemRandom::new(), signing_input.as_bytes()) {
+            Ok(signature) => signature.as_ref().to_vec(),
+            Err(_) => return oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "signing failed"),
+        },
     };
-    let id_token = format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature.as_ref()));
+    let id_token = format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature));
 
     let access_token = random_text();
     provider.access_tokens.lock().unwrap().insert(access_token.clone(), grant.user);
@@ -382,9 +445,13 @@ async fn user_info(State(provider): State<Arc<Provider>>, headers: HeaderMap) ->
         return (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer error=\"invalid_token\"")]).into_response();
     };
     *provider.user_info_requests.lock().unwrap() += 1;
-    let claim = provider.options.lock().unwrap().claim.clone();
+    let (claim, forgery) = {
+        let options = provider.options.lock().unwrap();
+        (options.claim.clone(), options.forgery)
+    };
     let mut body = Map::new();
-    body.insert("sub".to_owned(), json!(user.subject));
+    let subject = if forgery == Forgery::UserInfoSubject { format!("{}-other", user.subject) } else { user.subject };
+    body.insert("sub".to_owned(), json!(subject));
     if user.placement == Placement::UserInfo
         && let Some(value) = &user.claim
     {
