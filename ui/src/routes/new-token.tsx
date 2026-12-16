@@ -29,6 +29,7 @@ import {
   type Row,
   rowField,
   sentence,
+  subjectFromInput,
   type TokenForm,
   toRequest,
 } from "@/lib/token-form";
@@ -263,8 +264,8 @@ export function NewTokenView() {
                     spellCheck={false}
                     className="font-mono"
                     onChange={(event) => {
-                      update({ id: event.target.value });
-                      clearError("subject.id");
+                      update(subjectFromInput(form.kind, event.target.value));
+                      clearError("subject.kind", "subject.id");
                     }}
                     onBlur={() => checkOnLeave("subject.id")}
                   />

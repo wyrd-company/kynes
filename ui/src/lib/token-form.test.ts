@@ -7,6 +7,7 @@ import {
   type Row,
   rowField,
   sentence,
+  subjectFromInput,
   type TokenForm,
   toRequest,
 } from "@/lib/token-form";
@@ -107,5 +108,36 @@ describe("sentence", () => {
   it("capitalizes and ends the service's reason", () => {
     expect(sentence("the same grant is given twice")).toBe("The same grant is given twice.");
     expect(sentence("Already a sentence.")).toBe("Already a sentence.");
+  });
+});
+
+describe("subjectFromInput", () => {
+  it("sets the kind from a known kind pasted in front of the id, as `kynes whoami` prints it", () => {
+    expect(subjectFromInput("other", "t3-thread:abc-123")).toEqual({ kind: "t3-thread", id: "abc-123" });
+    expect(subjectFromInput("t3-thread", "dagu-workflow:nightly")).toEqual({ kind: "dagu-workflow", id: "nightly" });
+    expect(subjectFromInput("t3-thread", "dagu-run:nightly/run-1")).toEqual({ kind: "dagu-run", id: "nightly/run-1" });
+    expect(subjectFromInput("t3-thread", "other:somebody")).toEqual({ kind: "other", id: "somebody" });
+  });
+
+  it("takes off only the one leading kind, so the colons in a T3 Code thread id stay", () => {
+    expect(subjectFromInput("other", "t3-thread:thread:delegated-task:command%3Amcp")).toEqual({
+      kind: "t3-thread",
+      id: "thread:delegated-task:command%3Amcp",
+    });
+    expect(subjectFromInput("t3-thread", "t3-thread:t3-thread:x")).toEqual({ kind: "t3-thread", id: "t3-thread:x" });
+  });
+
+  it("leaves an id with no known kind in front as typed, whatever the chosen kind", () => {
+    expect(subjectFromInput("dagu-workflow", "nightly")).toEqual({ kind: "dagu-workflow", id: "nightly" });
+    expect(subjectFromInput("t3-thread", "thread:delegated-task:x")).toEqual({
+      kind: "t3-thread",
+      id: "thread:delegated-task:x",
+    });
+    expect(subjectFromInput("other", "t3-thread")).toEqual({ kind: "other", id: "t3-thread" });
+    expect(subjectFromInput("other", "")).toEqual({ kind: "other", id: "" });
+  });
+
+  it("drops the space a paste carries around the identity", () => {
+    expect(subjectFromInput("other", "  t3-thread:abc \n")).toEqual({ kind: "t3-thread", id: "abc" });
   });
 });

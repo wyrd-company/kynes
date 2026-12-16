@@ -121,6 +121,19 @@ test("a request the service rejects shows the field and the reason beside it", a
   await checkView(page, "new-token-rejected");
 });
 
+test("pasting what `kynes whoami` prints sets the subject's kind and keeps the id", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "New token" }).click();
+  const kind = page.getByRole("combobox", { name: "Kind" });
+  await page.getByLabel("Id").fill("dagu-workflow:nightly");
+  await expect(kind).toHaveText("Dagu workflow");
+  await expect(page.getByLabel("Id")).toHaveValue("nightly");
+  await page.getByLabel("Id").fill("t3-thread:thread:delegated-task:abc");
+  await expect(kind).toHaveText("T3 Code thread");
+  await expect(page.getByLabel("Id")).toHaveValue("thread:delegated-task:abc");
+  await expect(page.getByText("You can paste what kynes whoami prints.")).toBeVisible();
+});
+
 test("an operator creates the acceptance scenario's token, preview included", async ({ page }) => {
   await signIn(page);
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "New token" }).click();

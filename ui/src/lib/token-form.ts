@@ -1,6 +1,7 @@
 // The new-token form's state, and how it becomes a token request and takes the service's errors back. Kept apart from the view so it can be tested without a browser.
 
 import type { SubjectKind, TokenRequest } from "@/lib/api";
+import { SUBJECT_KINDS } from "@/lib/terms";
 import { DEFAULT_TTL, expiryFor, type Ttl, toWire } from "@/lib/time";
 
 export type Row =
@@ -43,6 +44,18 @@ export function emptyForm(): TokenForm {
     ttl: DEFAULT_TTL,
     date: "",
   };
+}
+
+/**
+ * What the subject's kind and id become when `text` is typed or pasted into the Id field. A leading `<kind>:` of a known kind, as `kynes whoami` prints an identity, sets the kind and the rest is the id. Only that one leading kind is taken off: the rest may hold colons of its own, such as a T3 Code thread id.
+ */
+export function subjectFromInput(kind: SubjectKind, text: string): { kind: SubjectKind; id: string } {
+  const trimmed = text.trimStart();
+  for (const known of SUBJECT_KINDS) {
+    const prefix = `${known.value}:`;
+    if (trimmed.startsWith(prefix)) return { kind: known.value, id: trimmed.slice(prefix.length).trimEnd() };
+  }
+  return { kind, id: text };
 }
 
 /** Where an error shows: a field of the form, a field of one row, or the form as a whole. */
