@@ -10,7 +10,7 @@ use reqwest::{Method, Url};
 use serde_json::Value;
 
 use super::layer::clean;
-use super::secret::{Secret, SecretError, SecretString};
+use super::secret::{REDACTED, Secret, SecretError, SecretString};
 
 /// Where an OpenBao server listens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,12 +63,28 @@ impl fmt::Display for VaultAddress {
     }
 }
 
-/// How to authenticate to OpenBao.
-#[derive(Clone, Debug)]
+/// How to authenticate to OpenBao. Its `Debug` prints `<redacted>` for the
+/// AppRole role id, as `config show` does.
+#[derive(Clone)]
 pub enum VaultAuth {
     None,
     Token(Secret),
     AppRole { mount: String, role_id: String, secret_id: Secret },
+}
+
+impl fmt::Debug for VaultAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            VaultAuth::None => f.write_str("None"),
+            VaultAuth::Token(token) => f.debug_tuple("Token").field(token).finish(),
+            VaultAuth::AppRole { mount, role_id: _, secret_id } => f
+                .debug_struct("AppRole")
+                .field("mount", mount)
+                .field("role_id", &format_args!("{REDACTED}"))
+                .field("secret_id", secret_id)
+                .finish(),
+        }
+    }
 }
 
 /// Everything needed to talk to one OpenBao server.

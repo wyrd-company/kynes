@@ -580,6 +580,22 @@ fn debug_output_of_the_loaded_configuration_and_its_inputs_holds_no_secret() {
     assert!(text.contains("BAO_TOKEN"), "the variable's name is kept: {text}");
 }
 
+#[test]
+fn debug_output_of_the_loaded_configuration_holds_no_approle_credential() {
+    let mut fixture = Fixture::new();
+    fixture.write("etc/server.yml", SERVER);
+    fixture
+        .env("KYNES_VAULT_AUTH_MODE", "approle")
+        .env("KYNES_VAULT_AUTH_ROLE_ID", "role-id-value")
+        .env("KYNES_VAULT_AUTH_SECRET_ID_VALUE", "secret-id-value");
+    let config = fixture.server().unwrap_or_else(|problems| panic!("{problems}"));
+    let text = format!("{config:?}");
+    for secret in ["role-id-value", "secret-id-value"] {
+        assert!(!text.contains(secret), "{text}");
+    }
+    assert!(text.contains("AppRole"), "the mode is kept: {text}");
+}
+
 // OpenBao.
 
 #[test]
