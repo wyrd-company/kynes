@@ -11,7 +11,7 @@ An operator who works through agents gives them authority in prose: "you may mer
 A token is issued by one **operator**, a person known by a handle such as `boblangley`, to one **subject**: a T3 Code thread, a Dagu workflow, a single Dagu run, or another identity, written `<kind>:<id>` such as `t3-thread:4f1c`. It holds:
 
 - **Grants.** Each is a name and a value, such as `merge` for `wyrd-company/kynes`, written `merge=wyrd-company/kynes`. Kynes gives a grant no meaning of its own: its meaning is the plain sense of its words, read by the agents and tools that act on it. A grant covers exactly its name and value; a value is never a pattern.
-- **The operator choice.** The grant `operator=<handle>` lets the holder make the decisions it would otherwise bring to that operator.
+- **The operator choice.** The grant `operator=<handle>` says the holder works for that operator: it may register that operator for its commits and pushes, and act on their behalf within the token's other grants and directives. It is not leave to make decisions for them.
 - **Delegable marks.** Each grant is marked as one the holder may pass on, or one that counts only for the subject.
 - **Directives.** Rules of engagement in prose, such as "Do not merge until CI is green". Every directive binds every holder of the token.
 - **A time to live.** A token may expire, and once it has, it is invalid.

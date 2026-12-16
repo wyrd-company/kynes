@@ -68,4 +68,4 @@ Held by:     t3-thread:helper (the current holder). That is you.
 | `sealed` | The token is sealed, so no one can delegate it. |
 | `not-holder` | None of your identities is the token's current holder. |
 
-It also exits `1` for a token that is invalid, with the reason `kynes verify` gives, and `2` when it cannot tell who you are.
+It also exits `1` for a token that is invalid, with the reason `kynes verify` gives, `2` when it cannot tell who you are, and `3` when the check could not be made, as `kynes verify` does.

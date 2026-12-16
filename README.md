@@ -39,7 +39,7 @@ Verify the token, replacing `<token>` with it, and ask whether it holds the gran
 KYNES_TOKEN='<token>' kynes verify --grant merge=wyrd-company/kynes
 ```
 
-`VALID` on the first line and exit code `0` mean the operator granted it to you. Exit `4` means the token is valid but does not hold that grant.
+`VALID` on the first line and exit code `0` mean the operator granted it to you, unless the first line says the holder was not checked: outside a T3 Code thread or Dagu step, add `--as <kind>:<id>` with your identity. Exit `4` means the token is valid but does not hold that grant.
 
 Pass the merge grant on to another thread for two hours, replacing `<thread-id>` with its id:
 

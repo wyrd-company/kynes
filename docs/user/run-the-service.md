@@ -46,7 +46,7 @@ Replace `<client-id>` with the client id your OIDC provider gave Kynes, and `<ro
 
 A secret is never written in the file itself: each names one source, `file`, `command`, `vault` or, for development only, `value`. The service reads each secret when it needs it, so a rotated secret is picked up without a restart. The cookie key signs and encrypts session cookies; changing it signs every operator out.
 
-Every setting also has an environment variable and a flag, derived from its path: `oidc.client-id` is `KYNES_OIDC_CLIENT_ID` and `--oidc-client-id`. The environment overrides the file, and a flag overrides both.
+Every setting that is a single value or a list of strings also has an environment variable and a flag, derived from its path: `oidc.client-id` is `KYNES_OIDC_CLIENT_ID` and `--oidc-client-id`. The environment overrides the file, and a flag overrides both.
 
 ## Check the configuration
 

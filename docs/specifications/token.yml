@@ -18,7 +18,7 @@ description: >-
 
   `subject(<kind>, <id>)`: the identity the token is issued to. Exactly one.
 
-  `grant(<name>, <value>)`: one per grant. The operator choice is the grant named `operator` whose value is the operator's handle. A grant name matches `[a-z0-9][a-z0-9-]*`. A value is any non-empty text. Two grants are the same grant when their names and values are equal character for character; a value is never a pattern. A block holds each grant once. Where a grant is written `<name>=<value>`, the text is split at its first `=`.
+  `grant(<name>, <value>)`: one per grant. The operator choice is the grant named `operator` whose value is the operator's handle; it says the holder works for that operator, so it may register that operator for its commits and pushes and act on their behalf within the token's other grants and directives, and it is not leave to make decisions for them. A grant name matches `[a-z0-9][a-z0-9-]*`. A value is any non-empty text. Two grants are the same grant when their names and values are equal character for character; a value is never a pattern. A block holds each grant once. Where a grant is written `<name>=<value>`, the text is split at its first `=`.
 
   `delegable(<name>, <value>)`: one for each grant that may be passed on. It names a grant in the same block.
 

@@ -63,7 +63,7 @@ When a grant you asked about is not held, `kynes verify` names it on standard er
 
 | Exit | Meaning |
 |---|---|
-| `0` | The token is valid, you hold it, and every grant you asked about is held. |
+| `0` | The token is valid, you hold it, and every grant you asked about is held. When no identity was detected, the first line says `Whether you hold it was not checked.`; verify again with `--as`. |
 | `1` | The token is invalid. The first line gives the reason, such as `expired`, `revoked` or `not-holder`. |
 | `2` | The command line or the client configuration is wrong. |
 | `3` | The check could not be made: the service did not answer, or `--offline` was given and the operator's key is not pinned. |
