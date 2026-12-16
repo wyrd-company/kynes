@@ -567,6 +567,19 @@ fn show_redacts_literal_secrets_and_inline_openbao_credentials() {
     }
 }
 
+#[test]
+fn debug_output_of_the_loaded_configuration_and_its_inputs_holds_no_secret() {
+    let mut fixture = Fixture::new();
+    fixture.write("etc/server.yml", SERVER);
+    fixture.env("KYNES_VAULT_AUTH_MODE", "token").env("KYNES_VAULT_AUTH_TOKEN_VALUE", "token-value").env("BAO_TOKEN", "alias-token-value");
+    let (config, effective) = load(Mode::Server, &fixture.inputs).unwrap_or_else(|problems| panic!("{problems}"));
+    let text = format!("{config:?}\n{effective:?}\n{:?}", fixture.inputs);
+    for secret in ["development-cookie-key", "token-value"] {
+        assert!(!text.contains(secret), "{text}");
+    }
+    assert!(text.contains("BAO_TOKEN"), "the variable's name is kept: {text}");
+}
+
 // OpenBao.
 
 #[test]

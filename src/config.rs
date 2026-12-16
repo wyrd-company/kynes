@@ -71,8 +71,10 @@ impl Mode {
 pub const CONFIG_ENV: &str = "KYNES_CONFIG";
 
 /// What the loader reads from outside: the process's environment and
-/// directories, and the command line. Tests build one by hand.
-#[derive(Clone, Debug, Default)]
+/// directories, and the command line. Tests build one by hand. Its `Debug`
+/// names the environment variables without their values, which may be
+/// secrets such as `BAO_TOKEN`.
+#[derive(Clone, Default)]
 pub struct Inputs {
     pub env: BTreeMap<String, String>,
     pub cwd: PathBuf,
@@ -83,6 +85,19 @@ pub struct Inputs {
     pub config_path: Option<PathBuf>,
     /// Settings given as command-line flags.
     pub flags: Vec<GivenFlag>,
+}
+
+impl fmt::Debug for Inputs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Inputs")
+            .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("cwd", &self.cwd)
+            .field("home", &self.home)
+            .field("system_dir", &self.system_dir)
+            .field("config_path", &self.config_path)
+            .field("flags", &self.flags)
+            .finish()
+    }
 }
 
 impl Inputs {
@@ -185,12 +200,18 @@ pub enum Config {
 }
 
 /// The merged configuration as the layers gave it, with each value's source.
-#[derive(Debug)]
+/// Its `Debug` shows the redacted configuration, never a literal secret.
 pub struct Effective {
     pub mode: Mode,
     /// The files that were read.
     pub files: Vec<PathBuf>,
     merged: Merged,
+}
+
+impl fmt::Debug for Effective {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Effective").field("mode", &self.mode).field("files", &self.files).field("configuration", &self.redacted()).finish()
+    }
 }
 
 impl Effective {
