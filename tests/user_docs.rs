@@ -872,6 +872,17 @@ fn every_link_resolves_inside_the_published_documentation() {
     assert!(problems.is_empty(), "{problems:#?}");
 }
 
+/// The web interface links its own copy of the favicon, because the image build copies only `ui/` and Vite serves nothing outside it. The copy must stay the published one.
+#[test]
+fn the_web_interface_favicon_is_the_published_one() {
+    let published = std::fs::read(user_docs().join("assets/favicon.svg")).unwrap();
+    let interface = std::fs::read(repository().join("ui/src/assets/favicon.svg")).unwrap();
+    assert!(
+        published == interface,
+        "ui/src/assets/favicon.svg differs from docs/user/assets/favicon.svg; copy the published favicon over it"
+    );
+}
+
 #[test]
 fn every_asset_is_listed_and_used_and_every_page_is_in_the_navigation() {
     let docs = docs_file();
