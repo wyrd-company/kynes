@@ -1,6 +1,6 @@
 name: Publish to wyrd.foo
 
-# A successful release run from a pushed release tag publishes the documentation in docs/user to wyrd.foo/docs/kynes. An operator can publish the documentation alone, for example after a docs-only kynes-docs@X.Y.Z release, with a manual run that names the tag. A push to main, a pull request and a docs tag push publish nothing by themselves. Following the release run lets wyrd.foo read the GitHub release it created.
+# A successful release run from a pushed release tag publishes the documentation in docs/user to wyrd.foo/docs/kynes. An operator can publish the documentation alone, for example after a docs-only kynes-docs@X.Y.Z release, with a manual run that names the tag. A push to main and a pull request publish nothing. Unlike the wyrd.foo contract's example, a push of a kynes-docs@ tag does not start a publish either: pushed beside a code tag, it would start before the release run has created the code tag's GitHub Release, and the publisher waits at most 10 minutes for it while Kynes's release runs take longer (11 and 14 minutes for 0.1.1 and 0.1.0). Following the release run lets wyrd.foo read the GitHub release it created.
 on:
   workflow_run:
     workflows: [release]
