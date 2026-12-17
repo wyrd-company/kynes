@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+### Fixes
+
+- The web interface shows the Kynes mark as its browser tab icon.
+
 ## 0.1.1
 
 ### Fixes
