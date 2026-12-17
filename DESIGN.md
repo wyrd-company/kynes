@@ -186,7 +186,7 @@ The mark is the nested seal: two diamonds, each inside the other, around a solid
 
 ## Colors
 
-Each role has a light and a dark value, and the system's colour scheme chooses between them. `ui/src/index.css` holds the same values as CSS custom properties written with `light-dark()`; change both together.
+Each role has a light and a dark value, and the system's colour scheme chooses between them. `ui/src/index.css` holds the same values as CSS custom properties written with `light-dark()`; change both together. The one exception is seal, which only the mark's own files use, so `index.css` does not carry it.
 
 - **Primary (Signal indigo):** action, selection, focus and the caret. One primary action per section.
 - **Background and surface:** the page is a cool off-white (or a deep blue-black in dark), and sections sit on a plain surface separated by a border, never by a shadow as well.
