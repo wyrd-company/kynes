@@ -159,6 +159,8 @@ The steps, from a clean checkout of `main` with every change for the release mer
 
 5. Watch the run under **Actions → release**. When it is green, check the [GitHub release](https://github.com/wyrd-company/kynes/releases), `docker pull ghcr.io/wyrd-company/kynes:X.Y.Z`, and `brew install wyrd-company/tools/kynes` on a machine that has not installed it before. Run the `docker pull` without being logged in to `ghcr.io` (`docker logout ghcr.io` first), so that it proves the image is public.
 
+   When the release run is green, **Actions → Publish to wyrd.foo** (`.github/workflows/publish-docs.yml`) starts by itself and publishes `docs/user` from the release tag to [wyrd.foo/docs/kynes](https://wyrd.foo/docs/kynes). Check that the page shows the new docs version. To publish the documentation alone, for example after a release of `kynes-docs` without `kynes`, run that workflow by hand and give it the docs tag, such as `kynes-docs@0.1.1`.
+
 If a job fails for a passing reason, such as a runner or the network, rerun the failed jobs: the release step updates a release that already exists, the manifest step writes the same three tags again, and the formula step commits nothing when the formula is unchanged. The image jobs hand their digests to the manifest job in artifacts kept for one day, so after a day rerun both image jobs as well as the failed ones. If it fails because of the code or the workflow, including a refusal by the first job, rerunning cannot help: a rerun uses the workflow and the code of the tagged commit. Fix the cause in a pull request into `main` that also records a `patch` intent, and release that as the next version; never move or delete a tag that was pushed, and leave the failed version's changelog section as it is.
 
 ### What the release workflow needs
@@ -170,6 +172,7 @@ If a job fails for a passing reason, such as a runner or the network, rerun the 
 | `FORMULAE_PUBLISH_KEY`, an organisation secret | `homebrew` | A deploy key with write access to `wyrd-company/homebrew-tools`, which checks out the tap and pushes the formula. |
 | Runners `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15` | every job | GitHub's hosted runners, free for a public repository. The Linux binaries are built on Ubuntu 24.04 and need its glibc, 2.39, or later; each run's summary says which version they need. |
 | The `wyrd-company/intentional` action, 0.5.1 | `guard` | Downloads the `intentional` release from GitHub. |
+| `WYRD_TOOLS_DOCS_PUBLISHER_APP_ID` and `WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY`, organisation secrets | `Publish to wyrd.foo` | The GitHub App that commits the documentation to [wyrd-company/wyrd.foo](https://github.com/wyrd-company/wyrd.foo). Both must be available to this repository. |
 
 ### Rehearsing a release
 

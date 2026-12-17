@@ -1,0 +1,27 @@
+name: Publish to wyrd.foo
+
+# A successful release run from a pushed release tag publishes the documentation in docs/user to wyrd.foo/docs/kynes. An operator can publish the documentation alone, for example after a docs-only kynes-docs@X.Y.Z release, with a manual run that names the tag. A push to main, a pull request and a docs tag push publish nothing by themselves. Following the release run lets wyrd.foo read the GitHub release it created.
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Tag or commit of kynes to publish the documentation from, such as kynes-docs@0.1.1
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: >-
+      github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)
+    uses: wyrd-company/wyrd.foo/.github/workflows/publish-docs.yml@5b0c4d53299c778e83426e0946274ba715447f92  # v2
+    with:
+      ref: ${{ inputs.ref || github.event.workflow_run.head_branch }}
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_APP_ID }}
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY }}
