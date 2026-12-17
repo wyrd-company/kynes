@@ -1,4 +1,10 @@
-# Kynes
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/user/assets/logo-dark.svg">
+    <img src="docs/user/assets/logo.svg" alt="" width="48" align="absmiddle">
+  </picture>
+  Kynes
+</h1>
 
 A delegated security system.
 

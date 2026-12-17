@@ -23,6 +23,7 @@ colors:
     success-muted: "#e4f4e9"
     info: "#1f4fa3"
     info-muted: "#e7eefb"
+    seal: "#a86a00"
   dark:
     primary: "#a3adf7"
     on-primary: "#14161d"
@@ -43,6 +44,7 @@ colors:
     success-muted: "#15301f"
     info: "#93b6f5"
     info-muted: "#1a2742"
+    seal: "#e9b949"
 typography:
   page-title:
     fontFamily: system-ui
@@ -180,6 +182,8 @@ Kynes's web interface is a Work surface. An operator opens it a few times a day,
 
 Identity is in the details: one indigo accent for action and selection, neutrals that lean to it, and monospace for everything a machine reads back (grant names and values, subject ids, the preview and the token).
 
+The mark is the nested seal: two diamonds, each inside the other, around a solid seal-gold diamond. Each seal is smaller than the one that holds it, as a delegation holds less than its parent, and the gold centre is the authority they carry. The light mark (`docs/user/assets/logo.svg`) is primary indigo with light seal gold, and the dark mark (`logo-dark.svg`) uses the dark values. The favicon (`favicon.svg`, copied to `ui/src/assets/favicon.svg`) drops the middle diamond so the mark still reads at 16px: a white diamond and a dark-seal-gold centre on a primary-indigo tile. The link preview (`social-image.png`) is rendered from `docs/brand/social-image.html`.
+
 ## Colors
 
 Each role has a light and a dark value, and the system's colour scheme chooses between them. `ui/src/index.css` holds the same values as CSS custom properties written with `light-dark()`; change both together.
@@ -188,6 +192,7 @@ Each role has a light and a dark value, and the system's colour scheme chooses b
 - **Background and surface:** the page is a cool off-white (or a deep blue-black in dark), and sections sit on a plain surface separated by a border, never by a shadow as well.
 - **On-surface and on-surface-muted:** text, and secondary text such as hints and times.
 - **Input border:** the outline of every control, at 3:1 or more against the surface.
+- **Seal (gold):** only the centre of the mark. It is never used for action, selection or status, so it is not mistaken for the amber warning.
 - **Statuses:** error, warning, success and information, each with one meaning. Warning (amber) also marks a hidden character in untrusted text, because that is a warning about what the text holds.
 
 ## Typography
@@ -222,5 +227,6 @@ shadcn/ui components on Radix primitives, styled with these tokens. A toast repo
 
 - Do show the operator exactly what they sign, and the preview before the sign button.
 - Do show the full token and public key, wrapped, so they can be read and copied.
+- Don't use seal gold anywhere but the mark.
 - Don't hide status in colour alone: every state and every "delegable" has its word.
 - Don't render a label, grant value or directive without `VisibleText`.
