@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+### Fixes
+
+- The documentation, the README and link previews show the Kynes mark: a nested seal with a gold centre.
+
 ## 0.1.0
 
 ### Breaking
