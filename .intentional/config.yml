@@ -10,7 +10,7 @@ discovery:
   excluded-paths:
     - detector: npm-package
       path: ui/package.json
-      evidence-digest: sha256:d87e49e598133f6a6b8442346220e2f34082fdc12562e41144f5a56f280a9a59
+      evidence-digest: sha256:56ff35f7dcb7c205bf19b971f0375df8b5f748de2228f40983e788f32310dbef
 release-units:
   kynes:
     path: .
