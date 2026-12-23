@@ -1,7 +1,8 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useNavigate } from "@tanstack/react-router";
-import { KeyRoundIcon, LogOutIcon } from "lucide-react";
+import { ExternalLinkIcon, LogOutIcon } from "lucide-react";
 import { toast } from "sonner";
+import { KynesMark, REPORT_ISSUE_URL } from "@/components/kynes-mark";
 import { Button } from "@/components/ui/button";
 import { describeError, signOutRequest } from "@/lib/api";
 import { useMe } from "@/lib/queries";
@@ -28,7 +29,7 @@ export function AppLayout() {
   });
 
   return (
-    <div className="min-h-dvh">
+    <div className="flex min-h-dvh flex-col">
       <a
         href="#main"
         className="bg-primary text-primary-foreground sr-only rounded-md px-3 py-2 focus:not-sr-only focus:m-2 focus:inline-block"
@@ -38,7 +39,7 @@ export function AppLayout() {
       <header className="bg-card border-b">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 sm:px-6">
           <Link to="/tokens" className="flex items-center gap-2 text-lg font-semibold tracking-tight">
-            <KeyRoundIcon aria-hidden className="text-primary size-5" />
+            <KynesMark />
             Kynes
           </Link>
           <nav aria-label="Main" className="order-last w-full sm:order-none sm:w-auto">
@@ -69,9 +70,22 @@ export function AppLayout() {
           </div>
         </div>
       </header>
-      <main id="main" className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+      <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">
         <Outlet />
       </main>
+      <footer className="border-t">
+        <div className="mx-auto flex max-w-6xl items-center justify-end px-4 py-3 sm:px-6">
+          <a
+            href={REPORT_ISSUE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-muted-foreground hover:text-foreground inline-flex min-h-8 items-center gap-1.5 text-sm underline-offset-4 hover:underline"
+          >
+            Report an issue
+            <ExternalLinkIcon aria-hidden className="size-3.5" />
+          </a>
+        </div>
+      </footer>
     </div>
   );
 }

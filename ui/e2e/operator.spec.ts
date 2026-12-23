@@ -28,6 +28,12 @@ test("a visitor without a session is sent to sign in, and a refused sign-in says
   await expect(page).toHaveURL(/\/sign-in$/);
   await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/auth/login");
+  await expect(page.locator("main picture img")).toHaveJSProperty("complete", true);
+  await expect(page.locator("main picture img")).not.toHaveJSProperty("naturalWidth", 0);
+  const signInIssueLink = page.getByRole("link", { name: "Report an issue" });
+  await expect(signInIssueLink).toHaveAttribute("href", "https://github.com/wyrd-company/kynes/issues/new");
+  await expect(signInIssueLink).toHaveAttribute("target", "_blank");
+  await expect(signInIssueLink).toHaveAttribute("rel", "noopener noreferrer");
   await checkView(page, "sign-in");
 
   await page.goto("/sign-in?refused=missing-claim&claim=kynes_operator");
@@ -48,6 +54,12 @@ test("an operator creates their keypair", async ({ page, request }) => {
   await expect(page).toHaveURL(/\/tokens$/);
   await expect(page.getByRole("heading", { name: "No live tokens" })).toBeVisible();
   await expect(page.getByText(`Signed in as ${OPERATOR}`)).toBeVisible();
+  await expect(page.locator("header picture img")).toHaveJSProperty("complete", true);
+  await expect(page.locator("header picture img")).not.toHaveJSProperty("naturalWidth", 0);
+  const footerIssueLink = page.getByRole("contentinfo").getByRole("link", { name: "Report an issue" });
+  await expect(footerIssueLink).toHaveAttribute("href", "https://github.com/wyrd-company/kynes/issues/new");
+  await expect(footerIssueLink).toHaveAttribute("target", "_blank");
+  await expect(footerIssueLink).toHaveAttribute("rel", "noopener noreferrer");
   await page.keyboard.press("Tab");
   await expect(page.getByRole("link", { name: "Skip to content" })).toBeFocused();
   await page.keyboard.press("Tab");

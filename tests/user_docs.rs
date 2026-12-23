@@ -872,15 +872,14 @@ fn every_link_resolves_inside_the_published_documentation() {
     assert!(problems.is_empty(), "{problems:#?}");
 }
 
-/// The web interface links its own copy of the favicon, because the image build copies only `ui/` and Vite serves nothing outside it. The copy must stay the published one.
+/// The web interface links its own copies of the mark and favicon, because the image build copies only `ui/` and Vite serves nothing outside it. Those copies must stay the published ones.
 #[test]
 fn the_web_interface_favicon_is_the_published_one() {
-    let published = std::fs::read(user_docs().join("assets/favicon.svg")).unwrap();
-    let interface = std::fs::read(repository().join("ui/src/assets/favicon.svg")).unwrap();
-    assert!(
-        published == interface,
-        "ui/src/assets/favicon.svg differs from docs/user/assets/favicon.svg; copy the published favicon over it"
-    );
+    for asset in ["favicon.svg", "logo.svg", "logo-dark.svg"] {
+        let published = std::fs::read(user_docs().join(format!("assets/{asset}"))).unwrap();
+        let interface = std::fs::read(repository().join(format!("ui/src/assets/{asset}"))).unwrap();
+        assert!(published == interface, "ui/src/assets/{asset} differs from docs/user/assets/{asset}; copy the published asset over it");
+    }
 }
 
 #[test]

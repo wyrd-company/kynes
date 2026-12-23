@@ -1,4 +1,5 @@
-import { CircleAlertIcon, KeyRoundIcon, LogInIcon } from "lucide-react";
+import { CircleAlertIcon, ExternalLinkIcon, LogInIcon } from "lucide-react";
+import { KynesMark, REPORT_ISSUE_URL } from "@/components/kynes-mark";
 import { PageHeading } from "@/components/page";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -27,8 +28,8 @@ export function SignIn({ refused, claim }: { refused?: string; claim?: string })
   const claimName = claim || DEFAULT_CLAIM;
   return (
     <main id="main" className="mx-auto flex min-h-dvh max-w-md flex-col justify-center px-4 py-12">
-      <p className="text-primary mb-6 flex items-center gap-2 text-lg font-semibold tracking-tight">
-        <KeyRoundIcon aria-hidden className="size-5" />
+      <p className="text-foreground mb-6 flex items-center gap-2 text-lg font-semibold tracking-tight">
+        <KynesMark />
         Kynes
       </p>
       <PageHeading title="Sign in" />
@@ -54,6 +55,17 @@ export function SignIn({ refused, claim }: { refused?: string; claim?: string })
           {refusal ? "Sign in again" : "Sign in"}
         </a>
       </Button>
+      <p className="mt-6 text-center">
+        <a
+          href={REPORT_ISSUE_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-muted-foreground hover:text-foreground inline-flex min-h-8 items-center gap-1.5 text-sm underline-offset-4 hover:underline"
+        >
+          Report an issue
+          <ExternalLinkIcon aria-hidden className="size-3.5" />
+        </a>
+      </p>
     </main>
   );
 }
