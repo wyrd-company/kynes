@@ -41,7 +41,7 @@ new_token=$(KYNES_TOKEN='<token>' kynes attenuate --to dagu-workflow:<dag-name> 
 
 A step identifies itself as `dagu-run:<dag-name>/<run-id>` from the `DAG_NAME` and `DAG_RUN_ID` variables Dagu sets, and that identity holds a token delegated to its workflow. Never commit a token in a DAG definition or pass it as a command-line argument: inject it into each step's `KYNES_TOKEN` environment variable from a secret store (such as OpenBao via `envconsul`), or store it in a mode-`0600` file owned by the step's user and pass `--token-file <path>`.
 
-In an unattended Dagu step, bound retries when `kynes verify` or `kynes attenuate` exits `3` (service unreachable): try at most three attempts total with short backoff, and if the check still fails, stop the step, report that verification failed, and perform no authorized action.
+In an unattended Dagu step, exit `3` means the check could not be made (either the service did not answer, or `--offline` was used without a pinned key for the operator). For service failures, bound retries to at most three attempts total with short backoff; for a missing pinned key in offline mode, report the failure immediately without retrying. If the check still fails, stop the step, report that verification failed, and perform no authorized action.
 
 ## Check the new token
 

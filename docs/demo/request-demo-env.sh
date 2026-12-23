@@ -65,5 +65,5 @@ printf 'service-url: http://127.0.0.1:%s\n' "$(cat "$KYNES_REQ_DEMO_DIR/port")" 
 export KYNES_CONFIG="$KYNES_REQ_DEMO_DIR/client.yml"
 export PATH="$KYNES_REQ_DEMO_REPO/target/debug:$PATH"
 export T3CODE_THREAD_ID=lead
-unset DAG_NAME DAG_RUN_ID KYNES_TOKEN
+unset DAG_NAME DAG_RUN_ID KYNES_TOKEN KYNES_SERVICE_URL KYNES_OFFLINE KYNES_PINNED_KEYS
 cd "$KYNES_REQ_DEMO_DIR" || return
