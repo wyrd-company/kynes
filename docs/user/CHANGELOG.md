@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+### Features
+
+- Add the request-a-token user guide, expand service and Homebrew upgrade instructions, clarify Apple silicon macOS support and tool-checked token wording, and fill in vault-auth flag descriptions.
+
 ## 0.1.1
 
 ### Fixes

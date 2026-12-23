@@ -19,8 +19,8 @@ assets:
 products:
   kynes:
     name: kynes
-    version: 0.1.2
-    docs-version: 0.1.1
+    version: 0.1.3
+    docs-version: 0.1.2
     tagline: Signed authority that operators grant to agents, and agents verify and delegate.
     blurb: >-
       An operator signs a token that states what one agent thread or workflow may do on their behalf. Any agent verifies it with the operator's public key, reads who granted what to whom, and passes a narrower copy to the agents it delegates to.

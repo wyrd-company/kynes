@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.3
+
+### Features
+
+- Add kynes health probe command, container HEALTHCHECK, and storage/OpenBao checks in /healthz.
+- Allow agents to submit token requests via kynes request and operators to review, edit, approve and sign, or deny them in the web interface.
+
+### Fixes
+
+- Redact internal database paths and OpenBao addresses from 5xx API responses.
+- Update the bundled kynes skill for tool-checked tokens, safe Dagu token handoff, bounded unattended exit-3 retries, and kynes request, and add missing vault-auth flag descriptions.
+- Show the official Kynes mark in the web interface header and sign-in page.
+- Add a Report an issue link to the web interface.
+
 ## 0.1.2
 
 ### Fixes
