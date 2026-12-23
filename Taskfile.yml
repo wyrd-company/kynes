@@ -189,6 +189,20 @@ tasks:
       - cargo build --locked --bin kynes --example demo_token
       - vhs docs/demo/demo.tape
 
+  demo:request:
+    desc: Record the token-request CLI demo, docs/user/assets/request-demo.gif, with VHS
+    deps: [build:ui]
+    cmds:
+      - cargo build --locked --bin kynes
+      - vhs docs/demo/request-demo.tape
+
+  docs:capture:request:
+    desc: Capture screenshots of the token-request web UI workflow into docs/user/assets/
+    deps: [build:ui]
+    cmds:
+      - cargo build --locked --example dev-service
+      - cd ui && node e2e/capture-request-docs.mjs
+
   format:
     desc: Rewrite files to the repository's formatting
     cmds:

@@ -5,7 +5,7 @@ description:
   - >-
       Tokens are Eclipse Biscuit tokens. Biscuit gives Kynes a signed root block, blocks that any holder can append without contacting the issuer, and verification with the public key alone.
   - >-
-      A token is evidence and enforces nothing. It replaces authority that operators extend in prose, which a receiving agent cannot check.
+      A token is evidence. Kynes itself enforces nothing, though external tools (such as a workspace's Git shim) may check a token before acting. It replaces authority that operators extend in prose, which a receiving agent cannot check.
 properties:
   operator-signed: >-
     Authority that starts with an operator, signed with a key only the Kynes service can use for them.
@@ -28,7 +28,7 @@ features:
     Ships a skill that tells an agent what a valid token means and how to verify and delegate.
 exclusions:
   - >-
-      Enforcement. No application refuses an action because of a token.
+      Enforcement inside Kynes itself. Kynes issues, delegates, verifies and revokes tokens; any decision to block or allow an action based on a token belongs to the external agent or tool (such as a workspace's Git shim) that checks it.
   - >-
       Dishonest agents. A holder states its own identity, and nothing proves it.
   - >-

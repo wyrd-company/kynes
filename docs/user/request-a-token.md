@@ -31,7 +31,9 @@ Status:     pending
 Review URL: https://kynes.example.com/requests/0123456789abcdef0123456789abcdef
 ```
 
-Pass `--json` to print the same acknowledgement as one JSON object. Send the review URL to the operator.
+![Terminal recording showing kynes request submitting a token proposal, printing its id, pending status and review URL, and repeating with --json.](assets/request-demo.gif)
+
+In the recording, a T3 Code thread submits a token request with `kynes request`, receives the request id, `pending` status and review URL, and submits a second request with `--json` to print the machine-readable acknowledgement. Send the review URL to the operator.
 
 - Use `--grant <name>=<value>` for a grant that counts only for the subject, and `--delegable-grant <name>=<value>` for one the holder may pass on.
 - Use `--operator-choice` or `--operator-choice-delegable` to ask for the `operator=<handle>` grant; `--grant operator=...` is refused.
@@ -41,9 +43,18 @@ Pass `--json` to print the same acknowledgement as one JSON object. Send the rev
 ## Review, edit and sign or deny a request
 
 1. Open the review URL from the agent, or sign in to Kynes and open **Requests**. The navigation badge shows how many requests are pending.
-2. Open a pending request to inspect its label, subject, operator choice, grants, directives and expiry. Agent-submitted text is untrusted: characters that would otherwise be invisible appear as Unicode marks.
-3. Edit any field to narrow or adjust what you are willing to grant, then click **Preview** to inspect the exact authority block Kynes will sign.
+
+![The Requests view listing a pending agent-submitted token request with its subject, proposed grants, directive, submission time and Review action.](assets/requests-pending.png)
+
+2. Open a pending request to inspect its label, subject, operator choice, grants, directives and expiry. Anyone who can reach the service's public endpoint can submit a request naming any `--as` subject without signing in, and agent-submitted text is untrusted: characters that would otherwise be invisible appear as Unicode marks. Confirm the subject and requested authority with the intended recipient over a trusted channel before signing.
+3. Edit any field to narrow or adjust what you are willing to grant, then click **Preview** to review the subject, grants, directives and expiry that Kynes will write into the token (Kynes sets the `issued` timestamp at the moment you sign).
+
+![The Review token request view prefilled from an agent proposal, showing the editable fields, Deny request button, Datalog preview and Approve and sign token button.](assets/request-review.png)
+
 4. Click **Approve and sign token** to sign with your keypair, then copy the signed token and give it to the agent. You need a keypair to sign; [Create and revoke a token](create-a-token.md#sign-in-and-create-your-keypair) covers creating one.
+
+![The Token signed view displaying the signed token string, Copy token button and summary of the approved authority.](assets/request-signed.png)
+
 5. To refuse the request without signing a token, click **Deny request** and confirm.
 
 Each pending request can be decided at most once. If another operator approves or denies a request while you have it open, Kynes rejects the second decision with a conflict notice and signs no duplicate token.

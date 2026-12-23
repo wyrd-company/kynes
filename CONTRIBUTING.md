@@ -80,10 +80,12 @@ The state directory is bind-mounted into the container, as a deployment does it,
 task docs:generate
 ```
 
-The README's demo, `docs/user/assets/demo.gif`, is recorded with [VHS](https://github.com/charmbracelet/vhs) from `docs/demo/demo.tape`. Record it again after a change to what `kynes verify` or `kynes attenuate` prints:
+The README's demo, `docs/user/assets/demo.gif`, is recorded with [VHS](https://github.com/charmbracelet/vhs) from `docs/demo/demo.tape`. The token-request terminal recording (`docs/user/assets/request-demo.gif`) and web interface screenshots (`docs/user/assets/requests-pending.png`, `docs/user/assets/request-review.png` and `docs/user/assets/request-signed.png`) are generated from synthetic data with VHS and Playwright. Regenerate them after changing those flows:
 
 ```sh
 task demo
+task demo:request
+task docs:capture:request
 ```
 
 ## Working on the web interface
