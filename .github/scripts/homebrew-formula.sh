@@ -5,9 +5,9 @@
 #   homebrew-formula.sh <version> <directory with SHA256SUMS> [base URL]
 #
 # The base URL defaults to the release's download URL on GitHub; a test passes
-# a custom base URL when needed. Fails when SHA256SUMS or any archive entry is
-# missing, duplicated or malformed, so a partial release cannot publish a
-# formula that points at nothing.
+# a custom base URL when needed. Fails when SHA256SUMS or any checksum line is
+# missing, duplicated or malformed, so a partial or corrupted manifest cannot
+# publish a formula.
 set -euo pipefail
 
 version=${1:?version}
@@ -25,28 +25,29 @@ if [[ ! -f "$sums" ]]; then
   exit 1
 fi
 
+declare -A digests=()
+line_pattern='^([a-f0-9]{64}) [ *]([^[:space:][:cntrl:]]+)$'
+while IFS= read -r line || [[ -n "$line" ]]; do
+  if [[ ! "$line" =~ $line_pattern ]]; then
+    echo "invalid checksum line in $sums" >&2
+    exit 1
+  fi
+  checksum="${BASH_REMATCH[1]}"
+  name="${BASH_REMATCH[2]}"
+  if [[ -n "${digests[$name]+present}" ]]; then
+    echo "duplicate SHA-256 digest for $name in $sums" >&2
+    exit 1
+  fi
+  digests["$name"]="$checksum"
+done <"$sums"
+
 digest() {
   local archive="kynes-$version-$1.tar.gz"
-  local matches=() line value
-  while IFS= read -r line; do
-    if [[ "$line" == *"  "* && "${line#*  }" == "$archive" ]] || [[ "$line" == *" *"* && "${line#* \*}" == "$archive" ]]; then
-      matches+=("$line")
-    fi
-  done <"$sums"
-  if [[ ${#matches[@]} -eq 0 ]]; then
+  if [[ -z "${digests[$archive]+present}" ]]; then
     echo "missing SHA-256 digest for $archive in $sums" >&2
     return 1
   fi
-  if [[ ${#matches[@]} -gt 1 ]]; then
-    echo "duplicate SHA-256 digest for $archive in $sums" >&2
-    return 1
-  fi
-  value="${matches[0]%% *}"
-  if [[ ! $value =~ ^[0-9a-f]{64}$ ]]; then
-    echo "no SHA-256 digest for $archive in $sums" >&2
-    return 1
-  fi
-  printf '%s' "$value"
+  printf '%s' "${digests[$archive]}"
 }
 
 mac_arm=$(digest aarch64-apple-darwin)

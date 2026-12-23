@@ -106,7 +106,12 @@ expect_fail "refuses duplicate archive entries" "duplicate SHA-256 digest" "$scr
 malformed="$scratch/malformed"
 mkdir "$malformed"
 sed 's/^[0-9a-f]\{64\}/not-a-digest/' "$sums/SHA256SUMS" >"$malformed/SHA256SUMS"
-expect_fail "refuses a malformed digest" "no SHA-256 digest" "$scripts/homebrew-formula.sh" 1.2.3 "$malformed"
+expect_fail "refuses a malformed digest" "invalid checksum line" "$scripts/homebrew-formula.sh" 1.2.3 "$malformed"
+
+extra_field="$scratch/extra-field"
+mkdir "$extra_field"
+sed '1s/  / invalid  /' "$sums/SHA256SUMS" >"$extra_field/SHA256SUMS"
+expect_fail "refuses a checksum line with extra fields" "invalid checksum line" "$scripts/homebrew-formula.sh" 1.2.3 "$extra_field"
 
 expect_fail "refuses a version that is not X.Y.Z" "not a release version" "$scripts/homebrew-formula.sh" v1.2.3 "$sums"
 

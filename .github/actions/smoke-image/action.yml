@@ -1,5 +1,5 @@
 name: Smoke test candidate Kynes container image
-description: Verifies the candidate multi-architecture manifest index, image metadata, health check definition and kynes binary execution by digest.
+description: Verifies the candidate multi-architecture manifest index, image metadata, health check definition and kynes binary execution by digest for both linux/amd64 and linux/arm64.
 
 inputs:
   image:
@@ -18,9 +18,15 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Inspect manifest index and run candidate image by digest
+    - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+      with:
+        image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+        platforms: arm64
+
+    - name: Inspect manifest index and run candidate image by digest on both platforms
       shell: bash
       env:
+        IMAGE: ${{ inputs.image }}
         IMAGE_REF: ${{ inputs.image-ref }}
         VERSION: ${{ inputs.version }}
       run: |
@@ -29,20 +35,29 @@ runs:
         trap 'rm -f "$manifest"' EXIT
         docker buildx imagetools inspect --raw "$IMAGE_REF" >"$manifest"
         jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]' "$manifest" >/dev/null
-        docker pull "$IMAGE_REF"
-        actual_version="$(docker run --rm "$IMAGE_REF" --version)"
-        if [[ "$actual_version" != "kynes ${VERSION}" ]]; then
-          echo "::error::Container image reported '${actual_version}', expected 'kynes ${VERSION}'."
-          exit 1
-        fi
-        user="$(docker image inspect "$IMAGE_REF" --format '{{.Config.User}}')"
-        if [[ "$user" != "nonroot" ]]; then
-          echo "::error::Container image user is '${user}', expected 'nonroot'."
-          exit 1
-        fi
-        source_label="$(docker image inspect "$IMAGE_REF" --format '{{index .Config.Labels "org.opencontainers.image.source"}}')"
-        if [[ "$source_label" != "https://github.com/${GITHUB_REPOSITORY}" ]]; then
-          echo "::error::Container image org.opencontainers.image.source is '${source_label}', expected 'https://github.com/${GITHUB_REPOSITORY}'."
-          exit 1
-        fi
-        docker image inspect "$IMAGE_REF" --format '{{json .Config.Healthcheck.Test}}' | jq -e '. == ["CMD", "/usr/local/bin/kynes", "health"]' >/dev/null
+        for arch in amd64 arm64; do
+          platform_digest="$(jq -er --arg arch "$arch" '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest] | if length == 1 then .[0] else error("expected one linux/" + $arch + " manifest") end' "$manifest")"
+          platform_ref="${IMAGE}@${platform_digest}"
+          docker pull --platform "linux/${arch}" "$platform_ref"
+          actual_version="$(docker run --rm --platform "linux/${arch}" "$platform_ref" --version)"
+          if [[ "$actual_version" != "kynes ${VERSION}" ]]; then
+            echo "::error::Container image for linux/${arch} reported '${actual_version}', expected 'kynes ${VERSION}'."
+            exit 1
+          fi
+          actual_arch="$(docker image inspect "$platform_ref" --format '{{.Architecture}}')"
+          if [[ "$actual_arch" != "$arch" ]]; then
+            echo "::error::Container image architecture is '${actual_arch}', expected '${arch}'."
+            exit 1
+          fi
+          user="$(docker image inspect "$platform_ref" --format '{{.Config.User}}')"
+          if [[ "$user" != "nonroot" ]]; then
+            echo "::error::Container image user for linux/${arch} is '${user}', expected 'nonroot'."
+            exit 1
+          fi
+          source_label="$(docker image inspect "$platform_ref" --format '{{index .Config.Labels "org.opencontainers.image.source"}}')"
+          if [[ "$source_label" != "https://github.com/${GITHUB_REPOSITORY}" ]]; then
+            echo "::error::Container image org.opencontainers.image.source for linux/${arch} is '${source_label}', expected 'https://github.com/${GITHUB_REPOSITORY}'."
+            exit 1
+          fi
+          docker image inspect "$platform_ref" --format '{{json .Config.Healthcheck.Test}}' | jq -e '. == ["CMD", "/usr/local/bin/kynes", "health"]' >/dev/null
+        done
