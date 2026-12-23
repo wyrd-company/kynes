@@ -76,18 +76,33 @@ struct Claims {
 pub struct Sessions {
     key: Secret,
     origin: String,
+    public_url: String,
     secure: bool,
 }
 
 impl Sessions {
     /// Sessions sealed with `key` for the service at `public_url`. Cookies are `Secure` when the URL is HTTPS.
     pub fn new(key: Secret, public_url: &Url) -> Sessions {
-        Sessions { key, origin: public_url.origin().ascii_serialization(), secure: public_url.scheme() == "https" }
+        let mut base = public_url.clone();
+        base.set_query(None);
+        base.set_fragment(None);
+        let public_url_text = base.as_str().trim_end_matches('/').to_owned();
+        Sessions {
+            key,
+            origin: public_url.origin().ascii_serialization(),
+            public_url: public_url_text,
+            secure: public_url.scheme() == "https",
+        }
     }
 
     /// The service's own origin, which a changing request's `Origin` header must equal.
     pub fn origin(&self) -> &str {
         &self.origin
+    }
+
+    /// The service's public base URL with no trailing slash, query, or fragment.
+    pub fn public_url(&self) -> &str {
+        &self.public_url
     }
 
     async fn sealing_key(&self) -> Result<LessSafeKey, SessionError> {

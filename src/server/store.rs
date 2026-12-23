@@ -16,7 +16,21 @@ pub const FILE_NAME: &str = "kynes.db";
 pub const DEFAULT_GRANT_NAMES: [&str; 2] = ["merge", "release"];
 
 /// The schema this version writes, kept in SQLite's `user_version`.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
+
+const TOKEN_REQUESTS_SCHEMA: &str = "
+CREATE TABLE token_requests (
+    id TEXT PRIMARY KEY,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'issuing', 'approved', 'denied')),
+    request TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    decided_by TEXT,
+    decided_at INTEGER,
+    token_id TEXT REFERENCES tokens (id),
+    final_request TEXT
+) STRICT;
+CREATE INDEX token_requests_by_status ON token_requests (status, created);
+";
 
 const SCHEMA: &str = "
 CREATE TABLE operators (
@@ -41,6 +55,17 @@ CREATE TABLE grant_names (
     position INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE
 ) STRICT;
+CREATE TABLE token_requests (
+    id TEXT PRIMARY KEY,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'issuing', 'approved', 'denied')),
+    request TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    decided_by TEXT,
+    decided_at INTEGER,
+    token_id TEXT REFERENCES tokens (id),
+    final_request TEXT
+) STRICT;
+CREATE INDEX token_requests_by_status ON token_requests (status, created);
 ";
 
 /// The database could not be opened or a statement failed.
@@ -81,6 +106,53 @@ pub struct TokenRecord {
     pub issued: i64,
     pub expires: Option<i64>,
     pub revoked: Option<i64>,
+}
+
+/// A token request submitted by an agent for an operator to review.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TokenRequestRecord {
+    pub id: String,
+    /// One of `pending`, `issuing`, `approved`, `denied`.
+    pub status: String,
+    /// The originally submitted token request, as JSON.
+    pub request: String,
+    pub created: i64,
+    pub decided_by: Option<String>,
+    pub decided_at: Option<i64>,
+    pub token_id: Option<String>,
+    /// The final request approved by the operator (after any edits), as JSON.
+    pub final_request: Option<String>,
+}
+
+/// Outcome of atomically claiming a pending token request for signing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClaimOutcome {
+    Claimed,
+    NotFound,
+    AlreadyDecided(String),
+}
+
+/// Outcome of atomically denying a pending token request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DenyOutcome {
+    Denied(TokenRequestRecord),
+    NotFound,
+    AlreadyDecided(String),
+}
+
+const TOKEN_REQUEST_COLUMNS: &str = "id, status, request, created, decided_by, decided_at, token_id, final_request";
+
+fn token_request_record(row: &Row<'_>) -> rusqlite::Result<TokenRequestRecord> {
+    Ok(TokenRequestRecord {
+        id: row.get(0)?,
+        status: row.get(1)?,
+        request: row.get(2)?,
+        created: row.get(3)?,
+        decided_by: row.get(4)?,
+        decided_at: row.get(5)?,
+        token_id: row.get(6)?,
+        final_request: row.get(7)?,
+    })
 }
 
 const TOKEN_COLUMNS: &str = "id, operator, label, subject, request, token, revocation_id, issued, expires, revoked";
@@ -298,6 +370,183 @@ impl Store {
         })
         .await
     }
+
+    /// Stores a new pending token request.
+    pub async fn add_token_request(&self, record: TokenRequestRecord) -> Result<(), StoreError> {
+        self.run(move |connection| {
+            connection.execute(
+                &format!("INSERT INTO token_requests ({TOKEN_REQUEST_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"),
+                params![
+                    record.id,
+                    record.status,
+                    record.request,
+                    record.created,
+                    record.decided_by,
+                    record.decided_at,
+                    record.token_id,
+                    record.final_request
+                ],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Token requests visible to `operator`, newest first: pending requests, and when `include_decided` is true, requests decided by `operator`.
+    pub async fn token_requests(&self, operator: &str, include_decided: bool) -> Result<Vec<TokenRequestRecord>, StoreError> {
+        let operator = operator.to_owned();
+        self.run(move |connection| {
+            let sql = if include_decided {
+                format!(
+                    "SELECT {TOKEN_REQUEST_COLUMNS} FROM token_requests \
+                     WHERE status = 'pending' OR (status IN ('approved', 'denied') AND decided_by = ?1) \
+                     ORDER BY created DESC, id"
+                )
+            } else {
+                format!(
+                    "SELECT {TOKEN_REQUEST_COLUMNS} FROM token_requests \
+                     WHERE status = 'pending' \
+                     ORDER BY created DESC, id"
+                )
+            };
+            let mut statement = connection.prepare(&sql)?;
+            let rows = if include_decided {
+                statement.query_map(params![operator], token_request_record)?
+            } else {
+                statement.query_map([], token_request_record)?
+            };
+            rows.collect()
+        })
+        .await
+    }
+
+    /// One token request visible to `operator` (either pending or decided by `operator`).
+    pub async fn token_request(&self, operator: &str, id: &str) -> Result<Option<TokenRequestRecord>, StoreError> {
+        let (operator, id) = (operator.to_owned(), id.to_owned());
+        self.run(move |connection| {
+            connection
+                .query_row(
+                    &format!(
+                        "SELECT {TOKEN_REQUEST_COLUMNS} FROM token_requests \
+                         WHERE id = ?2 AND (status = 'pending' OR (status IN ('approved', 'denied') AND decided_by = ?1))"
+                    ),
+                    params![operator, id],
+                    token_request_record,
+                )
+                .optional()
+        })
+        .await
+    }
+
+    /// Atomically transitions a pending request to `issuing` for `operator`, ensuring at most one approval signs a token.
+    pub async fn claim_token_request(&self, id: &str, operator: &str) -> Result<ClaimOutcome, StoreError> {
+        let (id, operator) = (id.to_owned(), operator.to_owned());
+        self.run(move |connection| {
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let changed = transaction.execute(
+                "UPDATE token_requests SET status = 'issuing', decided_by = ?2 WHERE id = ?1 AND status = 'pending'",
+                params![id, operator],
+            )?;
+            if changed == 1 {
+                transaction.commit()?;
+                return Ok(ClaimOutcome::Claimed);
+            }
+            let existing: Option<String> =
+                transaction.query_row("SELECT status FROM token_requests WHERE id = ?1", [&id], |row| row.get(0)).optional()?;
+            transaction.commit()?;
+            Ok(match existing {
+                None => ClaimOutcome::NotFound,
+                Some(status) => ClaimOutcome::AlreadyDecided(status),
+            })
+        })
+        .await
+    }
+
+    /// Releases an `issuing` claim back to `pending` when signing failed before any token was issued.
+    pub async fn release_token_request_claim(&self, id: &str, operator: &str) -> Result<(), StoreError> {
+        let (id, operator) = (id.to_owned(), operator.to_owned());
+        self.run(move |connection| {
+            connection.execute(
+                "UPDATE token_requests SET status = 'pending', decided_by = NULL WHERE id = ?1 AND status = 'issuing' AND decided_by = ?2",
+                params![id, operator],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Stores the signed token and marks the claimed request `approved` in one atomic transaction.
+    pub async fn complete_token_request_approval(
+        &self,
+        id: &str,
+        operator: &str,
+        decided_at: i64,
+        final_request: String,
+        token: TokenRecord,
+    ) -> Result<Option<TokenRequestRecord>, StoreError> {
+        let (id, operator) = (id.to_owned(), operator.to_owned());
+        self.run(move |connection| {
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            transaction.execute(
+                &format!("INSERT INTO tokens ({TOKEN_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"),
+                params![
+                    token.id,
+                    token.operator,
+                    token.label,
+                    token.subject,
+                    token.request,
+                    token.token,
+                    token.revocation_id,
+                    token.issued,
+                    token.expires,
+                    token.revoked
+                ],
+            )?;
+            let changed = transaction.execute(
+                "UPDATE token_requests SET status = 'approved', decided_at = ?3, token_id = ?4, final_request = ?5 \
+                 WHERE id = ?1 AND status = 'issuing' AND decided_by = ?2",
+                params![id, operator, decided_at, token.id, final_request],
+            )?;
+            if changed != 1 {
+                return Ok(None);
+            }
+            let record = transaction
+                .query_row(&format!("SELECT {TOKEN_REQUEST_COLUMNS} FROM token_requests WHERE id = ?1"), [&id], token_request_record)
+                .optional()?;
+            transaction.commit()?;
+            Ok(record)
+        })
+        .await
+    }
+
+    /// Atomically transitions a pending request to `denied`.
+    pub async fn deny_token_request(&self, id: &str, operator: &str, decided_at: i64) -> Result<DenyOutcome, StoreError> {
+        let (id, operator) = (id.to_owned(), operator.to_owned());
+        self.run(move |connection| {
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let changed = transaction.execute(
+                "UPDATE token_requests SET status = 'denied', decided_by = ?2, decided_at = ?3 WHERE id = ?1 AND status = 'pending'",
+                params![id, operator, decided_at],
+            )?;
+            if changed == 1 {
+                let record = transaction.query_row(
+                    &format!("SELECT {TOKEN_REQUEST_COLUMNS} FROM token_requests WHERE id = ?1"),
+                    [&id],
+                    token_request_record,
+                )?;
+                transaction.commit()?;
+                return Ok(DenyOutcome::Denied(record));
+            }
+            let existing: Option<String> =
+                transaction.query_row("SELECT status FROM token_requests WHERE id = ?1", [&id], |row| row.get(0)).optional()?;
+            transaction.commit()?;
+            Ok(match existing {
+                None => DenyOutcome::NotFound,
+                Some(status) => DenyOutcome::AlreadyDecided(status),
+            })
+        })
+        .await
+    }
 }
 
 fn write_grant_names(connection: &Connection, names: &[impl AsRef<str>]) -> rusqlite::Result<()> {
@@ -309,7 +558,7 @@ fn write_grant_names(connection: &Connection, names: &[impl AsRef<str>]) -> rusq
     Ok(())
 }
 
-/// Creates the schema in a new database, refuses one this version did not write, and proves the database can be written: setting `user_version` takes the write lock and writes the file's header.
+/// Creates the schema in a new database, upgrades schema version 1 to 2, resets any interrupted `issuing` claim, refuses unknown schema versions, and proves the database can be written.
 fn prepare(connection: &mut Connection) -> Result<(), String> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
     let version: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(|error| error.to_string())?;
@@ -323,7 +572,15 @@ fn prepare(connection: &mut Connection) -> Result<(), String> {
             transaction.execute_batch(SCHEMA).map_err(|error| error.to_string())?;
             write_grant_names(&transaction, &DEFAULT_GRANT_NAMES).map_err(|error| error.to_string())?;
         }
-        SCHEMA_VERSION => {}
+        1 => {
+            transaction.execute_batch(TOKEN_REQUESTS_SCHEMA).map_err(|error| error.to_string())?;
+        }
+        SCHEMA_VERSION => {
+            // If the process stopped while a request was claimed for signing (before committing a token), restore it to pending.
+            transaction
+                .execute("UPDATE token_requests SET status = 'pending', decided_by = NULL WHERE status = 'issuing'", [])
+                .map_err(|error| error.to_string())?;
+        }
         other => return Err(format!("{FILE_NAME} has schema version {other}, which this version of Kynes does not read")),
     }
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|error| error.to_string())?;
@@ -452,5 +709,80 @@ mod tests {
         drop(connection);
         let error = Store::open(dir.path()).unwrap_err().to_string();
         assert!(error.contains("tables that Kynes did not create"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_version_1_database_upgrades_in_place_and_keeps_existing_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE operators (handle TEXT PRIMARY KEY, public_key TEXT NOT NULL, created INTEGER NOT NULL) STRICT;
+                     CREATE TABLE tokens (id TEXT PRIMARY KEY, operator TEXT NOT NULL REFERENCES operators (handle), label TEXT NOT NULL, subject TEXT NOT NULL, request TEXT NOT NULL, token TEXT NOT NULL, revocation_id TEXT NOT NULL UNIQUE, issued INTEGER NOT NULL, expires INTEGER, revoked INTEGER) STRICT;
+                     CREATE TABLE grant_names (position INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE) STRICT;
+                     INSERT INTO operators (handle, public_key, created) VALUES ('alice', 'ed25519/aa', 1);
+                     INSERT INTO grant_names (position, name) VALUES (0, 'deploy');
+                     PRAGMA user_version = 1;",
+                )
+                .unwrap();
+        }
+
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.operator("alice").await.unwrap().unwrap().public_key, "ed25519/aa");
+        assert_eq!(store.grant_names().await.unwrap(), ["deploy"]);
+
+        let req = TokenRequestRecord {
+            id: "req1".to_owned(),
+            status: "pending".to_owned(),
+            request: "{}".to_owned(),
+            created: 10,
+            decided_by: None,
+            decided_at: None,
+            token_id: None,
+            final_request: None,
+        };
+        store.add_token_request(req).await.unwrap();
+        assert_eq!(store.token_requests("alice", false).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn token_request_claim_prevents_duplicate_decisions_and_recovers_stale_issuing() {
+        let (dir, store) = store_with_alice().await;
+        let req = TokenRequestRecord {
+            id: "req1".to_owned(),
+            status: "pending".to_owned(),
+            request: "{}".to_owned(),
+            created: 10,
+            decided_by: None,
+            decided_at: None,
+            token_id: None,
+            final_request: None,
+        };
+        store.add_token_request(req).await.unwrap();
+
+        assert_eq!(store.claim_token_request("req1", "alice").await.unwrap(), ClaimOutcome::Claimed);
+        assert_eq!(store.claim_token_request("req1", "alice").await.unwrap(), ClaimOutcome::AlreadyDecided("issuing".to_owned()));
+        assert_eq!(store.deny_token_request("req1", "bob", 11).await.unwrap(), DenyOutcome::AlreadyDecided("issuing".to_owned()));
+
+        // Reopening recovers an interrupted issuing claim back to pending.
+        drop(store);
+        let store = Store::open(&dir.path().join("state")).unwrap();
+        assert_eq!(store.token_request("alice", "req1").await.unwrap().unwrap().status, "pending");
+
+        // Releasing a claim returns it to pending; completing approval atomically stores the token.
+        assert_eq!(store.claim_token_request("req1", "alice").await.unwrap(), ClaimOutcome::Claimed);
+        store.release_token_request_claim("req1", "alice").await.unwrap();
+        assert_eq!(store.claim_token_request("req1", "alice").await.unwrap(), ClaimOutcome::Claimed);
+        let approved = store
+            .complete_token_request_approval("req1", "alice", 20, "{}".to_owned(), token("t1", "alice", 20, None))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(approved.status, "approved");
+        assert_eq!(approved.token_id.as_deref(), Some("t1"));
+        assert_eq!(store.claim_token_request("req1", "alice").await.unwrap(), ClaimOutcome::AlreadyDecided("approved".to_owned()));
+        assert_eq!(store.token_request("bob", "req1").await.unwrap(), None, "another operator cannot read alice's decided request");
     }
 }

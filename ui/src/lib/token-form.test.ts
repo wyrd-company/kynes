@@ -3,6 +3,7 @@ import {
   emptyDirective,
   emptyForm,
   errorKeyFor,
+  formFromRequest,
   localErrors,
   type Row,
   rowField,
@@ -139,5 +140,40 @@ describe("subjectFromInput", () => {
 
   it("drops the space a paste carries around the identity", () => {
     expect(subjectFromInput("other", "  t3-thread:abc \n")).toEqual({ kind: "t3-thread", id: "abc" });
+  });
+});
+
+describe("formFromRequest", () => {
+  it("prefills every field from a submitted token request including expiry", () => {
+    const form = formFromRequest({
+      label: "Requested release",
+      subject: { kind: "t3-thread", id: "agent-1" },
+      "operator-choice": { delegable: true },
+      grants: [{ name: "merge", value: "wyrd-company/kynes", delegable: true }],
+      directives: ["Wait for CI"],
+      "expires-at": "2026-12-25T12:00:00Z",
+    });
+    expect(form.label).toBe("Requested release");
+    expect(form.kind).toBe("t3-thread");
+    expect(form.id).toBe("agent-1");
+    expect(form.choice).toBe(true);
+    expect(form.choiceDelegable).toBe(true);
+    expect(form.rows).toHaveLength(2);
+    expect(form.ttl).toBe("date");
+    expect(form.date).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+  });
+
+  it("maps an absent expiry to no expiry", () => {
+    const form = formFromRequest({
+      label: "No expiry request",
+      subject: { kind: "other", id: "worker" },
+      "operator-choice": null,
+      grants: [],
+      directives: [],
+      "expires-at": null,
+    });
+    expect(form.ttl).toBe("none");
+    expect(form.date).toBe("");
+    expect(form.choice).toBe(false);
   });
 });

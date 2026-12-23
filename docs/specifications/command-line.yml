@@ -8,6 +8,8 @@ description: >-
 
   `kynes attenuate` appends a delegation to a token and prints the new token alone on standard output, so it can be captured.
 
+  `kynes request` submits a proposed token request to the Kynes service for an operator to review, edit, approve or deny in the web interface, and prints the request id and review URL.
+
   `kynes whoami` prints the holder identities detected from the environment.
 
   `kynes skill` prints the agent skill that ships with this version.

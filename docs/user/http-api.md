@@ -47,6 +47,20 @@ Return the revoked list.
 | `200` | The revocation identifiers of revoked tokens that have not yet expired. A token without an expiry stays on the list. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `internal` (500): a fault in Kynes. |
 
+### `POST /api/public/token-requests`
+
+Submit a token request for an operator to review.
+
+Accepts a proposed token request from an agent without a session and stores it as pending. The response holds only the request id, status, creation time and review URL, with no token string or label.
+
+| Status | Response |
+|---|---|
+| `201` | The token request was stored as pending. |
+| `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
+| `415` | `not-json`: the `Content-Type` is not `application/json`. |
+| `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `expires-at`, and `message` says why. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `internal` (500): a fault in Kynes. |
+
 ### `GET /healthz`
 
 Report that the service, its database and OpenBao are reachable.
@@ -163,6 +177,92 @@ Needs a session.
 |---|---|
 | `200` | The operator, whether they have a keypair, and their public key. |
 | `401` | `signed-out`: there is no valid session. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `internal` (500): a fault in Kynes. |
+
+### `GET /api/token-requests`
+
+List token requests waiting for review, or include requests this operator decided.
+
+Needs a session.
+
+| Parameter | In | Description |
+|---|---|---|
+| `state` | query | `pending` (the default) lists pending token requests; `all` also includes requests this operator approved or denied. |
+
+| Status | Response |
+|---|---|
+| `200` | The token requests, the most recently submitted first. |
+| `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
+| `401` | `signed-out`: there is no valid session. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `internal` (500): a fault in Kynes. |
+
+### `GET /api/token-requests/{id}`
+
+Return one token request.
+
+Returns a pending token request or one this operator decided. A request decided by another operator is not found.
+
+Needs a session.
+
+| Parameter | In | Description |
+|---|---|---|
+| `id` | path | The token request's id. A request decided by another operator is not found. |
+
+| Status | Response |
+|---|---|
+| `200` | The token request. |
+| `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
+| `401` | `signed-out`: there is no valid session. |
+| `404` | `not-found`: there is no such operator or token, or the token is another operator's. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `internal` (500): a fault in Kynes. |
+
+### `POST /api/token-requests/{id}/approve`
+
+Approve a pending token request and sign the resulting token.
+
+Accepts the operator's reviewed (and optionally edited) token request, atomically claims the pending request so repeat or concurrent approvals cannot issue duplicate tokens, signs the token with the operator's private key, and returns both the decided request and the signed token.
+
+Needs a session.
+
+| Parameter | In | Description |
+|---|---|---|
+| `id` | path | The token request's id. A request decided by another operator is not found. |
+
+| Status | Response |
+|---|---|
+| `201` | The token request was approved and the signed token was stored. |
+| `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
+| `401` | `signed-out`: there is no valid session. |
+| `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
+| `404` | `not-found`: there is no such operator or token, or the token is another operator's. |
+| `409` | `no-keypair` when the operator has no keypair yet, or `request-already-decided` when the request was already approved, denied or claimed. |
+| `415` | `not-json`: the `Content-Type` is not `application/json`. |
+| `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `expires-at`, and `message` says why. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `internal` (500): a fault in Kynes. |
+
+### `POST /api/token-requests/{id}/deny`
+
+Deny a pending token request.
+
+Atomically marks a pending token request as denied. Denying a request that was already decided answers 409 `request-already-decided`.
+
+Needs a session.
+
+| Parameter | In | Description |
+|---|---|---|
+| `id` | path | The token request's id. A request decided by another operator is not found. |
+
+Request body: No input. The body is empty or `{}`, sent as `application/json`.
+
+| Status | Response |
+|---|---|
+| `200` | The token request, denied. |
+| `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
+| `401` | `signed-out`: there is no valid session. |
+| `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
+| `404` | `not-found`: there is no such operator or token, or the token is another operator's. |
+| `409` | `request-already-decided`: the request was already approved, denied or claimed. |
+| `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `internal` (500): a fault in Kynes. |
 
 ### `GET /api/tokens`

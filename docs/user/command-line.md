@@ -99,6 +99,49 @@ Text by default; json with `--json`.
 new_token=$(KYNES_TOKEN="$token" kynes attenuate --to t3-thread:9a2e --keep merge=wyrd-company/kynes --ttl 2h)
 ```
 
+## `kynes request`
+
+Submit a token request to the Kynes service for an operator to review.
+
+### Options
+
+| Flag | Value | Description | Environment |
+|---|---|---|---|
+| `--label` | string | Short name for the requested token explaining what it is for (at most 200 characters) Required. |  |
+| `--as` | string | Subject identity to request the token for, written &lt;kind&gt;:&lt;id&gt;, in place of the one detected from the environment. | `T3CODE_THREAD_ID`, `DAG_NAME`, `DAG_RUN_ID` |
+| `--operator-choice` |  | Ask for the operator choice grant (`operator=<handle>`) |  |
+| `--operator-choice-delegable` |  | Ask for the operator choice grant (`operator=<handle>`) as delegable; implies --operator-choice. |  |
+| `--grant` | string | Ask for a non-delegable grant, written &lt;name&gt;=&lt;value&gt;. May repeat. |  |
+| `--delegable-grant` | string | Ask for a delegable grant, written &lt;name&gt;=&lt;value&gt;. May repeat. |  |
+| `--directive` | string | Suggest a directive that binds every holder. May repeat. |  |
+| `--ttl` | duration | Request an expiry this long from now, such as 90m, 2h or 1d. Not with `--expires-at`. |  |
+| `--expires-at` | string | Request an expiry at this RFC 3339 timestamp, such as 2026-12-25T08:00:00Z. Not with `--ttl`. |  |
+| `--json` |  | Print the submitted request as one JSON object. |  |
+| `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
+| `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
+| `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
+| `--service-url` | url | The URL of the Kynes service that publishes operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+
+### Output
+
+Text by default; json with `--json`.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | The token request was submitted; its id and review URL are on standard output. |
+| `1` | The service refused the token request; the field and reason are on standard error. |
+| `2` | The command line or the configuration is wrong, --offline was set, or no unambiguous subject identity was detected or given. |
+| `3` | The service could not be reached or failed to accept the request. |
+
+### Examples
+
+```sh
+kynes request --label "Kynes 0.2.0 release" --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h
+kynes request --label "Review PR" --as t3-thread:4f1c --grant merge=wyrd-company/kynes --json
+```
+
 ## `kynes whoami`
 
 Print the holder identities detected from the environment, one per line.

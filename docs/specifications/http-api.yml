@@ -10,6 +10,8 @@ description: >-
 
   `GET /api/public/revocations` returns the revoked list: the revocation identifiers of revoked tokens that have not yet expired, in lower-case hexadecimal.
 
+  `POST /api/public/token-requests` accepts a proposed token request from an agent without a session, validates it against the token specification, stores it as `pending`, and returns only the request id, status, creation time and review URL.
+
   `GET /healthz` reports that the service, its database and OpenBao are reachable, returning 503 when storage or key custody cannot be reached.
 
   Sign-in. `GET /auth/login` starts the OIDC authorization code flow with PKCE, `GET /auth/callback` completes it, and `POST /auth/logout` ends the session. A session is a cookie that is HTTP-only, `SameSite=Lax`, and `Secure` when the public URL is HTTPS. The operator's handle is the value of the configured claim, `operator` by default, read from the ID token or the user-info response. The ID token is read first, and the user-info response only when the ID token lacks the claim. A sign-in without that claim, or with a value that is not a valid handle, is refused with a page that says which of the two it was and names the claim. A sign-in in progress is kept in a short-lived sealed cookie, so the service keeps no state for it either.
@@ -29,6 +31,14 @@ description: >-
   `GET /api/tokens/{id}` returns one entry.
 
   `POST /api/tokens/{id}/revoke` revokes a token. Revoking twice is not an error.
+
+  `GET /api/token-requests` lists pending token requests, or with `state=all` also includes requests the signed-in operator approved or denied.
+
+  `GET /api/token-requests/{id}` returns one pending request or one the signed-in operator decided.
+
+  `POST /api/token-requests/{id}/approve` takes the operator's reviewed (and optionally edited) token request, atomically claims the pending request so repeat or concurrent approvals never issue duplicate tokens, signs the token with the operator's keypair and returns both the decided request and the stored token. It returns 409 `no-keypair` when the operator has no keypair and 409 `request-already-decided` when the request is no longer pending.
+
+  `POST /api/token-requests/{id}/deny` atomically denies a pending token request and returns 409 `request-already-decided` when it is no longer pending.
 
   `GET /api/grant-names` returns the shared list of grant names offered in the token form. `PUT /api/grant-names` replaces it. The list starts as `merge` and `release` and is the same for every operator.
 

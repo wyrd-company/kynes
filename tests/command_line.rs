@@ -28,12 +28,13 @@ fn text(bytes: &[u8]) -> String {
 
 // A stand-in for the service's public endpoints.
 
-/// Answers `GET` requests from a table of paths, on a thread, and records
-/// each path asked for. Stops when dropped.
+/// Answers HTTP requests from a table of paths, on a thread, and records
+/// each path asked for (and optional last POST body). Stops when dropped.
 struct StandIn {
     url: String,
     routes: Arc<Mutex<BTreeMap<String, (u16, String)>>>,
     requests: Arc<Mutex<Vec<String>>>,
+    last_body: Arc<Mutex<Option<String>>>,
     listener: Option<std::thread::JoinHandle<()>>,
     address: std::net::SocketAddr,
     stop: Arc<std::sync::atomic::AtomicBool>,
@@ -45,18 +46,20 @@ impl StandIn {
         let address = listener.local_addr().unwrap();
         let routes: Arc<Mutex<BTreeMap<String, (u16, String)>>> = Arc::default();
         let requests: Arc<Mutex<Vec<String>>> = Arc::default();
+        let last_body: Arc<Mutex<Option<String>>> = Arc::default();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (thread_routes, thread_requests, thread_stop) = (routes.clone(), requests.clone(), stop.clone());
+        let (thread_routes, thread_requests, thread_body, thread_stop) =
+            (routes.clone(), requests.clone(), last_body.clone(), stop.clone());
         let handle = std::thread::spawn(move || {
             for stream in listener.incoming() {
                 if thread_stop.load(std::sync::atomic::Ordering::SeqCst) {
                     break;
                 }
                 let Ok(stream) = stream else { continue };
-                answer(stream, &thread_routes, &thread_requests);
+                answer(stream, &thread_routes, &thread_requests, &thread_body);
             }
         });
-        StandIn { url: format!("http://{address}"), routes, requests, listener: Some(handle), address, stop }
+        StandIn { url: format!("http://{address}"), routes, requests, last_body, listener: Some(handle), address, stop }
     }
 
     fn route(&self, path: &str, status: u16, body: Value) {
@@ -78,6 +81,10 @@ impl StandIn {
     fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
     }
+
+    fn last_body(&self) -> Option<Value> {
+        self.last_body.lock().unwrap().as_deref().and_then(|body| serde_json::from_str(body).ok())
+    }
 }
 
 impl Drop for StandIn {
@@ -90,16 +97,33 @@ impl Drop for StandIn {
     }
 }
 
-fn answer(mut stream: TcpStream, routes: &Mutex<BTreeMap<String, (u16, String)>>, requests: &Mutex<Vec<String>>) {
+fn answer(
+    mut stream: TcpStream,
+    routes: &Mutex<BTreeMap<String, (u16, String)>>,
+    requests: &Mutex<Vec<String>>,
+    last_body: &Mutex<Option<String>>,
+) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
         return;
     }
+    let mut content_length: usize = 0;
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
             break;
+        }
+        if let Some((name, value)) = header.split_once(':')
+            && name.trim().eq_ignore_ascii_case("content-length")
+        {
+            content_length = value.trim().parse().unwrap_or(0);
+        }
+    }
+    if content_length > 0 {
+        let mut buf = vec![0u8; content_length];
+        if std::io::Read::read_exact(&mut reader, &mut buf).is_ok() {
+            *last_body.lock().unwrap() = Some(String::from_utf8_lossy(&buf).into_owned());
         }
     }
     let path = request_line.split_whitespace().nth(1).unwrap_or_default().to_owned();
@@ -815,6 +839,92 @@ fn health_probes_the_service_and_uses_listen_address_by_default() {
     // Invalid URL exits 2.
     let output = client.command(&["health", "--url", "not-a-url"]).output().unwrap();
     assert_exit(&output, 2);
+}
+
+#[test]
+fn request_submits_a_token_request_and_reports_errors() {
+    let service = StandIn::start();
+    let req_id = "0123456789abcdef0123456789abcdef";
+    let review_url = format!("{}/requests/{req_id}", service.url);
+    service.route(
+        "/api/public/token-requests",
+        201,
+        json!({
+            "id": req_id,
+            "status": "pending",
+            "created-at": "2026-12-23T08:00:00Z",
+            "review-url": review_url,
+        }),
+    );
+
+    // Detects subject from T3CODE_THREAD_ID and submits grants, directives, operator choice, and TTL.
+    let client = Client::new(&service.url).env("T3CODE_THREAD_ID", "lead-1");
+    let output = client
+        .command(&[
+            "request",
+            "--label",
+            "Release 0.2.0",
+            "--operator-choice-delegable",
+            "--delegable-grant",
+            "merge=wyrd-company/kynes",
+            "--grant",
+            "release=wyrd-company/kynes",
+            "--directive",
+            "CI must be green",
+            "--ttl",
+            "24h",
+        ])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains(req_id), "{stdout}");
+    assert!(stdout.contains(&review_url), "{stdout}");
+    let sent = service.last_body().unwrap();
+    assert_eq!(sent["label"], "Release 0.2.0");
+    assert_eq!(sent["subject"], json!({ "kind": "t3-thread", "id": "lead-1" }));
+    assert_eq!(sent["operator-choice"], json!({ "delegable": true }));
+    assert_eq!(
+        sent["grants"],
+        json!([
+            { "name": "release", "value": "wyrd-company/kynes", "delegable": false },
+            { "name": "merge", "value": "wyrd-company/kynes", "delegable": true },
+        ])
+    );
+    assert_eq!(sent["directives"], json!(["CI must be green"]));
+    assert!(sent["expires-at"].as_str().is_some());
+
+    // --json prints the response JSON cleanly.
+    let output = client.command(&["request", "--label", "JSON check", "--as", "other:x", "--json"]).output().unwrap();
+    assert_exit(&output, 0);
+    let parsed = json_of(&output);
+    assert_eq!(parsed["id"], req_id);
+    assert_eq!(parsed["review-url"], review_url);
+
+    // Missing subject identity or ambiguous multiple identities exit 2.
+    let bare = Client::new(&service.url);
+    assert_exit(&bare.command(&["request", "--label", "Missing id"]).output().unwrap(), 2);
+    let both = Client::new(&service.url).env("T3CODE_THREAD_ID", "t1").env("DAG_NAME", "d").env("DAG_RUN_ID", "r1");
+    assert_exit(&both.command(&["request", "--label", "Ambiguous"]).output().unwrap(), 2);
+
+    // --offline and invalid grant usage exit 2.
+    assert_exit(&client.command(&["request", "--label", "Offline", "--offline"]).output().unwrap(), 2);
+    assert_exit(&client.command(&["request", "--label", "Op grant", "--grant", "operator=alice"]).output().unwrap(), 2);
+    assert_exit(&client.command(&["request", "--label", "Dup", "--grant", "merge=a", "--delegable-grant", "merge=a"]).output().unwrap(), 2);
+
+    // Service 422 exits 1 with field and reason.
+    service.route(
+        "/api/public/token-requests",
+        422,
+        json!({ "code": "invalid-request", "field": "label", "message": "the label is empty" }),
+    );
+    let output = client.command(&["request", "--label", "Rejected"]).output().unwrap();
+    assert_exit(&output, 1);
+    assert!(text(&output.stderr).contains("label"));
+
+    // Unreachable service exits 3.
+    let offline_svc = Client::new(&unreachable_url()).env("T3CODE_THREAD_ID", "lead-1");
+    assert_exit(&offline_svc.command(&["request", "--label", "Unreachable"]).output().unwrap(), 3);
 }
 
 // The issue's acceptance scenario, as far as the command line goes.

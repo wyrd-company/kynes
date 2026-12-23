@@ -299,3 +299,109 @@ test("characters that would be invisible show as marks", async ({ page, baseURL 
   for (const mark of ["U+202E", "U+200B"]) await expect(item(/^invoice/)).toContainText(mark);
   await checkView(page, "tokens-hidden-characters");
 });
+
+test("an agent submits token requests and the operator edits and approves one, denies another, and sees conflicts", async ({
+  page,
+  request,
+  baseURL,
+}) => {
+  const futureExpiry = new Date(Date.now() + 24 * 3_600_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+  // 1. Agent submits a token request through the public endpoint (no session or Origin needed).
+  const submitted = await request.post("/api/public/token-requests", {
+    data: {
+      label: "Agent requested deploy",
+      subject: { kind: "t3-thread", id: "agent-thread-1" },
+      "operator-choice": { delegable: true },
+      grants: [
+        { name: "merge", value: "wyrd-company/kynes", delegable: true },
+        { name: "release", value: "wyrd-company/kynes", delegable: false },
+      ],
+      directives: ["Wait for CI"],
+      "expires-at": futureExpiry,
+    },
+  });
+  expect(submitted.status()).toBe(201);
+  const firstReq = await submitted.json();
+  expect(firstReq.status).toBe("pending");
+
+  // 2. Agent submits a second request to test denial, plus a third to test repeat-decision conflict.
+  const secondSubmitted = await request.post("/api/public/token-requests", {
+    data: {
+      label: "Too broad\u200B request",
+      subject: { kind: "other", id: "untrusted-agent" },
+      grants: [{ name: "release", value: "wyrd-company/kynes", delegable: true }],
+    },
+  });
+  expect(secondSubmitted.status()).toBe(201);
+
+  const thirdSubmitted = await request.post("/api/public/token-requests", {
+    data: {
+      label: "Concurrent race request",
+      subject: { kind: "t3-thread", id: "agent-thread-3" },
+      grants: [{ name: "merge", value: "wyrd-company/kynes", delegable: false }],
+    },
+  });
+  expect(thirdSubmitted.status()).toBe(201);
+  const thirdReq = await thirdSubmitted.json();
+
+  // Operator signs in, sees pending count badge in navigation, and opens Requests.
+  await signIn(page);
+  const requestsNav = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: /Requests/ });
+  await expect(requestsNav).toContainText("3");
+  await requestsNav.click();
+  await expect(page).toHaveURL(/\/requests$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Requests" })).toBeVisible();
+  const list = page.getByRole("list", { name: "Pending token requests" });
+  await expect(list).toContainText("Agent requested deploy");
+  await expect(list).toContainText("U+200B");
+  await checkView(page, "requests-pending");
+
+  // Operator reviews the first request, edits label and removes the second grant, previews, and signs.
+  const firstRow = list.getByRole("listitem").filter({ hasText: "Agent requested deploy" });
+  await firstRow.getByRole("link", { name: "Review" }).click();
+  await expect(page).toHaveURL(new RegExp(`/requests/${firstReq.id}$`));
+  await expect(page.getByRole("heading", { level: 1, name: "Review token request" })).toBeVisible();
+  await expect(page.getByLabel("Label")).toHaveValue("Agent requested deploy");
+  await checkView(page, "request-review");
+
+  await page.getByLabel("Label").fill("Agent deploy (edited)");
+  await page.getByRole("button", { name: "Remove grant 2" }).click();
+  await page.getByRole("button", { name: "Preview" }).click();
+  const preview = page.getByTestId("preview");
+  await expect(preview).toContainText('label("Agent deploy (edited)");');
+  await expect(preview).toContainText('grant("merge", "wyrd-company/kynes");');
+  await expect(preview).not.toContainText('grant("release", "wyrd-company/kynes");');
+
+  await page.getByRole("button", { name: "Approve and sign token" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Token signed" })).toBeVisible();
+  const issuedToken = (await page.getByTestId("signed-token").textContent()) ?? "";
+  expect(issuedToken).toMatch(new RegExp(`^kynes\\.${OPERATOR}\\.[A-Za-z0-9_=-]+$`));
+
+  // Operator denies the second request via the confirmation dialog (Cancel focused by default).
+  await page.getByRole("link", { name: "Back to requests" }).click();
+  await expect(page).toHaveURL(/\/requests$/);
+  const secondRow = page.getByRole("list", { name: "Pending token requests" }).getByRole("listitem").filter({
+    hasText: "Too broad",
+  });
+  await secondRow.getByRole("link", { name: "Review" }).click();
+  await page.getByRole("button", { name: "Deny request" }).click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await dialog.getByRole("button", { name: "Deny request" }).click();
+  await expect(page.getByText("No token was signed for this request.")).toBeVisible();
+  await checkView(page, "request-denied");
+
+  // Simulate a concurrent decision on the third request before the operator clicks Approve.
+  await page.goto(`/requests/${thirdReq.id}`);
+  await page.getByRole("button", { name: "Preview" }).click();
+  await expect(page.getByTestId("preview")).toBeVisible();
+  const concurrentDeny = await page.request.post(`/api/token-requests/${thirdReq.id}/deny`, {
+    headers: { Origin: baseURL ?? "" },
+    data: {},
+  });
+  expect(concurrentDeny.status()).toBe(200);
+  await page.getByRole("button", { name: "Approve and sign token" }).click();
+  await expect(page.getByText("This request was already decided")).toBeVisible();
+  await expect(page.getByText("No token was signed for this request.")).toBeVisible();
+});

@@ -2,7 +2,7 @@
 
 import type { SubjectKind, TokenRequest } from "@/lib/api";
 import { SUBJECT_KINDS } from "@/lib/terms";
-import { DEFAULT_TTL, expiryFor, type Ttl, toWire } from "@/lib/time";
+import { DEFAULT_TTL, expiryFor, type Ttl, toLocalInput, toWire } from "@/lib/time";
 
 export type Row =
   | { key: string; type: "grant"; name: string; value: string; delegable: boolean }
@@ -43,6 +43,37 @@ export function emptyForm(): TokenForm {
     rows: [emptyGrant()],
     ttl: DEFAULT_TTL,
     date: "",
+  };
+}
+
+/** Prefills the token form from a submitted token request so an operator can review and edit every field. */
+export function formFromRequest(request: TokenRequest): TokenForm {
+  const rows: Row[] = [
+    ...(request.grants ?? []).map((grant) => ({
+      key: rowKey(),
+      type: "grant" as const,
+      name: grant.name,
+      value: grant.value,
+      delegable: grant.delegable,
+    })),
+    ...(request.directives ?? []).map((text) => ({
+      key: rowKey(),
+      type: "directive" as const,
+      text,
+    })),
+  ];
+  const expiresAt = request["expires-at"];
+  const parsedExpiry = expiresAt ? new Date(expiresAt) : null;
+  const validExpiry = parsedExpiry && !Number.isNaN(parsedExpiry.getTime()) ? parsedExpiry : null;
+  return {
+    label: request.label,
+    kind: request.subject.kind,
+    id: request.subject.id,
+    choice: Boolean(request["operator-choice"]),
+    choiceDelegable: Boolean(request["operator-choice"]?.delegable),
+    rows,
+    ttl: validExpiry ? "date" : "none",
+    date: validExpiry ? toLocalInput(validExpiry) : "",
   };
 }
 

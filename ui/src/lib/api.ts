@@ -28,6 +28,8 @@ export interface TokenRequest {
 
 export type TokenState = "live" | "expired" | "revoked";
 
+export type TokenRequestStatus = "pending" | "approved" | "denied";
+
 export interface TokenEntry {
   id: string;
   label: string;
@@ -40,6 +42,22 @@ export interface TokenEntry {
   "revoked-at": string | null;
   state: TokenState;
   token: string;
+}
+
+export interface TokenRequestEntry {
+  id: string;
+  status: TokenRequestStatus;
+  "created-at": string;
+  "decided-by": string | null;
+  "decided-at": string | null;
+  "token-id": string | null;
+  requested: TokenRequest;
+  approved: TokenRequest | null;
+}
+
+export interface ApprovedTokenRequest {
+  request: TokenRequestEntry;
+  token: TokenEntry;
 }
 
 export interface Me {
@@ -126,10 +144,20 @@ export const api = {
   createKeypair: () => request<Operator>("POST", "/api/key"),
   tokens: (state: "live" | "all") =>
     request<{ tokens: TokenEntry[] }>("GET", `/api/tokens?state=${state}`).then((answer) => answer.tokens),
+  token: (id: string) => request<TokenEntry>("GET", `/api/tokens/${encodeURIComponent(id)}`),
   preview: (body: TokenRequest) =>
     request<{ datalog: string }>("POST", "/api/tokens/preview", body).then((answer) => answer.datalog),
   createToken: (body: TokenRequest) => request<TokenEntry>("POST", "/api/tokens", body),
   revoke: (id: string) => request<TokenEntry>("POST", `/api/tokens/${encodeURIComponent(id)}/revoke`),
+  tokenRequests: (state: "pending" | "all") =>
+    request<{ requests: TokenRequestEntry[] }>("GET", `/api/token-requests?state=${state}`).then(
+      (answer) => answer.requests,
+    ),
+  tokenRequest: (id: string) => request<TokenRequestEntry>("GET", `/api/token-requests/${encodeURIComponent(id)}`),
+  approveTokenRequest: (id: string, body: TokenRequest) =>
+    request<ApprovedTokenRequest>("POST", `/api/token-requests/${encodeURIComponent(id)}/approve`, body),
+  denyTokenRequest: (id: string) =>
+    request<TokenRequestEntry>("POST", `/api/token-requests/${encodeURIComponent(id)}/deny`),
   grantNames: () => request<{ names: string[] }>("GET", "/api/grant-names").then((answer) => answer.names),
   setGrantNames: (names: string[]) =>
     request<{ names: string[] }>("PUT", "/api/grant-names", { names }).then((answer) => answer.names),

@@ -95,7 +95,7 @@ pub struct AttenuateArgs {
 }
 
 /// Parses a time to live: a positive number and `s`, `m`, `h` or `d`.
-fn parse_ttl(text: &str) -> Result<Duration, String> {
+pub(super) fn parse_ttl(text: &str) -> Result<Duration, String> {
     let invalid = || format!("{text:?} is not a time to live: write a number and a unit, such as 90m, 2h or 1d");
     let split = text.find(|character: char| !character.is_ascii_digit()).ok_or_else(invalid)?;
     let (number, unit) = text.split_at(split);
@@ -121,9 +121,9 @@ pub(super) fn environment() -> HashMap<String, String> {
 }
 
 /// A failure before the token could be checked, with the exit code it means.
-struct Stop(u8);
+pub(super) struct Stop(pub(super) u8);
 
-fn usage(message: impl std::fmt::Display) -> Stop {
+pub(super) fn usage(message: impl std::fmt::Display) -> Stop {
     eprintln!("error: {message}");
     Stop(2)
 }
@@ -148,7 +148,7 @@ fn read_token(source: &TokenSource, env: &HashMap<String, String>) -> Result<Str
     Ok(text.trim().to_owned())
 }
 
-fn load_config(args: &ClientArgs) -> Result<ClientConfig, Stop> {
+pub(super) fn load_config(args: &ClientArgs) -> Result<ClientConfig, Stop> {
     let mut inputs = Inputs::from_process().map_err(|error| usage(format_args!("cannot read the working directory: {error}")))?;
     inputs.config_path = args.config.clone();
     inputs.flags = args.settings.given.clone();

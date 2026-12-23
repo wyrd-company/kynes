@@ -18,6 +18,8 @@ import { meQuery } from "@/lib/queries";
 import { readRefusal } from "@/lib/sign-in";
 import { KeyView } from "@/routes/key";
 import { NewTokenView } from "@/routes/new-token";
+import { RequestDetailView } from "@/routes/request-detail";
+import { RequestsView } from "@/routes/requests";
 import { SettingsView } from "@/routes/settings";
 import { SignIn } from "@/routes/sign-in";
 import { TokensView } from "@/routes/tokens";
@@ -107,13 +109,47 @@ const tokensRoute = createRoute({
   },
 });
 
+const requestsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/requests",
+  validateSearch: (search: Record<string, unknown>): { all?: boolean } =>
+    search.all === true || search.all === "true" ? { all: true } : {},
+  component: function RequestsRoute() {
+    const { all } = requestsRoute.useSearch();
+    const navigate = requestsRoute.useNavigate();
+    return (
+      <RequestsView
+        all={all ?? false}
+        setAll={(next) => navigate({ search: next ? { all: true } : {}, replace: true })}
+      />
+    );
+  },
+});
+
+const requestDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/requests/$id",
+  component: function RequestDetailRoute() {
+    const { id } = requestDetailRoute.useParams();
+    return <RequestDetailView id={id} />;
+  },
+});
+
 const newTokenRoute = createRoute({ getParentRoute: () => appRoute, path: "/tokens/new", component: NewTokenView });
 const keyRoute = createRoute({ getParentRoute: () => appRoute, path: "/key", component: KeyView });
 const settingsRoute = createRoute({ getParentRoute: () => appRoute, path: "/settings", component: SettingsView });
 
 const routeTree = rootRoute.addChildren([
   signInRoute,
-  appRoute.addChildren([indexRoute, tokensRoute, newTokenRoute, keyRoute, settingsRoute]),
+  appRoute.addChildren([
+    indexRoute,
+    tokensRoute,
+    requestsRoute,
+    requestDetailRoute,
+    newTokenRoute,
+    keyRoute,
+    settingsRoute,
+  ]),
 ]);
 
 export function createAppRouter(queryClient: QueryClient) {

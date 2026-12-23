@@ -8,6 +8,15 @@ export const meQuery = queryOptions({ queryKey: ["me"], queryFn: api.me, staleTi
 export const tokensQuery = (state: "live" | "all") =>
   queryOptions({ queryKey: ["tokens", state], queryFn: () => api.tokens(state) });
 
+export const tokenQuery = (id: string) =>
+  queryOptions({ queryKey: ["tokens", "item", id], queryFn: () => api.token(id) });
+
+export const tokenRequestsQuery = (state: "pending" | "all") =>
+  queryOptions({ queryKey: ["token-requests", state], queryFn: () => api.tokenRequests(state) });
+
+export const tokenRequestQuery = (id: string) =>
+  queryOptions({ queryKey: ["token-requests", "item", id], queryFn: () => api.tokenRequest(id) });
+
 export const grantNamesQuery = queryOptions({ queryKey: ["grant-names"], queryFn: api.grantNames });
 
 export function useMe() {

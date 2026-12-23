@@ -9,7 +9,7 @@ use axum::body::Bytes;
 use axum::extract::{FromRequest, FromRequestParts, Path, RawQuery, Request, State};
 use axum::handler::Handler;
 use axum::http::request::Parts;
-use axum::http::{Method, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, any};
 use axum::{Json, Router};
@@ -23,9 +23,15 @@ use super::Service;
 use super::auth::sign_in;
 use super::auth::{Changing, Operator};
 use super::custody::SignError;
-use super::store::{OperatorRecord, StoreError, TokenRecord};
+use super::store::{ClaimOutcome, DenyOutcome, OperatorRecord, StoreError, TokenRecord, TokenRequestRecord};
 use crate::identity::{Identity, IdentityError, Kind};
 use crate::token::{self, Grant, GrantEntry, OPERATOR_GRANT, RequestError, TokenRequest};
+
+/// Maximum JSON body size accepted by the unauthenticated token-request submission endpoint.
+const MAX_PUBLIC_REQUEST_BYTES: usize = 64 * 1024;
+
+/// Maximum number of grants or directives accepted in a submitted token request.
+const MAX_REQUEST_ROWS: usize = 100;
 
 /// An error response: a status and an `Error` body with a `code` and a `message`, and for `invalid-request` the `field`.
 /// Server-error responses keep internal diagnostics in `detail` for stderr logs only and send a generic message to callers.
@@ -294,6 +300,42 @@ fn entry(record: TokenRecord, now: OffsetDateTime) -> Result<TokenEntry, ApiErro
     })
 }
 
+/// A stored token request as the HTTP interface returns it to a signed-in operator.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "kebab-case")]
+struct TokenRequestEntry {
+    id: String,
+    status: String,
+    created_at: String,
+    decided_by: Option<String>,
+    decided_at: Option<String>,
+    token_id: Option<String>,
+    requested: TokenRequestBody,
+    approved: Option<TokenRequestBody>,
+}
+
+fn token_request_entry(record: TokenRequestRecord) -> Result<TokenRequestEntry, ApiError> {
+    let requested: TokenRequestBody = serde_json::from_str(&record.request)
+        .map_err(|error| ApiError::internal(format!("The stored request {} could not be read: {error}.", record.id)))?;
+    let approved = match record.final_request {
+        Some(text) => Some(
+            serde_json::from_str(&text)
+                .map_err(|error| ApiError::internal(format!("The approved request {} could not be read: {error}.", record.id)))?,
+        ),
+        None => None,
+    };
+    Ok(TokenRequestEntry {
+        id: record.id,
+        status: record.status,
+        created_at: rfc3339(record.created),
+        decided_by: record.decided_by,
+        decided_at: record.decided_at.map(rfc3339),
+        token_id: record.token_id,
+        requested,
+        approved,
+    })
+}
+
 /// An operator and their public key: the public data about them.
 fn operator_body(record: &OperatorRecord) -> Value {
     json!({ "operator": record.handle, "public-key": record.public_key })
@@ -331,6 +373,7 @@ fn routes() -> Routes {
         .get("/api/public/operators", list_operators)
         .get("/api/public/operators/{operator}", get_operator)
         .get("/api/public/revocations", list_revocations)
+        .post("/api/public/token-requests", submit_token_request)
         .get("/auth/login", sign_in::login)
         .get("/auth/callback", sign_in::callback)
         .post("/auth/logout", sign_in::logout)
@@ -341,6 +384,10 @@ fn routes() -> Routes {
         .post("/api/tokens/preview", preview_token)
         .get("/api/tokens/{id}", get_token)
         .post("/api/tokens/{id}/revoke", revoke_token)
+        .get("/api/token-requests", list_token_requests)
+        .get("/api/token-requests/{id}", get_token_request)
+        .post("/api/token-requests/{id}/approve", approve_token_request)
+        .post("/api/token-requests/{id}/deny", deny_token_request)
         .get("/api/grant-names", get_grant_names)
         .put("/api/grant-names", set_grant_names)
 }
@@ -384,6 +431,81 @@ async fn get_operator(State(service): State<Arc<Service>>, Segment(handle): Segm
 async fn list_revocations(State(service): State<Arc<Service>>) -> Result<Json<Value>, ApiError> {
     let revoked = service.store().revoked(service.now().unix_timestamp()).await?;
     Ok(Json(json!({ "revoked": revoked })))
+}
+
+fn check_json_header(headers: &HeaderMap) -> Result<(), ApiError> {
+    let json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"));
+    if !json {
+        return Err(ApiError::not_json());
+    }
+    Ok(())
+}
+
+fn normalize_request_body(body: &mut TokenRequestBody) {
+    body.expires_at = body.expires_at.map(|at| at.to_offset(UtcOffset::UTC).replace_nanosecond(0).unwrap_or(at));
+}
+
+async fn submit_token_request(State(service): State<Arc<Service>>, headers: HeaderMap, bytes: Bytes) -> Result<Response, ApiError> {
+    check_json_header(&headers)?;
+    if bytes.len() > MAX_PUBLIC_REQUEST_BYTES {
+        return Err(ApiError::bad_request(format!("The request body is larger than {MAX_PUBLIC_REQUEST_BYTES} bytes.")));
+    }
+    let mut deserializer = serde_json::Deserializer::from_slice(&bytes);
+    let mut body: TokenRequestBody = serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {
+        let path = error.path().to_string();
+        let inner = error.into_inner();
+        let message = without_position(&inner);
+        if !inner.is_data() {
+            return ApiError::bad_request(format!("The body is not JSON: {message}."));
+        }
+        let mut field = if path == "." { String::new() } else { path };
+        if let Some(name) = message.strip_prefix("missing field `") {
+            let name = name.split('`').next().unwrap_or_default();
+            field = if field.is_empty() { name.to_owned() } else { format!("{field}.{name}") };
+        }
+        ApiError::invalid(field, message)
+    })?;
+    deserializer.end().map_err(|error| ApiError::bad_request(format!("The body is not JSON: {}.", without_position(&error))))?;
+
+    if body.grants.len() > MAX_REQUEST_ROWS {
+        return Err(ApiError::invalid("grants", format!("at most {MAX_REQUEST_ROWS} grants may be requested at once")));
+    }
+    if body.directives.len() > MAX_REQUEST_ROWS {
+        return Err(ApiError::invalid("directives", format!("at most {MAX_REQUEST_ROWS} directives may be requested at once")));
+    }
+    let request = body.to_request()?;
+    let now = service.now();
+    // Reuse the token module's authority-block validation with a syntactically valid handle.
+    token::preview(&request, "kynes", now).map_err(refused)?;
+    normalize_request_body(&mut body);
+    let stored = serde_json::to_string(&body).map_err(|error| ApiError::internal(format!("The request could not be stored: {error}.")))?;
+    let id = random_id().map_err(ApiError::internal)?;
+    let record = TokenRequestRecord {
+        id: id.clone(),
+        status: "pending".to_owned(),
+        request: stored,
+        created: now.unix_timestamp(),
+        decided_by: None,
+        decided_at: None,
+        token_id: None,
+        final_request: None,
+    };
+    service.store().add_token_request(record).await?;
+    let review_url = format!("{}/requests/{id}", service.sessions().public_url());
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": id,
+            "status": "pending",
+            "created-at": rfc3339(now.unix_timestamp()),
+            "review-url": review_url,
+        })),
+    )
+        .into_response())
 }
 
 async fn me(State(service): State<Arc<Service>>, Operator(operator): Operator) -> Result<Json<Value>, ApiError> {
@@ -510,6 +632,143 @@ async fn revoke_token(
     let now = service.now();
     let record = service.store().revoke(&operator, &id, now.unix_timestamp()).await?.ok_or_else(no_token)?;
     Ok(Json(entry(record, now)?))
+}
+
+fn no_token_request() -> ApiError {
+    ApiError::not_found("There is no token request with that id.")
+}
+
+fn already_decided(status: &str) -> ApiError {
+    let message = match status {
+        "approved" => "This token request has already been approved and issued.",
+        "denied" => "This token request has already been denied.",
+        "issuing" => "This token request is already being approved by another request.",
+        _ => "This token request has already been decided.",
+    };
+    ApiError::new(StatusCode::CONFLICT, "request-already-decided", message)
+}
+
+/// `state=pending`, the default, or `state=all`.
+fn wants_all_requests(query: Option<&str>) -> Result<bool, ApiError> {
+    let mut all = false;
+    for pair in query.unwrap_or_default().split('&').filter(|pair| !pair.is_empty()) {
+        match pair.split_once('=').unwrap_or((pair, "")) {
+            ("state", "pending") => all = false,
+            ("state", "all") => all = true,
+            ("state", other) => return Err(ApiError::bad_request(format!("The state {other:?} is not one of pending or all."))),
+            _ => {}
+        }
+    }
+    Ok(all)
+}
+
+async fn list_token_requests(
+    State(service): State<Arc<Service>>,
+    Operator(operator): Operator,
+    RawQuery(query): RawQuery,
+) -> Result<Json<Value>, ApiError> {
+    let include_decided = wants_all_requests(query.as_deref())?;
+    let records = service.store().token_requests(&operator, include_decided).await?;
+    let requests = records.into_iter().map(token_request_entry).collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(json!({ "requests": requests })))
+}
+
+async fn get_token_request(
+    State(service): State<Arc<Service>>,
+    Operator(operator): Operator,
+    Segment(id): Segment,
+) -> Result<Json<TokenRequestEntry>, ApiError> {
+    let record = service.store().token_request(&operator, &id).await?.ok_or_else(no_token_request)?;
+    Ok(Json(token_request_entry(record)?))
+}
+
+async fn approve_token_request(
+    State(service): State<Arc<Service>>,
+    Changing(operator): Changing,
+    Segment(id): Segment,
+    JsonBody(mut body): JsonBody<TokenRequestBody>,
+) -> Result<Response, ApiError> {
+    let request = body.to_request()?;
+    let now = service.now();
+    // Validate the (possibly edited) request before checking keypair or claiming the pending request.
+    token::preview(&request, &operator, now).map_err(refused)?;
+    if service.store().operator(&operator).await?.is_none() {
+        return Err(no_keypair());
+    }
+    match service.store().claim_token_request(&id, &operator).await? {
+        ClaimOutcome::Claimed => {}
+        ClaimOutcome::NotFound => return Err(no_token_request()),
+        ClaimOutcome::AlreadyDecided(status) => return Err(already_decided(&status)),
+    }
+    let signed = match service.custody().sign(&operator, &request, now).await {
+        Ok(token) => token,
+        Err(error) => {
+            // Release the claim so the operator can retry if custody temporarily failed.
+            let _ = service.store().release_token_request_claim(&id, &operator).await;
+            return Err(match error {
+                SignError::NoKeypair => no_keypair(),
+                SignError::Request(error) => refused(error),
+                SignError::Custody(error) => ApiError::custody(error.0),
+            });
+        }
+    };
+    normalize_request_body(&mut body);
+    let stored = match serde_json::to_string(&body) {
+        Ok(text) => text,
+        Err(error) => {
+            let _ = service.store().release_token_request_claim(&id, &operator).await;
+            return Err(ApiError::internal(format!("The request could not be stored: {error}.")));
+        }
+    };
+    let token_id = match random_id() {
+        Ok(token_id) => token_id,
+        Err(error) => {
+            let _ = service.store().release_token_request_claim(&id, &operator).await;
+            return Err(ApiError::internal(error));
+        }
+    };
+    let token_record = TokenRecord {
+        id: token_id,
+        operator: operator.clone(),
+        label: request.label,
+        subject: request.subject.to_string(),
+        request: stored.clone(),
+        token: signed.as_str().to_owned(),
+        revocation_id: signed.revocation_id().to_owned(),
+        issued: now.unix_timestamp(),
+        expires: request.expires.map(OffsetDateTime::unix_timestamp),
+        revoked: None,
+    };
+    let updated =
+        match service.store().complete_token_request_approval(&id, &operator, now.unix_timestamp(), stored, token_record.clone()).await {
+            Ok(Some(record)) => record,
+            Ok(None) => return Err(already_decided("decided")),
+            Err(error) => {
+                let _ = service.store().release_token_request_claim(&id, &operator).await;
+                return Err(error.into());
+            }
+        };
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "request": token_request_entry(updated)?,
+            "token": entry(token_record, now)?,
+        })),
+    )
+        .into_response())
+}
+
+async fn deny_token_request(
+    State(service): State<Arc<Service>>,
+    Changing(operator): Changing,
+    Segment(id): Segment,
+) -> Result<Json<TokenRequestEntry>, ApiError> {
+    let now = service.now();
+    match service.store().deny_token_request(&id, &operator, now.unix_timestamp()).await? {
+        DenyOutcome::Denied(record) => Ok(Json(token_request_entry(record)?)),
+        DenyOutcome::NotFound => Err(no_token_request()),
+        DenyOutcome::AlreadyDecided(status) => Err(already_decided(&status)),
+    }
 }
 
 #[derive(Deserialize)]

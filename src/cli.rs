@@ -10,6 +10,7 @@ pub mod config;
 pub mod health;
 pub mod holder;
 mod render;
+pub mod request;
 pub mod serve;
 pub mod spec;
 
@@ -33,6 +34,9 @@ pub enum Command {
     /// Pass a token on: append a delegation to a recipient and print the new token alone.
     #[command(after_long_help = help_tail(&["attenuate"]))]
     Attenuate(holder::AttenuateArgs),
+    /// Submit a token request to the Kynes service for an operator to review.
+    #[command(after_long_help = help_tail(&["request"]))]
+    Request(request::RequestArgs),
     /// Print the holder identities detected from the environment, one per line.
     #[command(after_long_help = help_tail(&["whoami"]))]
     Whoami(WhoamiArgs),
@@ -93,6 +97,18 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
             ),
         ],
     ),
+    (
+        &["request"],
+        &[
+            (0, "The token request was submitted; its id and review URL are on standard output."),
+            (1, "The service refused the token request; the field and reason are on standard error."),
+            (
+                2,
+                "The command line or the configuration is wrong, --offline was set, or no unambiguous subject identity was detected or given.",
+            ),
+            (3, "The service could not be reached or failed to accept the request."),
+        ],
+    ),
     (&["whoami"], &[(0, "The identities were printed; there may be none."), (2, "The command line is wrong.")]),
     (&["skill"], &[(0, "The skill was printed."), (2, "The command line is wrong.")]),
     (
@@ -129,6 +145,13 @@ pub const EXAMPLES: &[(CommandPath, &[&str])] = &[
         ],
     ),
     (&["attenuate"], &["new_token=$(KYNES_TOKEN=\"$token\" kynes attenuate --to t3-thread:9a2e --keep merge=wyrd-company/kynes --ttl 2h)"]),
+    (
+        &["request"],
+        &[
+            "kynes request --label \"Kynes 0.2.0 release\" --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h",
+            "kynes request --label \"Review PR\" --as t3-thread:4f1c --grant merge=wyrd-company/kynes --json",
+        ],
+    ),
     (&["whoami"], &["kynes whoami"]),
     (&["skill"], &["kynes skill > SKILL.md"]),
     (&["serve"], &["kynes serve", "kynes serve --config server.yml --listen-address 0.0.0.0:8080"]),

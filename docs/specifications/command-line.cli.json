@@ -449,6 +449,249 @@
     },
     {
       "examples": [
+        "kynes request --label \"Kynes 0.2.0 release\" --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h",
+        "kynes request --label \"Review PR\" --as t3-thread:4f1c --grant merge=wyrd-company/kynes --json"
+      ],
+      "mode": "non-interactive",
+      "name": "request",
+      "options": [
+        {
+          "description": "Short name for the requested token explaining what it is for (at most 200 characters)",
+          "flags": [
+            "--label"
+          ],
+          "kind": "option",
+          "name": "label",
+          "repeatable": false,
+          "required": true,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Subject identity to request the token for, written <kind>:<id>, in place of the one detected from the environment",
+          "env-vars": [
+            "T3CODE_THREAD_ID",
+            "DAG_NAME",
+            "DAG_RUN_ID"
+          ],
+          "flags": [
+            "--as"
+          ],
+          "kind": "option",
+          "name": "as",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Ask for the operator choice grant (`operator=<handle>`)",
+          "flags": [
+            "--operator-choice"
+          ],
+          "kind": "flag",
+          "name": "operator-choice",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Ask for the operator choice grant (`operator=<handle>`) as delegable; implies --operator-choice",
+          "flags": [
+            "--operator-choice-delegable"
+          ],
+          "kind": "flag",
+          "name": "operator-choice-delegable",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Ask for a non-delegable grant, written <name>=<value>. May repeat",
+          "flags": [
+            "--grant"
+          ],
+          "kind": "option",
+          "name": "grant",
+          "repeatable": true,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Ask for a delegable grant, written <name>=<value>. May repeat",
+          "flags": [
+            "--delegable-grant"
+          ],
+          "kind": "option",
+          "name": "delegable-grant",
+          "repeatable": true,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Suggest a directive that binds every holder. May repeat",
+          "flags": [
+            "--directive"
+          ],
+          "kind": "option",
+          "name": "directive",
+          "repeatable": true,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "conflicts-with": [
+            "expires-at"
+          ],
+          "description": "Request an expiry this long from now, such as 90m, 2h or 1d",
+          "flags": [
+            "--ttl"
+          ],
+          "kind": "option",
+          "name": "ttl",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "duration"
+          }
+        },
+        {
+          "conflicts-with": [
+            "ttl"
+          ],
+          "description": "Request an expiry at this RFC 3339 timestamp, such as 2026-12-25T08:00:00Z",
+          "flags": [
+            "--expires-at"
+          ],
+          "kind": "option",
+          "name": "expires-at",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Print the submitted request as one JSON object",
+          "flags": [
+            "--json"
+          ],
+          "kind": "flag",
+          "name": "json",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Read this configuration file in place of the default locations. Also KYNES_CONFIG",
+          "env-vars": [
+            "KYNES_CONFIG"
+          ],
+          "flags": [
+            "--config",
+            "-c"
+          ],
+          "kind": "option",
+          "name": "config",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Make no network call: use only pinned keys, and do not check revocation [client: KYNES_OFFLINE]",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--offline"
+          ],
+          "kind": "flag",
+          "name": "offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Sets `offline` to false",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--no-offline"
+          ],
+          "kind": "flag",
+          "name": "no-offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "The URL of the Kynes service that publishes operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
+          "env-vars": [
+            "KYNES_SERVICE_URL"
+          ],
+          "flags": [
+            "--service-url"
+          ],
+          "kind": "option",
+          "name": "service-url",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "url"
+          }
+        },
+        {
+          "description": "Print help (see a summary with '-h')",
+          "flags": [
+            "--help",
+            "-h"
+          ],
+          "kind": "flag",
+          "name": "help",
+          "repeatable": false,
+          "required": false
+        }
+      ],
+      "output": {
+        "exit-codes": [
+          {
+            "code": 0,
+            "meaning": "The token request was submitted; its id and review URL are on standard output."
+          },
+          {
+            "code": 1,
+            "meaning": "The service refused the token request; the field and reason are on standard error."
+          },
+          {
+            "code": 2,
+            "meaning": "The command line or the configuration is wrong, --offline was set, or no unambiguous subject identity was detected or given."
+          },
+          {
+            "code": 3,
+            "meaning": "The service could not be reached or failed to accept the request."
+          }
+        ],
+        "modes": [
+          {
+            "machine-readable": false,
+            "name": "text"
+          },
+          {
+            "machine-readable": true,
+            "name": "json"
+          }
+        ]
+      },
+      "summary": "Submit a token request to the Kynes service for an operator to review"
+    },
+    {
+      "examples": [
         "kynes whoami"
       ],
       "mode": "non-interactive",

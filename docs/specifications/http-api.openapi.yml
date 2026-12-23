@@ -89,6 +89,29 @@ paths:
                 $ref: "#/components/schemas/Revocations"
         default:
           $ref: "#/components/responses/Unavailable"
+  /api/public/token-requests:
+    post:
+      operationId: submitTokenRequest
+      tags: [public]
+      summary: Submit a token request for an operator to review.
+      description: Accepts a proposed token request from an agent without a session and stores it as pending. The response holds only the request id, status, creation time and review URL, with no token string or label.
+      requestBody:
+        $ref: "#/components/requestBodies/TokenRequest"
+      responses:
+        "201":
+          description: The token request was stored as pending.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubmittedTokenRequest"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        default:
+          $ref: "#/components/responses/Unavailable"
   /auth/login:
     get:
       operationId: signIn
@@ -362,6 +385,136 @@ paths:
           $ref: "#/components/responses/NotJson"
         default:
           $ref: "#/components/responses/Unavailable"
+  /api/token-requests:
+    get:
+      operationId: listTokenRequests
+      tags: [session]
+      summary: List token requests waiting for review, or include requests this operator decided.
+      security:
+        - session: []
+      parameters:
+        - name: state
+          in: query
+          required: false
+          description: "`pending` (the default) lists pending token requests; `all` also includes requests this operator approved or denied."
+          schema:
+            type: string
+            enum: [pending, all]
+            default: pending
+      responses:
+        "200":
+          description: The token requests, the most recently submitted first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenRequestList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/token-requests/{id}:
+    get:
+      operationId: getTokenRequest
+      tags: [session]
+      summary: Return one token request.
+      description: Returns a pending token request or one this operator decided. A request decided by another operator is not found.
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/TokenRequestId"
+      responses:
+        "200":
+          description: The token request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenRequestEntry"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/token-requests/{id}/approve:
+    post:
+      operationId: approveTokenRequest
+      tags: [session]
+      summary: Approve a pending token request and sign the resulting token.
+      description: Accepts the operator's reviewed (and optionally edited) token request, atomically claims the pending request so repeat or concurrent approvals cannot issue duplicate tokens, signs the token with the operator's private key, and returns both the decided request and the signed token.
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/TokenRequestId"
+      requestBody:
+        $ref: "#/components/requestBodies/TokenRequest"
+      responses:
+        "201":
+          description: The token request was approved and the signed token was stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovedTokenRequest"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`no-keypair` when the operator has no keypair yet, or `request-already-decided` when the request was already approved, denied or claimed."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/token-requests/{id}/deny:
+    post:
+      operationId: denyTokenRequest
+      tags: [session]
+      summary: Deny a pending token request.
+      description: Atomically marks a pending token request as denied. Denying a request that was already decided answers 409 `request-already-decided`.
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/TokenRequestId"
+      requestBody:
+        $ref: "#/components/requestBodies/Empty"
+      responses:
+        "200":
+          description: The token request, denied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenRequestEntry"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`request-already-decided`: the request was already approved, denied or claimed."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        default:
+          $ref: "#/components/responses/Unavailable"
   /api/grant-names:
     get:
       operationId: getGrantNames
@@ -425,6 +578,13 @@ components:
       in: path
       required: true
       description: The token's id. A token of another operator is not found.
+      schema:
+        type: string
+    TokenRequestId:
+      name: id
+      in: path
+      required: true
+      description: The token request's id. A request decided by another operator is not found.
       schema:
         type: string
   requestBodies:
@@ -704,3 +864,72 @@ components:
           uniqueItems: true
           items:
             $ref: "#/components/schemas/GrantName"
+    SubmittedTokenRequest:
+      description: The public acknowledgement returned when an agent submits a token request.
+      type: object
+      additionalProperties: false
+      required: [id, status, created-at, review-url]
+      properties:
+        id:
+          type: string
+          pattern: "^[0-9a-f]{32}$"
+        status:
+          const: pending
+        created-at:
+          type: string
+          format: date-time
+        review-url:
+          type: string
+          minLength: 1
+    TokenRequestEntry:
+      description: A stored token request shown to a signed-in operator.
+      type: object
+      additionalProperties: false
+      required: [id, status, created-at, decided-by, decided-at, token-id, requested, approved]
+      properties:
+        id:
+          type: string
+          pattern: "^[0-9a-f]{32}$"
+        status:
+          enum: [pending, approved, denied]
+        created-at:
+          type: string
+          format: date-time
+        decided-by:
+          oneOf:
+            - $ref: "#/components/schemas/Handle"
+            - type: "null"
+        decided-at:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: "null"
+        token-id:
+          oneOf:
+            - type: string
+              pattern: "^[0-9a-f]{32}$"
+            - type: "null"
+        requested:
+          $ref: "#/components/schemas/TokenRequest"
+        approved:
+          oneOf:
+            - $ref: "#/components/schemas/TokenRequest"
+            - type: "null"
+    TokenRequestList:
+      type: object
+      additionalProperties: false
+      required: [requests]
+      properties:
+        requests:
+          type: array
+          items:
+            $ref: "#/components/schemas/TokenRequestEntry"
+    ApprovedTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [request, token]
+      properties:
+        request:
+          $ref: "#/components/schemas/TokenRequestEntry"
+        token:
+          $ref: "#/components/schemas/TokenEntry"

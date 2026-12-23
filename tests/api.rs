@@ -3,6 +3,7 @@
 mod support;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -246,11 +247,21 @@ async fn every_public_endpoint_answers_without_a_session_and_holds_no_private_ke
     let endpoints = harness.openapi.endpoints();
     let public: Vec<&String> =
         endpoints.iter().filter(|endpoint| endpoint.contains("/api/public/") || endpoint.ends_with("/healthz")).collect();
-    assert_eq!(public.len(), 4, "{public:?}");
+    assert_eq!(public.len(), 5, "{public:?}");
     for endpoint in public {
-        let path = endpoint.split_once(' ').unwrap().1.replace("{operator}", "alice");
-        let answer = harness.get(&path, None).await;
-        assert_eq!(answer.status, StatusCode::OK, "{endpoint}: {}", answer.text);
+        let (method, path) = endpoint.split_once(' ').unwrap();
+        let path = path.replace("{operator}", "alice");
+        let answer = if method == "POST" {
+            let body = release_night("2026-12-17T08:00:00Z");
+            let request = Request::post(&path).header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string())).unwrap();
+            let answer = harness.send(request, Some(&body)).await;
+            assert_eq!(answer.status, StatusCode::CREATED, "{endpoint}: {}", answer.text);
+            answer
+        } else {
+            let answer = harness.get(&path, None).await;
+            assert_eq!(answer.status, StatusCode::OK, "{endpoint}: {}", answer.text);
+            answer
+        };
         let headers = format!("{:?}", answer.headers);
         for secret in &secrets {
             assert!(
@@ -302,7 +313,7 @@ async fn every_session_endpoint_answers_401_without_a_valid_session() {
     let forged = other_key.start("alice", harness.now()).await.unwrap();
     let forged = Session(forged.to_str().unwrap().split(';').next().unwrap().to_owned());
     let endpoints = harness.openapi.session_endpoints();
-    assert_eq!(endpoints.len(), 9, "{endpoints:?}");
+    assert_eq!(endpoints.len(), 13, "{endpoints:?}");
     harness.advance(time::Duration::hours(12));
     for session in [None, Some(&forged), Some(&alice)] {
         for endpoint in &endpoints {
@@ -658,4 +669,205 @@ async fn health_and_5xx_errors_check_dependencies_and_redact_internal_paths() {
     assert_eq!((list_ops.status, list_ops.code()), (StatusCode::SERVICE_UNAVAILABLE, "storage-unavailable"));
     assert!(!list_ops.text.contains(FILE_NAME), "database file name leaked: {}", list_ops.text);
     assert!(!list_ops.text.contains(&harness.state_dir.path().display().to_string()), "state dir leaked: {}", list_ops.text);
+}
+
+// Token requests.
+
+#[tokio::test]
+async fn token_request_submission_review_edit_approval_and_verification() {
+    let harness = Harness::new();
+    let alice = harness.operator_with_keypair("alice").await;
+    let bob = harness.operator_with_keypair("bob").await;
+
+    // An agent submits a token request without a session or Origin header.
+    let proposed = release_night("2026-12-17T08:00:00Z");
+    let submit = Request::post("/api/public/token-requests")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(proposed.to_string()))
+        .unwrap();
+    let submitted = harness.send(submit, Some(&proposed)).await;
+    assert_eq!(submitted.status, StatusCode::CREATED, "{}", submitted.text);
+    let id = submitted.body["id"].as_str().unwrap().to_owned();
+    assert_eq!(submitted.body["status"], "pending");
+    assert_eq!(submitted.body["review-url"], format!("{PUBLIC_URL}/requests/{id}"));
+    assert!(!submitted.text.contains("Kynes release night"), "public response must not echo label");
+
+    // Both operators see the pending request.
+    let pending = harness.get("/api/token-requests", Some(&alice)).await;
+    assert_eq!(pending.status, StatusCode::OK);
+    assert_eq!(pending.body["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(pending.body["requests"][0]["id"], id);
+    assert_eq!(harness.get("/api/token-requests", Some(&bob)).await.body["requests"].as_array().unwrap().len(), 1);
+
+    // Operator alice edits the request before approving and signing it.
+    let edited = json!({
+        "label": "Kynes release night (narrowed)",
+        "subject": { "kind": "t3-thread", "id": "lead-thread" },
+        "operator-choice": { "delegable": false },
+        "grants": [{ "name": "merge", "value": "wyrd-company/kynes", "delegable": true }],
+        "directives": ["Do not merge until CI is green", "Check release notes"],
+        "expires-at": "2026-12-16T16:00:00Z"
+    });
+    harness.advance(time::Duration::minutes(5));
+    let approved = harness.post(&format!("/api/token-requests/{id}/approve"), &alice, edited.clone()).await;
+    assert_eq!(approved.status, StatusCode::CREATED, "{}", approved.text);
+    assert_eq!(approved.body["request"]["status"], "approved");
+    assert_eq!(approved.body["request"]["decided-by"], "alice");
+    assert_eq!(approved.body["request"]["requested"]["label"], "Kynes release night");
+    assert_eq!(approved.body["request"]["approved"]["label"], "Kynes release night (narrowed)");
+    let token_id = approved.body["token"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(approved.body["request"]["token-id"], token_id);
+
+    // The signed token carries the edited grants and directives and verifies with alice's public key.
+    let token_str = approved.body["token"]["token"].as_str().unwrap();
+    let published = harness.get("/api/public/operators/alice", None).await;
+    let keys = HashMap::from([("alice".to_owned(), public_key(published.body["public-key"].as_str().unwrap()))]);
+    let context = Context {
+        now: harness.now(),
+        keys: &keys,
+        revoked: Some(HashSet::new()),
+        holder: Some(vec!["t3-thread:lead-thread".parse().unwrap()]),
+        asked: vec!["merge=wyrd-company/kynes".parse().unwrap(), "release=wyrd-company/kynes".parse().unwrap()],
+    };
+    let verification = token::verify(token_str, &context);
+    assert!(verification.valid, "{verification:?}");
+    assert_eq!(verification.label.as_deref(), Some("Kynes release night (narrowed)"));
+    assert!(verification.asked[0].held);
+    assert!(!verification.asked[1].held, "removed grant must not be issued");
+    assert_eq!(verification.directives.len(), 2);
+
+    // Pending list is now empty; alice sees it in state=all, bob cannot read alice's decided request.
+    assert_eq!(harness.get("/api/token-requests", Some(&alice)).await.body["requests"].as_array().unwrap().len(), 0);
+    assert_eq!(harness.get("/api/token-requests?state=all", Some(&alice)).await.body["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(harness.get("/api/token-requests?state=all", Some(&bob)).await.body["requests"].as_array().unwrap().len(), 0);
+    assert_eq!(harness.get(&format!("/api/token-requests/{id}"), Some(&bob)).await.status, StatusCode::NOT_FOUND);
+
+    // Repeat approval and denial after approval are refused without duplicate issuance.
+    let repeat_approve = harness.post(&format!("/api/token-requests/{id}/approve"), &alice, edited.clone()).await;
+    assert_eq!((repeat_approve.status, repeat_approve.code()), (StatusCode::CONFLICT, "request-already-decided"));
+    let deny_after = harness.call(Method::POST, &format!("/api/token-requests/{id}/deny"), Some(&alice), None).await;
+    assert_eq!((deny_after.status, deny_after.code()), (StatusCode::CONFLICT, "request-already-decided"));
+    assert_eq!(harness.get("/api/tokens?state=all", Some(&alice)).await.body["tokens"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn token_request_denial_and_repeat_decisions_refuse_duplicates() {
+    let harness = Harness::new();
+    // An operator without a keypair can still deny a pending request.
+    let alice = harness.sign_in("alice").await;
+    let bob = harness.operator_with_keypair("bob").await;
+
+    let proposed = release_night("2026-12-17T08:00:00Z");
+    let submit = Request::post("/api/public/token-requests")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(proposed.to_string()))
+        .unwrap();
+    let submitted = harness.send(submit, Some(&proposed)).await;
+    let id = submitted.body["id"].as_str().unwrap().to_owned();
+
+    // Approving without a keypair returns 409 no-keypair and keeps the request pending.
+    let no_key = harness.post(&format!("/api/token-requests/{id}/approve"), &alice, proposed.clone()).await;
+    assert_eq!((no_key.status, no_key.code()), (StatusCode::CONFLICT, "no-keypair"));
+    assert_eq!(harness.get(&format!("/api/token-requests/{id}"), Some(&alice)).await.body["status"], "pending");
+
+    // Denying succeeds and marks the request denied.
+    let denied = harness.call(Method::POST, &format!("/api/token-requests/{id}/deny"), Some(&alice), None).await;
+    assert_eq!(denied.status, StatusCode::OK, "{}", denied.text);
+    assert_eq!(denied.body["status"], "denied");
+    assert_eq!(denied.body["decided-by"], "alice");
+    assert_eq!(denied.body["token-id"], Value::Null);
+
+    // Repeat deny or approve after deny returns 409 request-already-decided and issues no token.
+    let deny_again = harness.call(Method::POST, &format!("/api/token-requests/{id}/deny"), Some(&alice), None).await;
+    assert_eq!((deny_again.status, deny_again.code()), (StatusCode::CONFLICT, "request-already-decided"));
+    let approve_after = harness.post(&format!("/api/token-requests/{id}/approve"), &bob, proposed).await;
+    assert_eq!((approve_after.status, approve_after.code()), (StatusCode::CONFLICT, "request-already-decided"));
+    assert_eq!(harness.get("/api/tokens?state=all", Some(&bob)).await.body["tokens"].as_array().unwrap().len(), 0);
+}
+
+/// A custody wrapper that pauses during signing and counts how many times `sign` is invoked.
+struct DelayedCountingCustody {
+    inner: Memory,
+    sign_calls: AtomicUsize,
+}
+
+impl Custody for DelayedCountingCustody {
+    fn create<'a>(&'a self, operator: &'a str) -> BoxFuture<'a, Result<PublicKey, CustodyError>> {
+        self.inner.create(operator)
+    }
+
+    fn sign<'a>(&'a self, operator: &'a str, request: &'a TokenRequest, now: OffsetDateTime) -> BoxFuture<'a, Result<Token, SignError>> {
+        self.sign_calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            self.inner.sign(operator, request, now).await
+        })
+    }
+
+    fn check(&self) -> BoxFuture<'_, Result<(), CustodyError>> {
+        self.inner.check()
+    }
+}
+
+#[tokio::test]
+async fn concurrent_token_request_decisions_issue_at_most_one_token() {
+    let state_dir = tempfile::tempdir().unwrap();
+    let store = Store::open(state_dir.path()).unwrap();
+    let custody = Arc::new(DelayedCountingCustody { inner: Memory::new(), sign_calls: AtomicUsize::new(0) });
+    let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap());
+    let clock = Arc::new(Mutex::new(datetime!(2026-12-16 08:00 UTC)));
+    let read = clock.clone();
+    let service = Arc::new(Service::new(store, custody.clone(), sessions).with_clock(Arc::new(move || *read.lock().unwrap())));
+    let harness =
+        Harness { router: router(service.clone()), service, custody: Arc::new(Memory::new()), clock, openapi: OpenApi::load(), state_dir };
+
+    let alice = harness.operator_with_keypair("alice").await;
+    let bob = harness.operator_with_keypair("bob").await;
+    let proposed = release_night("2026-12-17T08:00:00Z");
+    let submit = Request::post("/api/public/token-requests")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(proposed.to_string()))
+        .unwrap();
+    let id = harness.send(submit, Some(&proposed)).await.body["id"].as_str().unwrap().to_owned();
+
+    // Race two concurrent approvals and a concurrent denial against the same pending request.
+    let approve_url = format!("/api/token-requests/{id}/approve");
+    let deny_url = format!("/api/token-requests/{id}/deny");
+    let (first, second, deny) = tokio::join!(
+        harness.post(&approve_url, &alice, proposed.clone()),
+        harness.post(&approve_url, &bob, proposed.clone()),
+        harness.call(Method::POST, &deny_url, Some(&alice), None),
+    );
+    let statuses = [first.status, second.status, deny.status];
+    let created_count = statuses.iter().filter(|&&s| s == StatusCode::CREATED).count();
+    let denied_count = statuses.iter().filter(|&&s| s == StatusCode::OK).count();
+    let conflict_count = statuses.iter().filter(|&&s| s == StatusCode::CONFLICT).count();
+    assert_eq!(created_count + denied_count, 1, "exactly one decision must win: {statuses:?}");
+    assert_eq!(conflict_count, 2, "both losing racers must receive 409: {statuses:?}");
+    assert_eq!(custody.sign_calls.load(Ordering::SeqCst), created_count, "custody.sign must run at most once");
+
+    let alice_tokens = harness.get("/api/tokens?state=all", Some(&alice)).await.body["tokens"].as_array().unwrap().len();
+    let bob_tokens = harness.get("/api/tokens?state=all", Some(&bob)).await.body["tokens"].as_array().unwrap().len();
+    assert_eq!(alice_tokens + bob_tokens, created_count, "total stored tokens must equal winning approvals");
+}
+
+#[tokio::test]
+async fn public_token_request_submission_requires_json_and_validates_fields() {
+    let harness = Harness::new();
+    let not_json = Request::post("/api/public/token-requests").header(header::CONTENT_TYPE, "text/plain").body(Body::from("{}")).unwrap();
+    let answer = harness.send(not_json, None).await;
+    assert_eq!((answer.status, answer.code()), (StatusCode::UNSUPPORTED_MEDIA_TYPE, "not-json"));
+
+    let bad = json!({
+        "label": "Bad grant",
+        "subject": { "kind": "other", "id": "x" },
+        "grants": [{ "name": "operator", "value": "alice", "delegable": false }]
+    });
+    let invalid = Request::post("/api/public/token-requests")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(bad.to_string()))
+        .unwrap();
+    let answer = harness.send(invalid, Some(&bad)).await;
+    assert_eq!((answer.status, answer.code()), (StatusCode::UNPROCESSABLE_ENTITY, "invalid-request"));
+    assert_eq!(answer.body["field"], "grants[0]");
 }
