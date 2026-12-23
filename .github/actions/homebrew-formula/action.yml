@@ -1,0 +1,33 @@
+name: Render Kynes Homebrew formula
+description: Renders Formula/kynes.rb from the staged GitHub Release archives and SHA256SUMS.
+
+inputs:
+  release:
+    description: GitHub Release tag whose download URLs the formula references.
+    required: true
+  version:
+    description: Kynes version string to render in the formula.
+    required: true
+  files-directory:
+    description: Directory holding the staged GitHub Release files and SHA256SUMS.
+    required: true
+  output:
+    description: Output path for the rendered formula file.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Render Homebrew formula
+      shell: bash
+      env:
+        RELEASE: ${{ inputs.release }}
+        VERSION: ${{ inputs.version }}
+        FILES_DIR: ${{ inputs.files-directory }}
+        OUTPUT: ${{ inputs.output }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$(dirname "$OUTPUT")"
+        base="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/releases/download/${RELEASE}"
+        .github/scripts/homebrew-formula.sh "$VERSION" "$FILES_DIR" "$base" >"$OUTPUT"
+        ruby -c "$OUTPUT"

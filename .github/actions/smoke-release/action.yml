@@ -1,0 +1,64 @@
+name: Smoke test Kynes release archive
+description: Verifies the staged release archive digest and runs the extracted kynes binary on its native target runner.
+
+inputs:
+  target:
+    description: Target triple of the archive being tested.
+    required: true
+  version:
+    description: Expected Kynes version string.
+    required: true
+  files-directory:
+    description: Directory holding the staged GitHub Release files and SHA256SUMS.
+    required: true
+  archive-directory:
+    description: Directory into which the target archive was extracted.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Verify staged archive checksum and extracted binary
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        VERSION: ${{ inputs.version }}
+        FILES_DIR: ${{ inputs.files-directory }}
+        ARCHIVE_DIR: ${{ inputs.archive-directory }}
+      run: |
+        set -euo pipefail
+        archive="kynes-${VERSION}-${TARGET}.tar.gz"
+        if [[ ! -f "$FILES_DIR/SHA256SUMS" ]]; then
+          echo "::error::Missing $FILES_DIR/SHA256SUMS."
+          exit 1
+        fi
+        (
+          cd "$FILES_DIR"
+          entry="$(awk -v name="$archive" '$2 == name { print }' SHA256SUMS)"
+          if [[ -z "$entry" ]] || [[ "$(printf '%s\n' "$entry" | wc -l)" -ne 1 ]]; then
+            echo "::error::SHA256SUMS must list ${archive} exactly once."
+            exit 1
+          fi
+          printf '%s\n' "$entry" | shasum -a 256 -c -
+        )
+        extracted="$ARCHIVE_DIR/kynes-${VERSION}-${TARGET}"
+        bin="$extracted/kynes"
+        if [[ ! -x "$bin" ]]; then
+          echo "::error::Extracted binary missing or not executable: $bin"
+          exit 1
+        fi
+        for meta in README.md LICENSE; do
+          if [[ ! -f "$extracted/$meta" ]]; then
+            echo "::error::Extracted archive is missing $meta."
+            exit 1
+          fi
+        done
+        actual_version="$("$bin" --version)"
+        if [[ "$actual_version" != "kynes ${VERSION}" ]]; then
+          echo "::error::Extracted binary reported '${actual_version}', expected 'kynes ${VERSION}'."
+          exit 1
+        fi
+        "$bin" skill | grep -q '^name: kynes$'
+        "$bin" request --help >/dev/null
+        "$bin" health --help >/dev/null

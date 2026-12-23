@@ -1,14 +1,24 @@
 name: Publish to wyrd.foo
 
-# A successful release run from a pushed release tag publishes the documentation in docs/user to wyrd.foo/docs/kynes. An operator can publish the documentation alone, for example after a docs-only kynes-docs@X.Y.Z release, with a manual run that names the tag. A push to main and a pull request publish nothing. Unlike the wyrd.foo contract's example, a push of a kynes-docs@ tag does not start a publish either: pushed beside a code tag, it would start before the release run has created the code tag's GitHub Release, and the publisher waits at most 10 minutes for it while Kynes's release runs take longer (11 and 14 minutes for 0.1.1 and 0.1.0). Following the release run lets wyrd.foo read the GitHub release it created.
+# Release hook (docs) called by release.yml for every release that carries kynes-docs (including kynes releases, since kynes-docs depends on kynes), after publish-github-release succeeds. An operator can also run this workflow by hand with a tag or commit ref. A push to main and a pull request publish nothing.
 on:
-  workflow_run:
-    workflows: [release]
-    types: [completed]
+  workflow_call:
+    inputs:
+      ref:
+        description: Tag or commit of kynes to publish the documentation from, such as kynes-docs@0.2.0
+        required: false
+        type: string
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID:
+        description: GitHub App ID for publishing documentation to wyrd-company/wyrd.foo
+        required: true
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY:
+        description: GitHub App private key for publishing documentation to wyrd-company/wyrd.foo
+        required: true
   workflow_dispatch:
     inputs:
       ref:
-        description: Tag or commit of kynes to publish the documentation from, such as kynes-docs@0.1.1
+        description: Tag or commit of kynes to publish the documentation from, such as kynes-docs@0.2.0
         required: true
         type: string
 
@@ -17,11 +27,9 @@ permissions:
 
 jobs:
   publish:
-    if: >-
-      github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)
     uses: wyrd-company/wyrd.foo/.github/workflows/publish-docs.yml@5b0c4d53299c778e83426e0946274ba715447f92  # v2
     with:
-      ref: ${{ inputs.ref || github.event.workflow_run.head_branch }}
+      ref: ${{ inputs.ref || github.ref_name }}
     secrets:
       WYRD_TOOLS_DOCS_PUBLISHER_APP_ID: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_APP_ID }}
       WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY }}

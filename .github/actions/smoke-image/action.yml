@@ -1,0 +1,48 @@
+name: Smoke test candidate Kynes container image
+description: Verifies the candidate multi-architecture manifest index, image metadata, health check definition and kynes binary execution by digest.
+
+inputs:
+  image:
+    description: Container image name.
+    required: true
+  digest:
+    description: Expected sha256 digest of the multi-architecture manifest index.
+    required: true
+  image-ref:
+    description: Immutable image@digest reference to pull and test.
+    required: true
+  version:
+    description: Expected Kynes version string.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Inspect manifest index and run candidate image by digest
+      shell: bash
+      env:
+        IMAGE_REF: ${{ inputs.image-ref }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        manifest="$(mktemp)"
+        trap 'rm -f "$manifest"' EXIT
+        docker buildx imagetools inspect --raw "$IMAGE_REF" >"$manifest"
+        jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]' "$manifest" >/dev/null
+        docker pull "$IMAGE_REF"
+        actual_version="$(docker run --rm "$IMAGE_REF" --version)"
+        if [[ "$actual_version" != "kynes ${VERSION}" ]]; then
+          echo "::error::Container image reported '${actual_version}', expected 'kynes ${VERSION}'."
+          exit 1
+        fi
+        user="$(docker image inspect "$IMAGE_REF" --format '{{.Config.User}}')"
+        if [[ "$user" != "nonroot" ]]; then
+          echo "::error::Container image user is '${user}', expected 'nonroot'."
+          exit 1
+        fi
+        source_label="$(docker image inspect "$IMAGE_REF" --format '{{index .Config.Labels "org.opencontainers.image.source"}}')"
+        if [[ "$source_label" != "https://github.com/${GITHUB_REPOSITORY}" ]]; then
+          echo "::error::Container image org.opencontainers.image.source is '${source_label}', expected 'https://github.com/${GITHUB_REPOSITORY}'."
+          exit 1
+        fi
+        docker image inspect "$IMAGE_REF" --format '{{json .Config.Healthcheck.Test}}' | jq -e '. == ["CMD", "/usr/local/bin/kynes", "health"]' >/dev/null

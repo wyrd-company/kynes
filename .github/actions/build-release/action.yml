@@ -1,0 +1,108 @@
+name: Build Kynes release archive
+description: Builds the embedded web interface and the kynes release binary for one target, verifies the binary and version metadata, and writes the target archive into output-directory.
+
+inputs:
+  target:
+    description: Target triple for this runner (for example, x86_64-unknown-linux-gnu).
+    required: true
+  output-directory:
+    description: Directory where the built tar.gz archive is written.
+    required: true
+  rehearsal:
+    description: Set to "true" during release rehearsal when no release tag or changelog entry is required.
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
+      with:
+        package_json_file: ui/package.json
+
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+      with:
+        node-version: 26
+        cache: pnpm
+        cache-dependency-path: ui/pnpm-lock.yaml
+
+    - name: Install the pinned Rust toolchain
+      shell: bash
+      run: rustup show active-toolchain || rustup toolchain install
+
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+
+    - name: Install web interface dependencies
+      shell: bash
+      working-directory: ui
+      run: pnpm install --frozen-lockfile
+
+    - name: Build the web interface (embedded into the binary)
+      shell: bash
+      working-directory: ui
+      run: pnpm build
+
+    - name: Build the kynes release binary
+      shell: bash
+      env:
+        CARGO_TERM_COLOR: always
+      run: cargo build --release --locked --bin kynes
+
+    - name: Verify version, target, lockfile and archive metadata
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        REHEARSAL: ${{ inputs.rehearsal }}
+      run: |
+        set -euo pipefail
+        version="$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "kynes") | .version')"
+        lock_version="$(awk '/^\[\[package\]\]/{p=0} /^name = "kynes"$/{p=1} p && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
+        if [[ "$lock_version" != "$version" ]]; then
+          echo "::error::Cargo.lock has kynes ${lock_version:-missing}, not Cargo.toml version ${version}."
+          exit 1
+        fi
+        actual_version="$(target/release/kynes --version)"
+        if [[ "$actual_version" != "kynes ${version}" ]]; then
+          echo "::error::Built binary reported '${actual_version}', expected 'kynes ${version}'."
+          exit 1
+        fi
+        host_target="$(rustc -vV | sed -n 's/^host: //p')"
+        if [[ "$host_target" != "$TARGET" ]]; then
+          echo "::error::Runner Rust host '${host_target}' does not match expected target '${TARGET}'."
+          exit 1
+        fi
+        target/release/kynes skill | grep -q '^name: kynes$'
+        if [[ "$REHEARSAL" != "true" ]]; then
+          if [[ ! -f CHANGELOG.md ]] || ! grep -qx "## ${version}" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## ${version}' section."
+            exit 1
+          fi
+        fi
+
+    - name: Record the newest glibc symbol the binary needs
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        set -euo pipefail
+        glibc="$(objdump -T target/release/kynes | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n1)"
+        echo "kynes for ${TARGET} needs ${glibc} or later." | tee -a "$GITHUB_STEP_SUMMARY"
+
+    - name: Package the release archive
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        OUTPUT_DIR: ${{ inputs.output-directory }}
+      run: |
+        set -euo pipefail
+        version="$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "kynes") | .version')"
+        name="kynes-${version}-${TARGET}"
+        staging="$(mktemp -d)"
+        trap 'rm -rf "$staging"' EXIT
+        mkdir -p "$staging/$name" "$OUTPUT_DIR"
+        cp target/release/kynes README.md LICENSE "$staging/$name/"
+        if [[ -f CHANGELOG.md ]]; then
+          cp CHANGELOG.md "$staging/$name/"
+        fi
+        tar -czf "$OUTPUT_DIR/$name.tar.gz" -C "$staging" "$name"

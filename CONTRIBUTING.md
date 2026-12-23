@@ -115,70 +115,36 @@ intentional add --release-unit kynes:minor --message "Say what the user can now 
 
 ## Making a release
 
-A release is an annotated tag `X.Y.Z`, without a `v`, that Intentional writes on the commit that applies the release. Pushing it starts `.github/workflows/release.yml`, which:
+Releases are automated by the [Intentional Release](https://intentional.foo/docs/release/) release chain rendered into `.github/workflows/` and `.github/actions/intentional-release/`.
 
-1. checks the tag: it runs `intentional check`, and `.github/scripts/release-tag.sh` refuses any tag that is not an Intentional release record of the `kynes` unit, or whose commit does not carry the version in `Cargo.toml` and `Cargo.lock` and a section for it in `CHANGELOG.md`; a baseline record releases nothing;
-2. runs everything CI's check job runs;
-3. builds `kynes` for Linux on x86_64 and aarch64 and for macOS on aarch64, each on a runner of its own architecture, and packs each into `kynes-X.Y.Z-<target>.tar.gz` with the README, the license and the changelog, beside its `.sha256` file;
-4. creates the GitHub release with those six files, and the changelog's section as its notes;
-5. builds the image for linux/amd64 and linux/arm64, each on its own architecture, and publishes `ghcr.io/wyrd-company/kynes` tagged `X.Y.Z`, `X.Y` and `latest`, then checks that all three name the same manifest with both architectures;
-6. writes `Formula/kynes.rb` with `.github/scripts/homebrew-formula.sh`, installs it with Homebrew from the run's own archives on Linux and macOS and runs its test, and then, once the GitHub release exists, commits it to [wyrd-company/homebrew-tools](https://github.com/wyrd-company/homebrew-tools).
+When CI (`.github/workflows/ci.yml`) succeeds on `main` and pending intents exist under `.intentional/intents/`, `.github/workflows/version.yml` runs automatically:
 
-The steps, from a clean checkout of `main` with every change for the release merged and CI green on it:
+1. applies the pending intents with `intentional apply`, runs `cargo update --workspace` so `Cargo.lock` matches `Cargo.toml`, and commits `chore(release): ...` directly to `main`;
+2. validates the release hooks (`.github/workflows/publish-docs.yml`) and tags the version commit with `intentional tag --plan` (`X.Y.Z` for `kynes`, `kynes-docs@X.Y.Z` for `kynes-docs`), atomically pushing the commit, tags and the `intentional-release/in-flight` mark;
+3. dispatches `.github/workflows/release.yml` at the tagged commit.
 
-1. **The first release only:** record the baseline that 0.1.0 starts from, on the current commit, where `Cargo.toml` and `docs/user/docs.yml` say `0.0.0`, and push it. The release workflow runs for `0.0.0` and stops at its first job, saying the tag is a baseline.
+`.github/workflows/release.yml` carries the tagged release through build, smoke testing, publication and documentation hooks:
 
-   ```sh
-   intentional tag --baseline
-   git push origin 0.0.0 kynes-docs@0.0.0
-   ```
+1. **Build and stage (`.github/workflows/build.yml`):** verifies the release record with `intentional verify`, builds native binaries on `ubuntu-24.04` (`x86_64-unknown-linux-gnu`), `ubuntu-24.04-arm` (`aarch64-unknown-linux-gnu`) and `macos-15` (`aarch64-apple-darwin`) via `.github/actions/build-release`, collects archives and writes `SHA256SUMS`, renders `Formula/kynes.rb` via `.github/actions/homebrew-formula`, builds and pushes the multi-architecture candidate container image (`linux/amd64`, `linux/arm64`) to `ghcr.io/wyrd-company/kynes:candidate-<commit>` via `.github/actions/build-image`, stages every artifact on a draft GitHub Release and attests build provenance for the staged files and candidate image digest.
+2. **Smoke test (`.github/workflows/smoke.yml`):** verifies downloaded staged files against the build's SHA-256 digests, extracts and runs each target binary via `.github/actions/smoke-release`, installs and tests the staged Homebrew formula from the staged archives on Linux and macOS, and pulls and tests the candidate container image by digest via `.github/actions/smoke-image`.
+3. **Publish:** publishes the draft GitHub Release (`.github/workflows/publish-github-release.yml`), promotes the verified candidate container image digest to `X.Y.Z`, `X.Y` and `latest` on GHCR (`.github/workflows/publish-ghcr.yml`), and, once the GitHub Release is live, pushes `Formula/kynes.rb` to [wyrd-company/homebrew-tools](https://github.com/wyrd-company/homebrew-tools) (`.github/workflows/publish-homebrew.yml`) and calls `.github/workflows/publish-docs.yml` with the `kynes-docs@X.Y.Z` tag to publish `docs/user/` to [wyrd.foo/docs/kynes](https://wyrd.foo/docs/kynes).
+4. **End:** clears the in-flight mark and dispatches `version.yml` if new intents landed on `main` while the release was running.
 
-2. Check the pending intents and the versions they give, then apply them. `intentional apply` writes the version into `Cargo.toml` and `docs/user/docs.yml`, writes `CHANGELOG.md` and `docs/user/CHANGELOG.md`, and removes the intents it used. It does not write `Cargo.lock`, so update it, or every `--locked` build of the release fails.
-
-   ```sh
-   intentional status && intentional check
-   intentional plan > release-plan.json
-   intentional apply
-   cargo update -w --offline
-   task check
-   ```
-
-3. Commit the result, the plan included, and open a pull request into `main` with only that commit. It changes release inputs, so the release workflow rehearses on it; wait for it and CI to be green. Merge it so that the commit itself lands on `main`, with a rebase or a fast-forward. Nothing else may merge into `main` between the plan and this merge: the plan records the commit it was made from, and `intentional tag --plan` refuses a release commit whose parent is another one. If `main` moved, close the pull request and start again from step 2 on the new `main`.
-
-   ```sh
-   git add -A && git commit -m "chore(release): $(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
-   ```
-
-4. On `main` at that commit, create the tags from the saved plan, check them, and push them. Push the tags by name, never from a branch other than `main`. The commands below are for 0.1.0; use the version step 2 gave.
-
-   ```sh
-   git switch main && git pull --ff-only
-   git log -1 --format=%s   # chore(release): 0.1.0
-   intentional tag --plan release-plan.json
-   intentional verify 0.1.0
-   git push origin 0.1.0 kynes-docs@0.1.0
-   ```
-
-5. Watch the run under **Actions → release**. When it is green, check the [GitHub release](https://github.com/wyrd-company/kynes/releases), `docker pull ghcr.io/wyrd-company/kynes:X.Y.Z`, and `brew install wyrd-company/tools/kynes` on a machine that has not installed it before. Run the `docker pull` without being logged in to `ghcr.io` (`docker logout ghcr.io` first), so that it proves the image is public.
-
-   When the release run is green, **Actions → Publish to wyrd.foo** (`.github/workflows/publish-docs.yml`) starts by itself and publishes `docs/user` from the release tag to [wyrd.foo/docs/kynes](https://wyrd.foo/docs/kynes). Check that the page shows the new docs version. To publish the documentation alone, for example after a release of `kynes-docs` without `kynes`, run that workflow by hand and give it the docs tag, such as `kynes-docs@0.1.1`.
-
-If a job fails for a passing reason, such as a runner or the network, rerun the failed jobs: the release step updates a release that already exists, the manifest step writes the same three tags again, and the formula step commits nothing when the formula is unchanged. The image jobs hand their digests to the manifest job in artifacts kept for one day, so after a day rerun both image jobs as well as the failed ones. If it fails because of the code or the workflow, including a refusal by the first job, rerunning cannot help: a rerun uses the workflow and the code of the tagged commit. Fix the cause in a pull request into `main` that also records a `patch` intent, and release that as the next version; never move or delete a tag that was pushed, and leave the failed version's changelog section as it is.
+To retry a failed release after a transient runner or network error, re-run the failed jobs of the `Release` workflow run: every publish step re-verifies digests and is idempotent. To abandon a broken in-flight release so a fix can land and cut the next version, run **Actions → Abandon release** (`.github/workflows/abandon.yml`) with its release tag; never move or delete a pushed tag. To publish documentation manually outside a release, run **Actions → Publish to wyrd.foo** with a tag or commit ref.
 
 ### What the release workflow needs
 
 | What | Used by | For this repository |
 |---|---|---|
-| `GITHUB_TOKEN` with `contents: write` | `github-release` | Given by the workflow's `permissions`. |
-| `GITHUB_TOKEN` with `packages: write` | `image`, `image-manifest` | Given by the workflow's `permissions`. The first push creates the package `ghcr.io/wyrd-company/kynes`, linked to this repository by the image's `org.opencontainers.image.source` label. The organisation is set so that a new package inherits its repository's visibility, so the package is public, as this repository is. After the first push, check that with an unauthenticated `docker pull`. |
-| `FORMULAE_PUBLISH_KEY`, an organisation secret | `homebrew` | A deploy key with write access to `wyrd-company/homebrew-tools`, which checks out the tap and pushes the formula. |
-| Runners `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15` | every job | GitHub's hosted runners, free for a public repository. The Linux binaries are built on Ubuntu 24.04 and need its glibc, 2.39, or later; each run's summary says which version they need. |
-| The `wyrd-company/intentional` action, 0.5.1 | `guard` | Downloads the `intentional` release from GitHub. |
-| `WYRD_TOOLS_DOCS_PUBLISHER_APP_ID` and `WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY`, organisation secrets | `Publish to wyrd.foo` | The GitHub App that commits the documentation to [wyrd-company/wyrd.foo](https://github.com/wyrd-company/wyrd.foo). Both must be available to this repository. |
+| `GITHUB_TOKEN` with `contents: write`, `packages: write`, `id-token: write`, `attestations: write`, `actions: write` | `version.yml`, `release.yml`, `build.yml`, `smoke.yml`, `publish-*.yml`, `abandon.yml` | Granted by each workflow's `permissions` block. Publishes the GitHub Release, attests build provenance, pushes and promotes `ghcr.io/wyrd-company/kynes`, and advances `main` and release tags. |
+| `FORMULAE_PUBLISH_KEY`, an organisation secret | `publish-homebrew.yml` | An SSH deploy key with write access to `wyrd-company/homebrew-tools`, which checks out the tap and pushes `Formula/kynes.rb`. |
+| `WYRD_TOOLS_DOCS_PUBLISHER_APP_ID` and `WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY`, organisation secrets | `publish-docs.yml` (called as the `docs` hook) | The GitHub App that commits the user documentation to [wyrd-company/wyrd.foo](https://github.com/wyrd-company/wyrd.foo). |
+| Runners `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15` and `ubuntu-latest` | `build.yml`, `smoke.yml`, `rehearse.yml`, `version.yml` | GitHub's hosted runners. The Linux release binaries are built on Ubuntu 24.04 and need glibc 2.39 or later; each build job's summary records the newest symbol required. |
+| Pinned `wyrd-company/intentional-cli` in `.github/actions/intentional/action.yml` | `intentional-release/install` | Verified against GitHub's release attestation before running. Renovate tracks stable `0.6.x` updates via `.github/intentional/renovate.json`. |
 
 ### Rehearsing a release
 
-A pull request that changes the release workflow, its scripts, the Dockerfile, the toolchain or a lockfile runs the release workflow as a rehearsal that publishes nothing. It builds the three binaries and both images, runs the images, and installs the formula with Homebrew from the run's own archives on Linux and macOS; it skips the GitHub release, the registry login and the tap. `task test:release` tests the scripts on their own: the formula, rendered from sample checksums and checked with `brew style` and `brew audit` when Homebrew is installed, and the tag guard against tags it makes in a scratch repository.
+`.github/workflows/rehearse.yml` runs on pull requests and `main` pushes that touch release inputs (`.intentional/**`, `Dockerfile`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `ui/package.json`, `ui/pnpm-lock.yaml`, `.github/scripts/**` or the release actions), every Monday, and on manual dispatch. It runs `.github/actions/build-release`, collects archives and `SHA256SUMS`, runs `.github/actions/smoke-release` on all three targets, renders `Formula/kynes.rb` via `.github/actions/homebrew-formula`, and installs and tests the formula with Homebrew on Linux and macOS without publishing anything. `task test:release` tests `.github/scripts/homebrew-formula.sh` (including `brew style` and `brew audit` when Homebrew is installed) and validates the release hooks locally.
 
 ## Checking dependencies for vulnerabilities
 

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Print the Homebrew formula of a release, from its archives' .sha256 files.
+# Print the Homebrew formula of a release, from the SHA256SUMS file that the
+# release chain's collect.sh writes alongside the release archives.
 #
-#   homebrew-formula.sh <version> <directory with the .sha256 files> [base URL]
+#   homebrew-formula.sh <version> <directory with SHA256SUMS> [base URL]
 #
 # The base URL defaults to the release's download URL on GitHub; a test passes
-# a file:// URL to install archives it built itself. Fails when a file is
-# missing or has no digest, so a partial release can't publish a formula that
-# points at nothing. Copied from Xolotl's homebrew-formula.sh.
+# a custom base URL when needed. Fails when SHA256SUMS or any archive entry is
+# missing, duplicated or malformed, so a partial release cannot publish a
+# formula that points at nothing.
 set -euo pipefail
 
 version=${1:?version}
@@ -18,11 +19,31 @@ base=${3:-https://github.com/wyrd-company/kynes/releases/download/$version}
   exit 1
 }
 
+sums="$dir/SHA256SUMS"
+if [[ ! -f "$sums" ]]; then
+  echo "missing checksum manifest: $sums" >&2
+  exit 1
+fi
+
 digest() {
-  local file="$dir/kynes-$version-$1.tar.gz.sha256" value
-  value=$(cut -d' ' -f1 "$file")
+  local archive="kynes-$version-$1.tar.gz"
+  local matches=() line value
+  while IFS= read -r line; do
+    if [[ "$line" == *"  "* && "${line#*  }" == "$archive" ]] || [[ "$line" == *" *"* && "${line#* \*}" == "$archive" ]]; then
+      matches+=("$line")
+    fi
+  done <"$sums"
+  if [[ ${#matches[@]} -eq 0 ]]; then
+    echo "missing SHA-256 digest for $archive in $sums" >&2
+    return 1
+  fi
+  if [[ ${#matches[@]} -gt 1 ]]; then
+    echo "duplicate SHA-256 digest for $archive in $sums" >&2
+    return 1
+  fi
+  value="${matches[0]%% *}"
   if [[ ! $value =~ ^[0-9a-f]{64}$ ]]; then
-    echo "no SHA-256 digest in $file" >&2
+    echo "no SHA-256 digest for $archive in $sums" >&2
     return 1
   fi
   printf '%s' "$value"
@@ -34,8 +55,7 @@ linux_intel=$(digest x86_64-unknown-linux-gnu)
 
 # The shape the tap's own check (brew test-bot --only-tap-syntax) accepts: the
 # macOS archive at the top level, since on_macos may not hold a url, and no
-# version line, since Homebrew reads it from the URL. Xolotl's script still
-# writes the older shape, which that check refuses.
+# version line, since Homebrew reads it from the URL.
 cat <<FORMULA
 class Kynes < Formula
   desc "Signed authority that operators grant to agents, who verify and delegate it"

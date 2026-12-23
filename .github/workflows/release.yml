@@ -1,425 +1,181 @@
-name: release
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+#
+# One run of this workflow carries a release on the standalone chain, from its
+# build to its end. version.yml starts it at the version tag of the release
+# unit named first in the release's plan, so every workflow it calls comes from
+# the tagged commit. Each job calls one step's workflow, and the plan decides
+# which jobs the release runs. To retry a failed release, re-run the run's
+# failed jobs: only they and the jobs after them run again, with the build
+# that was tested. To give up on a release, run abandon.yml with its version
+# tag.
+name: Release
 
-# Releases an Intentional release record: an annotated `X.Y.Z` tag (no `v`)
-# that `intentional tag --plan` created on the applied release commit. A
-# baseline record releases nothing, and any other tag is refused. CONTRIBUTING.md
-# says how a release is made.
-#
-# On a pull request that changes what a release builds, the same jobs run as a
-# rehearsal that publishes nothing: they build the binaries and the images,
-# install the formula from this run's archives, and skip every job and step
-# that writes to GitHub, GHCR or the tap.
-#
-# Copied from Xolotl's release workflow. CONTRIBUTING.md says where it differs.
 on:
-  push:
-    tags:
-      - "[0-9]+.[0-9]+.[0-9]+"
-  pull_request:
-    paths:
-      - .github/workflows/release.yml
-      - .github/scripts/**
-      - .intentional/**
-      - .dockerignore
-      - Dockerfile
-      - Cargo.toml
-      - Cargo.lock
-      - rust-toolchain.toml
-      - ui/package.json
-      - ui/pnpm-lock.yaml
+  workflow_dispatch:
+    inputs:
+      release:
+        description: The release's version tag, of the release unit named first in its plan. Run the workflow at that tag.
+        required: true
+        type: string
+      plan:
+        description: The release's plan, as JSON on one line, as version.yml passes it.
+        required: true
+        type: string
 
-permissions:
-  contents: read
-
+# One run of this workflow or of abandon.yml at a time, every re-run attempt
+# included. GitHub keeps up to 100 others waiting, in the order they arrived,
+# and cancels a new run beyond that.
 concurrency:
-  group: release-${{ github.ref }}
-  # Never cancel a release part way through; a newer push to a pull request replaces its rehearsal.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: intentional-release
+  cancel-in-progress: false
+  queue: max
 
-env:
-  CARGO_TERM_COLOR: always
-  IMAGE: ghcr.io/${{ github.repository }}
+permissions: {}
 
 jobs:
-  # Decides what this run does. build: build and check everything. publish: a
-  # real release, which also creates the GitHub release, pushes the image and
-  # commits the formula. version: the version the artifacts are named for.
-  guard:
-    runs-on: ubuntu-24.04
+  claim:
+    name: Claim the release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # creates and deletes the release's claim, a custom ref
     outputs:
-      build: ${{ steps.decide.outputs.build }}
-      publish: ${{ steps.decide.outputs.publish }}
-      version: ${{ steps.decide.outputs.version }}
+      claimed: ${{ steps.claim.outputs.claimed }}
+      tags: ${{ steps.claim.outputs.tags }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          fetch-tags: true
           persist-credentials: false
-      - name: Fetch the annotated tag object
-        if: github.event_name == 'push'
-        run: git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
-      - uses: wyrd-company/intentional@e1148dc0d515e9c0d34887a92b77d2c0da936ef3  # 0.5.1
-        if: github.event_name == 'push'
-        with:
-          command: check
-          intentional-version: 0.5.1
-      - name: Require an Intentional release record
-        if: github.event_name == 'push'
-        id: verify
+          sparse-checkout: .github/actions/intentional-release
+      - id: claim
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: .github/scripts/release-tag.sh
-      - name: Decide what this run does
-        id: decide
-        env:
-          RELEASE: ${{ steps.verify.outputs.release }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            [[ "$RELEASE" == true || "$RELEASE" == false ]]
-            build=$RELEASE publish=$RELEASE version=$GITHUB_REF_NAME
-          else
-            build=true publish=false version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          fi
-          printf 'build=%s\npublish=%s\nversion=%s\n' "$build" "$publish" "$version" | tee -a "$GITHUB_OUTPUT"
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          PLAN: ${{ inputs.plan }}
+        run: bash .github/actions/intentional-release/release/claim.sh "$RELEASE" "$PLAN"
 
-  # Everything CI's check job runs, on the tagged commit, which is the applied release commit and may not have been through a pull request.
-  test:
-    needs: guard
-    if: needs.guard.outputs.build == 'true'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
-        with:
-          package_json_file: ui/package.json
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
-        with:
-          node-version: 26
-          cache: pnpm
-          cache-dependency-path: ui/pnpm-lock.yaml
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
-      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e  # v2.2.0
-      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c  # v2.91.2
-        with:
-          tool: cargo-deny@0.22.3
-      - run: pipx install rumdl==0.4.2
-      - run: pipx install ryl==0.30.1
-      - run: task check
+  build:
+    needs: claim
+    if: needs.claim.outputs.claimed == 'true'
+    permissions:
+      contents: write # stages the files on the draft GitHub Release
+      id-token: write # attests the staged files' build provenance in a public repository
+      attestations: write
+      packages: write # pushes candidate images and OCI build provenance to GHCR
+    uses: ./.github/workflows/build.yml
+    with:
+      release: ${{ inputs.release }}
 
-  binary:
-    name: binary (${{ matrix.target }})
-    needs: [guard, test]
-    if: needs.guard.outputs.build == 'true'
-    # Named runner versions, not -latest, so the glibc the Linux binaries need is known: Ubuntu 24.04's, 2.39.
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-24.04
-          - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-24.04-arm
-          - target: aarch64-apple-darwin
-            runner: macos-15
-    env:
-      VERSION: ${{ needs.guard.outputs.version }}
-      TARGET: ${{ matrix.target }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
-        with:
-          package_json_file: ui/package.json
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
-        with:
-          node-version: 26
-          cache: pnpm
-          cache-dependency-path: ui/pnpm-lock.yaml
-      # rust-toolchain.toml pins the toolchain; install it before the cache keys on it.
-      - name: Install the pinned Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
-      - run: pnpm install --frozen-lockfile
-        working-directory: ui
-      - name: Build the web interface (embedded into the binary)
-        run: pnpm build
-        working-directory: ui
-      - run: cargo build --release --locked --bin kynes
-      - name: Check it runs, has the version and is for this target
-        run: |
-          [[ "$(target/release/kynes --version)" == "kynes ${VERSION}" ]]
-          [[ "$(rustc -vV | sed -n 's/^host: //p')" == "$TARGET" ]]
-          target/release/kynes skill | grep -q '^name: kynes$'
-      - name: Record the newest glibc symbol the binary needs
-        if: runner.os == 'Linux'
-        run: |
-          glibc=$(objdump -T target/release/kynes | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n1)
-          echo "kynes for ${TARGET} needs ${glibc} or later." | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Package
-        run: |
-          name="kynes-${VERSION}-${TARGET}"
-          mkdir "$name"
-          cp target/release/kynes README.md LICENSE "$name/"
-          # A release commit always has a changelog; release-tag.sh checks it. A rehearsal may not.
-          if [[ -f CHANGELOG.md ]]; then cp CHANGELOG.md "$name/"; fi
-          tar czf "$name.tar.gz" "$name"
-          shasum -a 256 "$name.tar.gz" >"$name.tar.gz.sha256"
-          shasum -a 256 -c "$name.tar.gz.sha256"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: kynes-${{ matrix.target }}
-          path: |
-            kynes-*.tar.gz
-            kynes-*.tar.gz.sha256
-          if-no-files-found: error
+  smoke-github-release:
+    needs: [claim, build]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).targets['github-release'].kind == 'github-release'
+    permissions:
+      contents: write # GitHub lists draft releases only to callers with push access.
+      packages: read # pulls candidate container images from GHCR for smoke testing.
+    uses: ./.github/workflows/smoke.yml
+    with:
+      release: ${{ inputs.release }}
+      step: "smoked:github-release"
+      staged: ${{ needs.build.outputs.staged }}
 
-  github-release:
-    needs: [guard, binary]
-    if: needs.guard.outputs.publish == 'true'
-    runs-on: ubuntu-24.04
+  smoke-homebrew:
+    needs: [claim, build]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).targets['homebrew'].kind == 'homebrew'
+    permissions:
+      contents: write # GitHub lists draft releases only to callers with push access.
+      packages: read # pulls candidate container images from GHCR for smoke testing.
+    uses: ./.github/workflows/smoke.yml
+    with:
+      release: ${{ inputs.release }}
+      step: "smoked:homebrew"
+      staged: ${{ needs.build.outputs.staged }}
+
+  smoke-ghcr:
+    needs: [claim, build]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).targets['ghcr'].kind == 'ghcr'
+    permissions:
+      contents: write # GitHub lists draft releases only to callers with push access.
+      packages: read # pulls candidate container images from GHCR for smoke testing.
+    uses: ./.github/workflows/smoke.yml
+    with:
+      release: ${{ inputs.release }}
+      step: "smoked:ghcr"
+      staged: ${{ needs.build.outputs.staged }}
+
+  publish-github-release:
+    needs: [claim, build, smoke-github-release, smoke-homebrew, smoke-ghcr]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).targets['github-release'].kind == 'github-release'
     permissions:
       contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          path: dist
-          pattern: kynes-*
-          merge-multiple: true
-      - name: Release notes from the changelog
-        run: |
-          awk -v h="## ${GITHUB_REF_NAME}" '$0==h{f=1;next} /^## /{f=0} f' CHANGELOG.md >release-notes.md
-          [[ -s release-notes.md ]]
-      - name: Require the three archives and their checksums
-        working-directory: dist
-        run: |
-          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin; do
-            shasum -a 256 -c "kynes-${GITHUB_REF_NAME}-${target}.tar.gz.sha256"
-          done
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60  # v3.0.5
-        with:
-          body_path: release-notes.md
-          fail_on_unmatched_files: true
-          files: |
-            dist/kynes-*.tar.gz
-            dist/kynes-*.tar.gz.sha256
+    uses: ./.github/workflows/publish-github-release.yml
+    with:
+      release: ${{ inputs.release }}
+      staged: ${{ needs.build.outputs.staged }}
 
-  # Installs the formula from this run's archives with Homebrew, on Linux and macOS, before any formula is published: the tap only ever gets a formula that installed and passed its test here.
-  homebrew-check:
-    name: homebrew-check (${{ matrix.runner }})
-    needs: [guard, binary]
-    if: needs.guard.outputs.build == 'true'
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      matrix:
-        runner: [ubuntu-24.04, macos-15]
-    env:
-      VERSION: ${{ needs.guard.outputs.version }}
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-      HOMEBREW_NO_INSTALL_CLEANUP: "1"
-      HOMEBREW_NO_ENV_HINTS: "1"
-      TAP: kynes-release-test/check
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          path: dist
-          pattern: kynes-*
-          merge-multiple: true
-      - name: Put Homebrew on the path
-        if: runner.os == 'Linux'
-        run: echo /home/linuxbrew/.linuxbrew/bin >>"$GITHUB_PATH"
-      # brew style and brew audit refuse a formula outside a tap, so the formula goes into a throwaway one.
-      - name: Check the formula as the tap's own checks do
-        run: |
-          brew --version
-          brew tap-new --no-git "$TAP"
-          formula="$(brew --repository "$TAP")/Formula/kynes.rb"
-          .github/scripts/homebrew-formula.sh "$VERSION" dist >"$formula"
-          cat "$formula"
-          brew trust --tap "$TAP" || echo "brew trust is not available in this Homebrew"
-          brew style --formula "$TAP/kynes"
-          brew audit --formula "$TAP/kynes"
-      - name: Install the formula from this run's archives and run its test
-        run: |
-          .github/scripts/homebrew-formula.sh "$VERSION" dist "file://${PWD}/dist" >"$(brew --repository "$TAP")/Formula/kynes.rb"
-          brew install "$TAP/kynes"
-          brew test "$TAP/kynes"
-          kynes --version
+  publish-homebrew:
+    needs: [claim, build, smoke-github-release, smoke-homebrew, smoke-ghcr, publish-github-release]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).targets['homebrew'].kind == 'homebrew'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-homebrew.yml
+    with:
+      release: ${{ inputs.release }}
+      staged: ${{ needs.build.outputs.staged }}
+    secrets:
+      FORMULAE_PUBLISH_KEY: ${{ secrets.FORMULAE_PUBLISH_KEY }}
 
-  # After the GitHub release, so that the formula never points at a missing archive.
-  homebrew:
-    needs: [guard, github-release, homebrew-check]
-    if: needs.guard.outputs.publish == 'true'
-    runs-on: ubuntu-24.04
-    env:
-      VERSION: ${{ needs.guard.outputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          path: dist
-          pattern: kynes-*
-          merge-multiple: true
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          repository: wyrd-company/homebrew-tools
-          ref: main
-          path: homebrew-tools
-          # Full history, so that a rebase onto a newer main replays only this commit.
-          fetch-depth: 0
-          ssh-key: ${{ secrets.FORMULAE_PUBLISH_KEY }}
-          persist-credentials: true  # The publish step pushes with this SSH key.
-      - name: Write the formula
-        run: .github/scripts/homebrew-formula.sh "$VERSION" dist >homebrew-tools/Formula/kynes.rb
-      - name: Publish the formula
-        working-directory: homebrew-tools
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add Formula/kynes.rb
-          # --cached also sees the first version of the formula.
-          if git diff --cached --quiet -- Formula/kynes.rb; then
-            echo "Formula already up to date."
-            exit 0
-          fi
-          git commit -m "kynes ${VERSION}"
-          # Another repository's release may push to the tap at the same time.
-          for attempt in 1 2 3; do
-            if git push origin HEAD:main; then exit 0; fi
-            sleep $((attempt * 10))
-            git fetch origin main
-            git rebase origin/main
-          done
-          echo "::error::could not push Formula/kynes.rb to wyrd-company/homebrew-tools"
-          exit 1
+  publish-ghcr:
+    needs: [claim, build, smoke-github-release, smoke-homebrew, smoke-ghcr]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).targets['ghcr'].kind == 'ghcr'
+    permissions:
+      contents: write
+      packages: write # tags the verified container digest on GHCR
+    uses: ./.github/workflows/publish-ghcr.yml
+    with:
+      release: ${{ inputs.release }}
+      staged: ${{ needs.build.outputs.staged }}
 
-  image:
-    name: image (${{ matrix.arch }})
-    needs: [guard, test]
-    if: needs.guard.outputs.build == 'true'
-    runs-on: ${{ matrix.runner }}
+  hook-docs:
+    needs: [claim, build, smoke-github-release, smoke-homebrew, smoke-ghcr, publish-github-release]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).hooks['docs'].release_unit == 'kynes-docs'
     permissions:
       contents: read
-      packages: write
-    strategy:
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    env:
-      PUBLISH: ${{ needs.guard.outputs.publish }}
-      VERSION: ${{ needs.guard.outputs.version }}
+    uses: ./.github/workflows/publish-docs.yml
+    with:
+      "ref": ${{ fromJSON(needs.claim.outputs.tags)['kynes-docs'] }}
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_APP_ID }}
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY }}
+
+  end:
+    name: End the release
+    needs: [claim, build, smoke-github-release, smoke-homebrew, smoke-ghcr, publish-github-release, publish-homebrew, publish-ghcr, hook-docs]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # deletes the in-flight mark and the release's claim
+      actions: write # starts version.yml for the next release
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
-        if: needs.guard.outputs.publish == 'true'
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      # The labels include org.opencontainers.image.source, which links the package to this repository.
-      - id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
-        with:
-          images: ${{ env.IMAGE }}
-      - id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
-        with:
-          context: .
-          platforms: linux/${{ matrix.arch }}
-          # A release pushes the image by digest; image-manifest tags it. A rehearsal loads it into this runner's Docker to run it.
-          outputs: ${{ needs.guard.outputs.publish == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=docker,name=kynes:rehearsal' }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=kynes-image-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=kynes-image-${{ matrix.arch }}
-      - name: Check the image runs
-        if: needs.guard.outputs.publish != 'true'
-        run: |
-          [[ "$(docker run --rm kynes:rehearsal --version)" == "kynes ${VERSION}" ]]
-          [[ "$(docker image inspect kynes:rehearsal --format '{{.Architecture}} {{.Config.User}}')" == "${{ matrix.arch }} nonroot" ]]
-          docker image inspect kynes:rehearsal --format '{{index .Config.Labels "org.opencontainers.image.source"}}' | grep -qx "https://github.com/${GITHUB_REPOSITORY}"
-      - name: Export the image digest
-        if: needs.guard.outputs.publish == 'true'
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          mkdir -p "${RUNNER_TEMP}/digests"
-          touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        if: needs.guard.outputs.publish == 'true'
-        with:
-          name: image-digest-${{ matrix.arch }}
-          path: ${{ runner.temp }}/digests/*
-          if-no-files-found: error
-          retention-days: 1
-
-  image-manifest:
-    needs: [guard, image]
-    if: needs.guard.outputs.publish == 'true'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          path: ${{ runner.temp }}/digests
-          pattern: image-digest-*
-          merge-multiple: true
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      # X.Y.Z, X.Y and latest, as docs/technical-designs/architecture.yml's distribution says.
-      - id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
-        with:
-          images: ${{ env.IMAGE }}
-          flavor: latest=false
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
-      - name: Publish the multi-architecture manifest
-        working-directory: ${{ runner.temp }}/digests
-        env:
-          TAGS: ${{ steps.meta.outputs.tags }}
-        run: |
-          tags=()
-          while IFS= read -r tag; do tags+=(--tag "$tag"); done <<<"$TAGS"
-          [[ $(grep -c . <<<"$TAGS") -eq 3 ]]
-          sources=()
-          for digest in *; do sources+=("${IMAGE}@sha256:${digest}"); done
-          [[ ${#sources[@]} -eq 2 ]]
-          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
-      - name: Inspect the published image
-        env:
-          TAGS: ${{ steps.meta.outputs.tags }}
-        run: |
-          expected_digest=
-          while IFS= read -r tag; do
-            docker buildx imagetools inspect "$tag" --raw >"${RUNNER_TEMP}/manifest.json"
-            jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]' "${RUNNER_TEMP}/manifest.json"
-            digest=$(sha256sum "${RUNNER_TEMP}/manifest.json" | cut -d ' ' -f1)
-            expected_digest=${expected_digest:-$digest}
-            [[ "$digest" == "$expected_digest" ]]
-            echo "${tag}@sha256:${digest} contains linux/amd64 and linux/arm64" | tee -a "$GITHUB_STEP_SUMMARY"
-          done <<<"$TAGS"
+          sparse-checkout: .github/actions/intentional-release
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash .github/actions/intentional-release/release/end.sh "$RELEASE" "$DEFAULT_BRANCH"

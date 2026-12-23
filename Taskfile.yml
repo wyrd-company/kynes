@@ -99,7 +99,7 @@ tasks:
           KYNES_TEST_OPENBAO_ADDR="$address" KYNES_TEST_OPENBAO_TOKEN=kynes-test-root cargo test --locked --test custody_openbao -- --ignored
 
   test:release:
-    desc: Test the release scripts, the formula and the tag guard, without publishing; checks the formula with brew style and brew audit when Homebrew is installed
+    desc: Test the release scripts, Homebrew formula rendering and release-chain hook validation without publishing; checks the formula with brew style and brew audit when Homebrew is installed
     cmds:
       - .github/scripts/test-release-scripts.sh
 

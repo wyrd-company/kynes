@@ -1,0 +1,50 @@
+{
+  "targets": {
+    "github-release": {
+      "kind": "github-release",
+      "release_unit": "kynes",
+      "follows": [],
+      "consumer_path": {}
+    },
+    "homebrew": {
+      "kind": "homebrew",
+      "release_unit": "kynes",
+      "follows": [
+        "github-release"
+      ],
+      "consumer_path": {
+        "path": "Formula/kynes.rb",
+        "repository": "wyrd-company/homebrew-tools"
+      }
+    },
+    "ghcr": {
+      "kind": "ghcr",
+      "release_unit": "kynes",
+      "follows": [],
+      "consumer_path": {
+        "image": "wyrd-company/kynes",
+        "registry": "ghcr.io"
+      }
+    }
+  },
+  "hooks": {
+    "docs": {
+      "release_unit": "kynes-docs",
+      "follows": [
+        "github-release"
+      ],
+      "tag_input": "ref"
+    }
+  },
+  "environments": [],
+  "workflows": {
+    "built": "build.yml",
+    "smoked:github-release": "smoke.yml",
+    "smoked:homebrew": "smoke.yml",
+    "smoked:ghcr": "smoke.yml",
+    "published:github-release": "publish-github-release.yml",
+    "published:homebrew": "publish-homebrew.yml",
+    "published:ghcr": "publish-ghcr.yml",
+    "ran:docs": "publish-docs.yml"
+  }
+}
