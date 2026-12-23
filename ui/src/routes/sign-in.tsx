@@ -60,7 +60,7 @@ export function SignIn({ refused, claim }: { refused?: string; claim?: string })
           href={REPORT_ISSUE_URL}
           target="_blank"
           rel="noopener noreferrer"
-          className="text-muted-foreground hover:text-foreground inline-flex min-h-8 items-center gap-1.5 text-sm underline-offset-4 hover:underline"
+          className="text-muted-foreground hover:text-foreground focus-visible:outline-ring inline-flex min-h-11 items-center gap-1.5 rounded-sm px-1 text-sm underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
         >
           Report an issue
           <ExternalLinkIcon aria-hidden className="size-3.5" />
