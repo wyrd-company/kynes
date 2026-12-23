@@ -34,6 +34,14 @@ pub(crate) struct PendingApproval {
     pub token: TokenRecord,
 }
 
+/// Result of looking up a cached post-sign approval waiting for persistence retry.
+pub(crate) enum PendingApprovalLookup {
+    None,
+    Matched(Box<PendingApproval>),
+    EditedMismatch,
+    OtherOperator,
+}
+
 /// Everything a request handler uses.
 pub struct Service {
     store: Store,
@@ -103,12 +111,18 @@ impl Service {
         self.pending_approvals.lock().unwrap_or_else(|poison| poison.into_inner()).insert(request_id, pending);
     }
 
-    pub(crate) fn take_pending_approval(&self, request_id: &str, operator: &str) -> Option<PendingApproval> {
+    pub(crate) fn take_pending_approval(&self, request_id: &str, operator: &str, final_request: &str) -> PendingApprovalLookup {
         let mut guard = self.pending_approvals.lock().unwrap_or_else(|poison| poison.into_inner());
-        if guard.get(request_id).is_some_and(|pending| pending.operator == operator) {
-            return guard.remove(request_id);
+        let Some(existing) = guard.get(request_id) else {
+            return PendingApprovalLookup::None;
+        };
+        if existing.operator != operator {
+            return PendingApprovalLookup::OtherOperator;
         }
-        None
+        if existing.final_request != final_request {
+            return PendingApprovalLookup::EditedMismatch;
+        }
+        PendingApprovalLookup::Matched(Box::new(guard.remove(request_id).expect("checked present")))
     }
 }
 

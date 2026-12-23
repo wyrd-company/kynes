@@ -1024,10 +1024,70 @@ async fn failure_before_signing_allows_retry_and_failure_after_signing_never_re_
         conn.execute_batch("DROP TRIGGER fail_token_insert;").unwrap();
     }
 
-    let persisted = harness.post(&format!("/api/token-requests/{id2}/approve"), &alice, proposed).await;
+    // Narrowing the grants on retry must be refused rather than returning the broader already-signed token.
+    let narrowed = json!({
+        "label": "Kynes release night",
+        "subject": { "kind": "t3-thread", "id": "lead-thread" },
+        "operator-choice": { "delegable": true },
+        "grants": [{ "name": "merge", "value": "wyrd-company/kynes", "delegable": true }],
+        "directives": ["Do not merge until CI is green"],
+        "expires-at": "2026-12-17T08:00:00Z"
+    });
+    let edited_retry = harness.post(&format!("/api/token-requests/{id2}/approve"), &alice, narrowed).await;
+    assert_eq!((edited_retry.status, edited_retry.code()), (StatusCode::CONFLICT, "request-already-decided"), "{}", edited_retry.text);
+    assert_eq!(custody.sign_calls.load(Ordering::SeqCst), calls_before + 1, "edited retry must not re-sign");
+
+    // Retrying with the exact original terms finishes persisting the already-signed token with no extra sign call.
+    let persisted = harness.post(&format!("/api/token-requests/{id2}/approve"), &alice, proposed.clone()).await;
     assert_eq!(persisted.status, StatusCode::CREATED, "{}", persisted.text);
     assert_eq!(custody.sign_calls.load(Ordering::SeqCst), calls_before + 1, "retry must not re-sign");
     assert_eq!(harness.get("/api/tokens?state=all", Some(&alice)).await.body["tokens"].as_array().unwrap().len(), 2);
+
+    // Stage 3: post-sign storage failure followed by a full service restart keeps the uncertain/signed claim closed
+    // so retrying after restart returns 409 and never invokes custody.sign a second time.
+    let submit3 = Request::post("/api/public/token-requests")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(proposed.to_string()))
+        .unwrap();
+    let id3 = harness.send(submit3, Some(&proposed)).await.body["id"].as_str().unwrap().to_owned();
+    let calls_before_restart = custody.sign_calls.load(Ordering::SeqCst);
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TRIGGER fail_token_insert BEFORE INSERT ON tokens BEGIN SELECT RAISE(ABORT, 'disk full'); END;")
+            .unwrap();
+    }
+    let failed_before_restart = harness.post(&format!("/api/token-requests/{id3}/approve"), &alice, proposed.clone()).await;
+    assert_eq!((failed_before_restart.status, failed_before_restart.code()), (StatusCode::SERVICE_UNAVAILABLE, "storage-unavailable"));
+    assert_eq!(custody.sign_calls.load(Ordering::SeqCst), calls_before_restart + 1);
+
+    // Simulate service restart: drop router and service (releasing kynes.lock), drop trigger, and reopen the same state dir.
+    let state_dir = harness.state_dir;
+    drop(harness.router);
+    drop(harness.service);
+    {
+        let conn = rusqlite::Connection::open(state_dir.path().join(FILE_NAME)).unwrap();
+        conn.execute_batch("DROP TRIGGER fail_token_insert;").unwrap();
+    }
+    let reopened_store = Store::open(state_dir.path()).unwrap();
+    let clock2 = Arc::new(Mutex::new(datetime!(2026-12-16 08:00 UTC)));
+    let read2 = clock2.clone();
+    let service2 = Arc::new(
+        Service::new(reopened_store, custody.clone(), Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap()))
+            .with_clock(Arc::new(move || *read2.lock().unwrap())),
+    );
+    let restarted = Harness {
+        router: router(service2.clone()),
+        service: service2,
+        custody: Arc::new(Memory::new()),
+        clock: clock2,
+        openapi: OpenApi::load(),
+        state_dir,
+    };
+
+    assert_eq!(restarted.get("/api/token-requests", Some(&alice)).await.body["requests"].as_array().unwrap().len(), 0);
+    let after_restart = restarted.post(&format!("/api/token-requests/{id3}/approve"), &alice, proposed).await;
+    assert_eq!((after_restart.status, after_restart.code()), (StatusCode::CONFLICT, "request-already-decided"), "{}", after_restart.text);
+    assert_eq!(custody.sign_calls.load(Ordering::SeqCst), calls_before_restart + 1, "restart must never trigger a second sign");
 }
 
 #[tokio::test]

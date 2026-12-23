@@ -643,7 +643,9 @@ fn already_decided(status: &str, decided_by: Option<&str>, caller: &str) -> ApiE
         match status {
             "approved" => "This token request has already been approved and issued.",
             "denied" => "This token request has already been denied.",
-            "issuing" => "This token request is already being approved by another request.",
+            "issuing" => {
+                "This token request is already being approved or could not finish saving after signing; it cannot be signed again."
+            }
             _ => "This token request has already been decided.",
         }
     } else {
@@ -705,8 +707,17 @@ async fn approve_token_request(
 
     // Run claim, signing, and persistence inside a detached task so a client disconnect cannot strand a claimed request.
     let task = tokio::spawn(async move {
-        if let Some(pending) = service.take_pending_approval(&id, &operator) {
-            return persist_approval(&service, &id, pending).await;
+        match service.take_pending_approval(&id, &operator, &stored) {
+            super::PendingApprovalLookup::Matched(pending) => return persist_approval(&service, &id, *pending).await,
+            super::PendingApprovalLookup::EditedMismatch => {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "request-already-decided",
+                    "This token request was already signed with different terms before saving failed; retry with the original terms to finish saving it, or submit a new request.",
+                ));
+            }
+            super::PendingApprovalLookup::OtherOperator => return Err(already_decided("issuing", None, &operator)),
+            super::PendingApprovalLookup::None => {}
         }
         match service.store().claim_token_request(&id, &operator).await? {
             ClaimOutcome::Claimed => {}

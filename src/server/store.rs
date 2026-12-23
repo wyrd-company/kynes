@@ -577,7 +577,7 @@ fn write_grant_names(connection: &Connection, names: &[impl AsRef<str>]) -> rusq
     Ok(())
 }
 
-/// Creates the schema in a new database, upgrades schema version 1 to 2, resets any interrupted `issuing` claim, refuses unknown schema versions, and proves the database can be written.
+/// Creates the schema in a new database, upgrades schema version 1 to 2, refuses unknown schema versions, and proves the database can be written.
 fn prepare(connection: &mut Connection) -> Result<(), String> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
     let version: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(|error| error.to_string())?;
@@ -595,10 +595,8 @@ fn prepare(connection: &mut Connection) -> Result<(), String> {
             transaction.execute_batch(TOKEN_REQUESTS_SCHEMA).map_err(|error| error.to_string())?;
         }
         SCHEMA_VERSION => {
-            // If the process stopped while a request was claimed for signing (before committing a token), restore it to pending.
-            transaction
-                .execute("UPDATE token_requests SET status = 'pending', decided_by = NULL WHERE status = 'issuing'", [])
-                .map_err(|error| error.to_string())?;
+            // Leave any `issuing` rows in place across restarts: an interrupted claim may already have been signed by custody,
+            // so automatically reopening it to `pending` could allow a second signature for the same request.
         }
         other => return Err(format!("{FILE_NAME} has schema version {other}, which this version of Kynes does not read")),
     }
@@ -799,14 +797,18 @@ mod tests {
             ClaimOutcome::AlreadyDecided { status: "issuing".to_owned(), decided_by: Some("alice".to_owned()) }
         );
 
-        // Reopening after the owning store stops recovers an interrupted issuing claim back to pending.
+        // Reopening after the owning store stops keeps an interrupted issuing claim closed so restart cannot cause a second signature.
         drop(store);
         let store = Store::open(&dir.path().join("state")).unwrap();
-        assert_eq!(store.token_request("alice", "req1").await.unwrap().unwrap().status, "pending");
+        assert_eq!(
+            store.claim_token_request("req1", "alice").await.unwrap(),
+            ClaimOutcome::AlreadyDecided { status: "issuing".to_owned(), decided_by: Some("alice".to_owned()) }
+        );
+        assert_eq!(store.token_request("alice", "req1").await.unwrap(), None);
 
-        // Releasing a claim returns it to pending; completing approval atomically stores the token.
-        assert_eq!(store.claim_token_request("req1", "alice").await.unwrap(), ClaimOutcome::Claimed);
+        // Explicit release (used only for known pre-sign failures) returns a claim to pending; completing approval atomically stores the token.
         store.release_token_request_claim("req1", "alice").await.unwrap();
+        assert_eq!(store.token_request("alice", "req1").await.unwrap().unwrap().status, "pending");
         assert_eq!(store.claim_token_request("req1", "alice").await.unwrap(), ClaimOutcome::Claimed);
         let approved = store
             .complete_token_request_approval("req1", "alice", 20, "{}".to_owned(), token("t1", "alice", 20, None))
