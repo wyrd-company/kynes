@@ -1090,13 +1090,49 @@ async fn failure_before_signing_allows_retry_and_failure_after_signing_never_re_
     assert_eq!(custody.sign_calls.load(Ordering::SeqCst), calls_before_restart + 1, "restart must never trigger a second sign");
 }
 
+/// A custody wrapper that pauses inside `sign` on an explicit barrier so disconnect tests are deterministic.
+struct BarrierCustody {
+    inner: Memory,
+    sign_calls: AtomicUsize,
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl Custody for BarrierCustody {
+    fn create<'a>(&'a self, operator: &'a str) -> BoxFuture<'a, Result<PublicKey, CustodyError>> {
+        self.inner.create(operator)
+    }
+
+    fn sign<'a>(&'a self, operator: &'a str, request: &'a TokenRequest, now: OffsetDateTime) -> BoxFuture<'a, Result<Token, SignError>> {
+        self.sign_calls.fetch_add(1, Ordering::SeqCst);
+        let entered = self.entered.clone();
+        let release = self.release.clone();
+        Box::pin(async move {
+            entered.notify_one();
+            release.notified().await;
+            self.inner.sign(operator, request, now).await
+        })
+    }
+
+    fn check(&self) -> BoxFuture<'_, Result<(), CustodyError>> {
+        self.inner.check()
+    }
+}
+
 #[tokio::test]
 async fn client_disconnect_during_signing_completes_without_stranding_request() {
     use tokio::io::AsyncWriteExt;
 
     let state_dir = tempfile::tempdir().unwrap();
     let store = Store::open(state_dir.path()).unwrap();
-    let custody = Arc::new(DelayedCountingCustody { inner: Memory::new(), sign_calls: AtomicUsize::new(0) });
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let custody = Arc::new(BarrierCustody {
+        inner: Memory::new(),
+        sign_calls: AtomicUsize::new(0),
+        entered: entered.clone(),
+        release: release.clone(),
+    });
     let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap());
     let clock = Arc::new(Mutex::new(datetime!(2026-12-16 08:00 UTC)));
     let read = clock.clone();
@@ -1119,7 +1155,7 @@ async fn client_disconnect_during_signing_completes_without_stranding_request() 
         .unwrap();
     let id = harness.send(submit, Some(&proposed)).await.body["id"].as_str().unwrap().to_owned();
 
-    // Serve over real TCP, send the approve request, wait until signing begins, then drop the TCP socket.
+    // Serve over real TCP, send the approve request, wait until signing begins, then drop the TCP socket while signing is paused.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -1136,21 +1172,23 @@ async fn client_disconnect_during_signing_completes_without_stranding_request() 
     stream.write_all(raw_request.as_bytes()).await.unwrap();
     stream.flush().await.unwrap();
 
-    for _ in 0..50 {
-        if custody.sign_calls.load(Ordering::SeqCst) == 1 {
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified()).await.expect("approval entered signing");
+    assert_eq!(custody.sign_calls.load(Ordering::SeqCst), 1);
+    drop(stream);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    release.notify_one();
+
+    // Poll with a generous bound for the detached approval task to finish signing and committing.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let detail = harness.get(&format!("/api/token-requests/{id}"), Some(&alice)).await;
+        if detail.status == StatusCode::OK {
+            assert_eq!(detail.body["status"], "approved");
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        assert!(tokio::time::Instant::now() < deadline, "request was stranded in issuing: {}", detail.text);
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert_eq!(custody.sign_calls.load(Ordering::SeqCst), 1, "approval entered signing");
-    drop(stream);
-
-    // Wait for the detached approval task to finish signing and committing.
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     server.abort();
-
-    let detail = harness.get(&format!("/api/token-requests/{id}"), Some(&alice)).await;
-    assert_eq!(detail.status, StatusCode::OK, "request must not be stranded in issuing: {}", detail.text);
-    assert_eq!(detail.body["status"], "approved");
     assert_eq!(harness.get("/api/tokens?state=all", Some(&alice)).await.body["tokens"].as_array().unwrap().len(), 1);
 }
