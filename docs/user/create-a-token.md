@@ -4,7 +4,7 @@ product: kynes
 order: 5
 ---
 
-Sign a token for one agent thread or workflow in the Kynes web interface, hand it over, and revoke it when the work is done. You need an account on your organisation's sign-in provider that carries your operator handle; [Run the service](run-the-service.md) covers setting that up.
+Sign a token for one agent thread or workflow in the Kynes web interface, hand it over, and revoke it when the work is done. You need an account on your organisation's sign-in provider that carries your operator handle; [Run the service](run-the-service.md) covers setting that up. To review a token proposal an agent submitted with `kynes request`, see [Request a token](request-a-token.md).
 
 ## Sign in and create your keypair
 

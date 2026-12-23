@@ -87,15 +87,40 @@ The container runs `kynes serve` as a user that is not root. At start-up the ser
 
 ## Check that it runs
 
-The service answers `/healthz` with `{"status":"ok"}`, and lists the operators that have a keypair, without sign-in:
+The service answers `/healthz` with `{"status":"ok"}` when both its SQLite database and OpenBao are reachable (returning `503` if either is unavailable), and lists the operators that have a keypair without sign-in:
 
 ```sh
 curl -fsS https://kynes.example.com/healthz
 curl -fsS https://kynes.example.com/api/public/operators
 ```
 
+The container image also defines a Docker `HEALTHCHECK` that runs `kynes health` against the local listener, so `docker ps` and container orchestrators report its health directly.
+
 Then open the public URL in a browser and sign in, as [Create and revoke a token](create-a-token.md) describes. The command line on agents' machines points at the same URL, as [Install Kynes](install.md#point-it-at-your-service) describes.
 
 ## Upgrade
 
-Pull the new image and start the container again with the same volume or directory. The keypairs live in OpenBao and the tokens in `/data`, so both survive.
+Each release publishes three image tags to GitHub Container Registry: the exact version (`ghcr.io/wyrd-company/kynes:X.Y.Z`), the minor line (`ghcr.io/wyrd-company/kynes:X.Y`), and `ghcr.io/wyrd-company/kynes:latest`. Pin to `:X.Y.Z` for controlled rollouts or `:X.Y` to follow patch releases.
+
+To upgrade the service container, pull the target tag, stop and remove the running container, and start a new one mounted to the same configuration, secrets and `/data` volume or host directory:
+
+```sh
+docker pull ghcr.io/wyrd-company/kynes:0.2.0
+docker stop kynes
+docker rm kynes
+docker run -d --name kynes \
+  -p 8080:8080 \
+  -v "$PWD/server.yml:/etc/kynes/server.yml:ro" \
+  -v "$PWD/secrets:/run/secrets:ro" \
+  -v kynes-data:/data \
+  ghcr.io/wyrd-company/kynes:0.2.0
+```
+
+Replace `0.2.0` with the version you are upgrading to. Operators' private keys live in OpenBao, and the tokens, requests and grant names live in `/data/kynes.db` (upgraded automatically on start-up), so both survive the container replacement. Check `/healthz` or `docker inspect --format '{{.State.Health.Status}}' kynes` once it starts.
+
+Upgrade the command line on agent machines with Homebrew, and re-export the bundled skill if your agents keep a copy:
+
+```sh
+brew upgrade wyrd-company/tools/kynes
+kynes skill > ~/.claude/skills/kynes/SKILL.md
+```

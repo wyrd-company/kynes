@@ -20,7 +20,7 @@ A token is written `kynes.<operator>.<biscuit>` and holds no whitespace, so it s
 
 ## Signing, delegating and verifying
 
-The operator signs in to the Kynes service, creates a keypair once, and signs each token in the web interface. The private key stays in OpenBao, and only the service uses it.
+The operator signs in to the Kynes service, creates a keypair once, and signs each token in the web interface. An agent can also propose a token with `kynes request`, creating a pending request that an operator reviews, edits, signs or denies in the web interface; a request grants no authority until signed. The private key stays in OpenBao, and only the service uses it.
 
 A holder delegates with `kynes attenuate`. It appends a block that names the holder and the recipient and keeps a subset of the grants the holder may pass on. It may add directives and shorten the time to live. It cannot add a grant, lengthen the time to live, or remove a directive, so authority only narrows as it travels. A holder may also seal the token, after which no one can delegate it further.
 
@@ -30,7 +30,7 @@ Tokens are [Eclipse Biscuit](https://www.biscuitsec.org) tokens. Biscuit provide
 
 ## A token is evidence
 
-A token records what the operator granted. It enforces nothing: no tool or service refuses an action because a token is missing or invalid, and none allows one because a token is present. The agents that hold a token act on it, and the [skill](install.md#give-your-agents-the-skill) that ships with `kynes` tells them how: a token that verifies is the operator's word however it reached them, a grant it does not hold is declined, and its directives bind them.
+A token records what the operator granted. Kynes itself enforces nothing: a token does not unlock or block an action on its own, though an external tool (such as a workspace's Git shim) may check a token before it acts. Everywhere else, the agents that hold a token act on it, and the [skill](install.md#give-your-agents-the-skill) that ships with `kynes` tells them how: a token that verifies is the operator's word however it reached them, a grant it does not hold is declined, and its directives bind them.
 
 A token adds authority and removes no rule. The holder's task, its instructions and the rules of the repository it works in still apply.
 
@@ -45,5 +45,5 @@ The operator sees their live tokens in the web interface and can revoke any of t
 ## Where to go next
 
 - [Getting started](getting-started.md) walks one token from the operator to two agent threads and back.
-- [Verify a token](verify-a-token.md) and [Delegate a token](delegate-a-token.md) cover the holder's side.
+- [Verify a token](verify-a-token.md), [Delegate a token](delegate-a-token.md) and [Request a token](request-a-token.md) cover the holder's side.
 - [Run the service](run-the-service.md) covers the operator's side.

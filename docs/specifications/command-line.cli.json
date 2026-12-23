@@ -1256,7 +1256,7 @@
           }
         },
         {
-          "description": "[server: KYNES_VAULT_AUTH_MODE]",
+          "description": "How Kynes authenticates to OpenBao: `none` for a peer-authenticated Unix socket, `token` for a static token, or `approle` for an AppRole login [server: KYNES_VAULT_AUTH_MODE]",
           "env-vars": [
             "KYNES_VAULT_AUTH_MODE"
           ],
@@ -1336,7 +1336,7 @@
           }
         },
         {
-          "description": "[server: KYNES_VAULT_AUTH_ROLE_ID]",
+          "description": "The AppRole role id registered in OpenBao [server: KYNES_VAULT_AUTH_ROLE_ID]",
           "env-vars": [
             "KYNES_VAULT_AUTH_ROLE_ID"
           ],
@@ -2083,7 +2083,7 @@
               }
             },
             {
-              "description": "[server: KYNES_VAULT_AUTH_MODE]",
+              "description": "How Kynes authenticates to OpenBao: `none` for a peer-authenticated Unix socket, `token` for a static token, or `approle` for an AppRole login [server: KYNES_VAULT_AUTH_MODE]",
               "env-vars": [
                 "KYNES_VAULT_AUTH_MODE"
               ],
@@ -2163,7 +2163,7 @@
               }
             },
             {
-              "description": "[server: KYNES_VAULT_AUTH_ROLE_ID]",
+              "description": "The AppRole role id registered in OpenBao [server: KYNES_VAULT_AUTH_ROLE_ID]",
               "env-vars": [
                 "KYNES_VAULT_AUTH_ROLE_ID"
               ],
@@ -2836,7 +2836,7 @@
               }
             },
             {
-              "description": "[server: KYNES_VAULT_AUTH_MODE]",
+              "description": "How Kynes authenticates to OpenBao: `none` for a peer-authenticated Unix socket, `token` for a static token, or `approle` for an AppRole login [server: KYNES_VAULT_AUTH_MODE]",
               "env-vars": [
                 "KYNES_VAULT_AUTH_MODE"
               ],
@@ -2916,7 +2916,7 @@
               }
             },
             {
-              "description": "[server: KYNES_VAULT_AUTH_ROLE_ID]",
+              "description": "The AppRole role id registered in OpenBao [server: KYNES_VAULT_AUTH_ROLE_ID]",
               "env-vars": [
                 "KYNES_VAULT_AUTH_ROLE_ID"
               ],

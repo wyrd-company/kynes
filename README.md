@@ -16,11 +16,13 @@ In the recording, a T3 Code thread verifies the token its operator signed, deleg
 
 ## Installation
 
-The command line, which agents run to verify and delegate tokens, installs with Homebrew on macOS and Linux:
+The command line, which agents run to verify, delegate and request tokens, installs with Homebrew on Linux (x86_64 or aarch64) and macOS on Apple silicon:
 
 ```sh
 brew install wyrd-company/tools/kynes
 ```
+
+The macOS formula and release archive target Apple silicon (`aarch64-apple-darwin`) only.
 
 The service, which operators sign tokens in, runs from its container image, with its state on a volume at `/data`:
 
@@ -65,12 +67,13 @@ The [documentation](https://wyrd.foo/docs/kynes) covers the rest: [getting start
 ## Features
 
 - An operator signs in, creates a keypair and signs a token for one subject, with grants, directives and an optional time to live.
+- An agent submits a token request from the command line (`kynes request`), and an operator reviews, edits, approves and signs, or denies it in the web interface.
 - Any holder delegates a token by keeping a subset of its grants, and never adds to what it received.
 - Anyone verifies a token with the operator's public key alone, and reads who granted what to whom.
 - An operator sees their live tokens and revokes one, together with every token delegated from it.
 - One binary is both the service and the command-line tool. A skill that ships with it tells an agent what a valid token means.
 
-A token is evidence and enforces nothing: [How a Kynes token carries authority](docs/user/overview.md) explains the model.
+Kynes itself enforces nothing—a token is evidence that agents act on and external tools may check: [How a Kynes token carries authority](docs/user/overview.md) explains the model.
 
 ## Credits
 

@@ -28,6 +28,7 @@ products:
     category: Agent Tooling
     highlights:
       - Sign a token for one T3 Code thread, Dagu workflow or run, with grants, directives and a time to live.
+      - Submit token requests from the command line for an operator to review, edit, sign or deny in the web interface.
       - Verify a token with the operator's public key alone, and read who granted what to whom in plain sentences.
       - Delegate by keeping a subset of the grants you may pass on; a delegation never adds to what it received.
       - See your live tokens and revoke one together with every token delegated from it.
@@ -51,7 +52,7 @@ products:
           - group: Tutorials
             pages: [getting-started]
           - group: How-to guides
-            pages: [install, verify-a-token, delegate-a-token, create-a-token]
+            pages: [install, verify-a-token, delegate-a-token, request-a-token, create-a-token]
           - group: Explanation
             pages: [overview]
       - section: Administration

@@ -1,12 +1,12 @@
 ---
 name: kynes
 description: >-
-  Use when you are given a Kynes token (text starting `kynes.`), when you are asked to act on authority an operator granted, or when you pass part of that authority to another thread or workflow. Covers what a valid token means, verifying one, grants and directives, what to do when a grant is not held or a token is invalid, and delegating to a T3 Code thread or a Dagu workflow. Not for running the Kynes service or creating tokens, which an operator does in its web interface.
+  Use when you are given a Kynes token (text starting `kynes.`), when you are asked to act on authority an operator granted, when you request a token from an operator, or when you pass part of that authority to another thread or workflow. Covers what a valid token means, verifying one, grants and directives, what to do when a grant is not held or a token is invalid, requesting a token, and delegating to a T3 Code thread or a Dagu workflow. Not for running the Kynes service or signing tokens, which an operator does in its web interface.
 ---
 
 A Kynes token is an operator's signed statement of what one thread or workflow may do on their behalf. It names the operator, the holder it was issued to, each grant (an authority such as `merge` for `wyrd-company/kynes`), and each directive (a rule in prose). Any holder can pass on a narrower copy. `kynes verify` checks the signature against the operator's public key and tells you, in plain sentences, what the token says.
 
-A token is evidence of what the operator granted. It enforces nothing: no tool or service refuses an action because a token is missing, and none allows one because a token is present. You are the one who acts on it, so the rules below are how you act.
+A token is evidence of what the operator granted. Kynes itself enforces nothing: a token does not unlock or block an action on its own, though an external tool (such as a workspace's Git shim) may check a token before it acts. Everywhere else, you are the one who acts on it, so the rules below are how you act.
 
 ## Verify every token you are given
 
@@ -31,7 +31,7 @@ Act on the exit code:
 | `0` | The token is valid, you hold it, and every grant you asked about is held. When the first line says `Whether you hold it was not checked`, no identity was detected and you do not yet know that you hold it. | Act on its grants as the operator's word, within its directives. When the holder was not checked, verify again with `--as` and your identity; until that exits `0` too, act on none of it. |
 | `4` | The token is valid, and a grant you asked about is not held. Standard error names each one. | Do the work the held grants cover. Decline the part that needs the missing grant, and say which grant it needs. |
 | `1` | The token is invalid. The first line gives the reason: `expired`, `revoked`, `not-holder`, `bad-signature`, `unknown-operator`, `broken-chain`, `malformed` or `unsupported-version`. | Act on none of it. Tell whoever gave it to you the reason. For `not-holder`, send them the output of `kynes whoami` so they can delegate to you. |
-| `3` | The check could not be made: the service did not answer, or the operator's key is not pinned for `--offline`. | Treat the token as unverified and act on none of it. Retry; if the service still does not answer, report that you could not verify the token. |
+| `3` | The check could not be made: the service did not answer, or the operator's key is not pinned for `--offline`. | Treat the token as unverified and act on none of it. Retry with a bounded limit (for example up to three attempts with short backoff in an unattended step); if the service still does not answer, stop and report that you could not verify the token. |
 | `2` | The command line or the client configuration is wrong. | Fix the command or the configuration from the message, then verify again. |
 
 When `kynes` is not installed, you cannot verify a token: say so, and act on none of it until you can.
@@ -78,6 +78,18 @@ You can pass on a grant only when you hold it and it is marked "may be passed on
 2. Run `kynes attenuate --to t3-thread:<its thread id>`, with the id the thread tools returned when you started it, exactly as they returned it: keep any `thread:` or other colons in it. For the id `thread:delegated-task:abc`, the recipient is `t3-thread:thread:delegated-task:abc`.
 3. Send the thread the new token in a message, with what the work is, the service's address, and that it can run `kynes skill` to learn how to verify it. The thread's own conversation is the channel for this: the recipient must be able to verify the token again later, so give it the token itself and do not take it back. If you pass it in a file instead, the file is the recipient's to keep: do not delete it.
 
-**A Dagu workflow**: `--to dagu-workflow:<DAG name>` lets every run of that DAG hold the token, and `--to dagu-run:<DAG name>/<run id>` one run only. Give the token to its steps in `KYNES_TOKEN`, where they can verify it each time they run.
+**A Dagu workflow**: `--to dagu-workflow:<DAG name>` lets every run of that DAG hold the token, and `--to dagu-run:<DAG name>/<run id>` one run only. Never commit a token in a DAG definition or pass it as a command-line argument. Deliver it through a secret source that the workflow runner injects into each step's `KYNES_TOKEN` environment variable (such as OpenBao via `envconsul` or a secret manager), or place it in a mode-`0600` file owned by the step's user and pass `--token-file <path>`, so each step can verify it on every run.
 
 `attenuate` exits `1` with a reason when it refuses: `grant-not-delegable` (you do not hold that grant, or may not pass it on), `expiry-too-late` (a `--ttl` past the token's own expiry), `sealed` (no one may delegate this token), or a reason the token is invalid. It exits `2` when it cannot tell who you are; pass `--as <kind>:<id>` with your identity. It exits `3`, as `kynes verify` does, when the check could not be made.
+
+## Request a token
+
+When your work needs authority you do not hold, propose a token request for an operator to review in the Kynes web interface:
+
+```sh
+kynes request --label 'Release kynes 0.2.0' --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h
+```
+
+`kynes request` detects your holder identity from the environment (or takes `--as <kind>:<id>`), sends the proposal to the Kynes service, and prints the request id and review URL (pass `--json` for machine-readable output). Send the review URL to the operator so they can review, edit, approve and sign, or deny the request.
+
+A submitted request grants no authority until an operator signs it and gives you the signed token. Wait for the signed token and verify it with `kynes verify` before acting. `kynes request` exits `0` when stored, `1` when the service rejects the proposal, `2` on usage or configuration errors (including `--offline`), and `3` when the service cannot be reached.

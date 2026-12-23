@@ -11,7 +11,7 @@ Kynes is a delegated security system. An operator signs a token that states what
 
 - Authority starts with an operator: a token is signed with that operator's key, and nothing else creates one.
 - Delegation only narrows: a holder passes on less than it received, never more.
-- A token is evidence. In 0.1.0 it enforces nothing, and no tool or service refuses an action because of a token.
+- A token is evidence. Kynes itself enforces nothing, though external tools (such as a workspace's Git shim) may check a token before acting.
 - Verifying a token needs the token and the operator's public key, and no call to the issuer.
 - It ships as one container image and one Homebrew formula, each holding the one binary.
 

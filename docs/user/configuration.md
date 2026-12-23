@@ -303,5 +303,5 @@ An AppRole login.
 | Field | Type | Description |
 |---|---|---|
 | `mount` | a string matching `^[^/\s]+(/[^/\s]+)*$` | The mount path of the AppRole auth method. Default `approle`. |
-| `role-id` | a string, not empty | Required. |
+| `role-id` | a string, not empty | The AppRole role id registered in OpenBao. Required. |
 | `secret-id` | a [secret](#secrets), not from OpenBao | A secret that authenticates to OpenBao, read from exactly one source other than OpenBao. Required. |

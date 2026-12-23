@@ -150,7 +150,10 @@
       "description": "How Kynes authenticates to OpenBao. A layer that sets it replaces it whole. It is bound to the server in effect in the layer that set it, and is used only with that server.",
       "type": "object",
       "properties": {
-        "mode": { "enum": ["none", "token", "approle"] }
+        "mode": {
+          "description": "How Kynes authenticates to OpenBao: `none` for a peer-authenticated Unix socket, `token` for a static token, or `approle` for an AppRole login.",
+          "enum": ["none", "token", "approle"]
+        }
       },
       "required": ["mode"],
       "oneOf": [
@@ -177,7 +180,11 @@
               "$ref": "#/$defs/vault-path-segment",
               "default": "approle"
             },
-            "role-id": { "type": "string", "minLength": 1 },
+            "role-id": {
+              "description": "The AppRole role id registered in OpenBao.",
+              "type": "string",
+              "minLength": 1
+            },
             "secret-id": { "$ref": "#/$defs/local-secret" }
           },
           "required": ["role-id", "secret-id"],

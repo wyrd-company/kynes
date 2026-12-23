@@ -223,12 +223,12 @@ Run the service from the server configuration.
 | `--public-url` | url | The URL operators open the service at. | `KYNES_PUBLIC_URL` |
 | `--state-dir` | path | The directory that holds the service's state, `kynes.db`. | `KYNES_STATE_DIR` |
 | `--vault-address` | url | The OpenBao server: an `http://` or `https://` URL, or `unix://` followed by the path of a Unix socket. | `KYNES_VAULT_ADDRESS` |
-| `--vault-auth-mode` | string | [server: KYNES_VAULT_AUTH_MODE]. | `KYNES_VAULT_AUTH_MODE` |
+| `--vault-auth-mode` | string | How Kynes authenticates to OpenBao: `none` for a peer-authenticated Unix socket, `token` for a static token, or `approle` for an AppRole login. | `KYNES_VAULT_AUTH_MODE` |
 | `--vault-auth-token-command` | string | A command whose standard output, trimmed, is the secret. | `KYNES_VAULT_AUTH_TOKEN_COMMAND` |
 | `--vault-auth-token-file` | path | A file whose contents, less a trailing newline, are the secret. | `KYNES_VAULT_AUTH_TOKEN_FILE` |
 | `--vault-auth-token-timeout` | string | How long `command` may run. | `KYNES_VAULT_AUTH_TOKEN_TIMEOUT` |
 | `--vault-auth-mount` | string | The mount path of the AppRole auth method. | `KYNES_VAULT_AUTH_MOUNT` |
-| `--vault-auth-role-id` | string | [server: KYNES_VAULT_AUTH_ROLE_ID]. | `KYNES_VAULT_AUTH_ROLE_ID` |
+| `--vault-auth-role-id` | string | The AppRole role id registered in OpenBao. | `KYNES_VAULT_AUTH_ROLE_ID` |
 | `--vault-auth-secret-id-command` | string | A command whose standard output, trimmed, is the secret. | `KYNES_VAULT_AUTH_SECRET_ID_COMMAND` |
 | `--vault-auth-secret-id-file` | path | A file whose contents, less a trailing newline, are the secret. | `KYNES_VAULT_AUTH_SECRET_ID_FILE` |
 | `--vault-auth-secret-id-timeout` | string | How long `command` may run. | `KYNES_VAULT_AUTH_SECRET_ID_TIMEOUT` |
@@ -321,12 +321,12 @@ Check the configuration: each file, environment variable and flag on its own, th
 | `--public-url` | url | The URL operators open the service at. | `KYNES_PUBLIC_URL` |
 | `--state-dir` | path | The directory that holds the service's state, `kynes.db`. | `KYNES_STATE_DIR` |
 | `--vault-address` | url | The OpenBao server: an `http://` or `https://` URL, or `unix://` followed by the path of a Unix socket. | `KYNES_VAULT_ADDRESS` |
-| `--vault-auth-mode` | string | [server: KYNES_VAULT_AUTH_MODE]. | `KYNES_VAULT_AUTH_MODE` |
+| `--vault-auth-mode` | string | How Kynes authenticates to OpenBao: `none` for a peer-authenticated Unix socket, `token` for a static token, or `approle` for an AppRole login. | `KYNES_VAULT_AUTH_MODE` |
 | `--vault-auth-token-command` | string | A command whose standard output, trimmed, is the secret. | `KYNES_VAULT_AUTH_TOKEN_COMMAND` |
 | `--vault-auth-token-file` | path | A file whose contents, less a trailing newline, are the secret. | `KYNES_VAULT_AUTH_TOKEN_FILE` |
 | `--vault-auth-token-timeout` | string | How long `command` may run. | `KYNES_VAULT_AUTH_TOKEN_TIMEOUT` |
 | `--vault-auth-mount` | string | The mount path of the AppRole auth method. | `KYNES_VAULT_AUTH_MOUNT` |
-| `--vault-auth-role-id` | string | [server: KYNES_VAULT_AUTH_ROLE_ID]. | `KYNES_VAULT_AUTH_ROLE_ID` |
+| `--vault-auth-role-id` | string | The AppRole role id registered in OpenBao. | `KYNES_VAULT_AUTH_ROLE_ID` |
 | `--vault-auth-secret-id-command` | string | A command whose standard output, trimmed, is the secret. | `KYNES_VAULT_AUTH_SECRET_ID_COMMAND` |
 | `--vault-auth-secret-id-file` | path | A file whose contents, less a trailing newline, are the secret. | `KYNES_VAULT_AUTH_SECRET_ID_FILE` |
 | `--vault-auth-secret-id-timeout` | string | How long `command` may run. | `KYNES_VAULT_AUTH_SECRET_ID_TIMEOUT` |
@@ -392,12 +392,12 @@ Print the merged configuration and where each value came from. Never prints a se
 | `--public-url` | url | The URL operators open the service at. | `KYNES_PUBLIC_URL` |
 | `--state-dir` | path | The directory that holds the service's state, `kynes.db`. | `KYNES_STATE_DIR` |
 | `--vault-address` | url | The OpenBao server: an `http://` or `https://` URL, or `unix://` followed by the path of a Unix socket. | `KYNES_VAULT_ADDRESS` |
-| `--vault-auth-mode` | string | [server: KYNES_VAULT_AUTH_MODE]. | `KYNES_VAULT_AUTH_MODE` |
+| `--vault-auth-mode` | string | How Kynes authenticates to OpenBao: `none` for a peer-authenticated Unix socket, `token` for a static token, or `approle` for an AppRole login. | `KYNES_VAULT_AUTH_MODE` |
 | `--vault-auth-token-command` | string | A command whose standard output, trimmed, is the secret. | `KYNES_VAULT_AUTH_TOKEN_COMMAND` |
 | `--vault-auth-token-file` | path | A file whose contents, less a trailing newline, are the secret. | `KYNES_VAULT_AUTH_TOKEN_FILE` |
 | `--vault-auth-token-timeout` | string | How long `command` may run. | `KYNES_VAULT_AUTH_TOKEN_TIMEOUT` |
 | `--vault-auth-mount` | string | The mount path of the AppRole auth method. | `KYNES_VAULT_AUTH_MOUNT` |
-| `--vault-auth-role-id` | string | [server: KYNES_VAULT_AUTH_ROLE_ID]. | `KYNES_VAULT_AUTH_ROLE_ID` |
+| `--vault-auth-role-id` | string | The AppRole role id registered in OpenBao. | `KYNES_VAULT_AUTH_ROLE_ID` |
 | `--vault-auth-secret-id-command` | string | A command whose standard output, trimmed, is the secret. | `KYNES_VAULT_AUTH_SECRET_ID_COMMAND` |
 | `--vault-auth-secret-id-file` | path | A file whose contents, less a trailing newline, are the secret. | `KYNES_VAULT_AUTH_SECRET_ID_FILE` |
 | `--vault-auth-secret-id-timeout` | string | How long `command` may run. | `KYNES_VAULT_AUTH_SECRET_ID_TIMEOUT` |

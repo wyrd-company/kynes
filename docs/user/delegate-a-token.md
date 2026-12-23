@@ -39,7 +39,7 @@ Name the workflow by its DAG name to let every run of it hold the token, or name
 new_token=$(KYNES_TOKEN='<token>' kynes attenuate --to dagu-workflow:<dag-name> --keep merge=wyrd-company/kynes)
 ```
 
-A step identifies itself as `dagu-run:<dag-name>/<run-id>` from the `DAG_NAME` and `DAG_RUN_ID` variables Dagu sets, and that identity holds a token delegated to its workflow. Give the token to the steps in `KYNES_TOKEN`.
+A step identifies itself as `dagu-run:<dag-name>/<run-id>` from the `DAG_NAME` and `DAG_RUN_ID` variables Dagu sets, and that identity holds a token delegated to its workflow. Never commit a token in a DAG definition or pass it as a command-line argument: inject it into each step's `KYNES_TOKEN` environment variable from a secret store (such as OpenBao via `envconsul`), or store it in a mode-`0600` file owned by the step's user and pass `--token-file <path>`.
 
 ## Check the new token
 

@@ -11,13 +11,13 @@ To run the service itself, see [Run the service](run-the-service.md).
 
 ## Install the command line
 
-Install it with Homebrew, on macOS or Linux:
+Install it with Homebrew on Linux (x86_64 or aarch64) or macOS on Apple silicon (`aarch64-apple-darwin`):
 
 ```sh
 brew install wyrd-company/tools/kynes
 ```
 
-Each [GitHub release](https://github.com/wyrd-company/kynes/releases) also has the binary for Linux on x86_64 and aarch64 and for macOS on aarch64, with their checksums. The Linux binaries need glibc 2.39 or later, as in Ubuntu 24.04 and Debian 13.
+The macOS Homebrew formula and release archive target Apple silicon only (no Intel macOS build). Each [GitHub release](https://github.com/wyrd-company/kynes/releases) has the binary for Linux on x86_64 and aarch64 and for macOS on aarch64, with their checksums. The Linux binaries need glibc 2.39 or later, as in Ubuntu 24.04 and Debian 13.
 
 Check that it runs:
 
@@ -27,7 +27,7 @@ kynes --version
 
 ## Point it at your service
 
-`kynes verify` and `kynes attenuate` fetch operators' public keys and the revoked list from your Kynes service. Write its URL in `~/.config/kynes/client.yml`, the address operators open the service at, in place of `https://kynes.example.com`:
+`kynes verify`, `kynes attenuate` and `kynes request` talk to your Kynes service to fetch operators' public keys and the revoked list, or to submit a token request. Write its URL in `~/.config/kynes/client.yml`, the address operators open the service at, in place of `https://kynes.example.com`:
 
 ```yaml
 service-url: https://kynes.example.com
