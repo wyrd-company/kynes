@@ -47,6 +47,35 @@ impl Stack {
         }
     }
 
+    /// Waits for Docker's built-in container `HEALTHCHECK` to report `healthy` on the Kynes container.
+    async fn wait_container_healthy(&self) {
+        let compose = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/stack/compose.yml");
+        let id = Command::new("docker")
+            .args(["compose", "--file"])
+            .arg(&compose)
+            .args(["ps", "-q", "kynes"])
+            .output()
+            .expect("docker compose ps runs");
+        assert!(id.status.success(), "docker compose ps failed: {}", String::from_utf8_lossy(&id.stderr));
+        let container_id = String::from_utf8(id.stdout).unwrap().trim().to_owned();
+        assert!(!container_id.is_empty(), "kynes container is not running");
+        let mut last_status = String::new();
+        for _ in 0..60 {
+            let out = Command::new("docker")
+                .args(["inspect", "--format", "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}", &container_id])
+                .output()
+                .expect("docker inspect runs");
+            assert!(out.status.success(), "docker inspect failed: {}", String::from_utf8_lossy(&out.stderr));
+            last_status = String::from_utf8(out.stdout).unwrap().trim().to_owned();
+            if last_status == "healthy" {
+                return;
+            }
+            assert_ne!(last_status, "none", "kynes image defines no Docker HEALTHCHECK");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        panic!("Kynes container {container_id} did not become healthy within 60 seconds (last status: {last_status:?})");
+    }
+
     /// Signs in through the stand-in provider as the user whose subject is `subject`, as a browser does: `/auth/login`, the provider's page that asks which user, the provider's redirect back, and the callback. Returns the callback's answer: where it sends the browser, and the session cookie if it set one.
     async fn sign_in(&self, subject: &str) -> (String, Option<String>) {
         let login = self.client.get(format!("{}/auth/login", self.url)).send().await.unwrap();
@@ -210,6 +239,7 @@ fn directives(result: &Value) -> Vec<(String, String)> {
 async fn the_acceptance_scenario_runs_against_the_image() {
     let stack = Stack::new();
     assert!(stack.healthy().await, "the stack answers at {}: start it with `task stack:up`", stack.url);
+    stack.wait_container_healthy().await;
     let page = stack.client.get(format!("{}/", stack.url)).send().await.unwrap();
     assert_eq!(page.status(), StatusCode::OK);
     assert!(page.text().await.unwrap().contains("<div id=\"root\">"), "the image serves the embedded web interface");

@@ -17,7 +17,7 @@ const DEFAULT_PORT: u16 = 8080;
 
 #[derive(Debug, Args)]
 pub struct HealthArgs {
-    /// Health endpoint URL to probe. Defaults to http://127.0.0.1:<port>/healthz using the port from KYNES_LISTEN_ADDRESS (or 8080).
+    /// Health endpoint URL to probe. When omitted, probes http://<host>:<port>/healthz derived from KYNES_LISTEN_ADDRESS (preserving a specific bind IP, mapping wildcard 0.0.0.0 or [::] to same-family loopback 127.0.0.1 or [::1], or defaulting to 127.0.0.1:8080 when unset).
     #[arg(long, value_name = "URL")]
     pub url: Option<String>,
 }
@@ -27,7 +27,7 @@ struct HealthBody {
     status: String,
 }
 
-/// Resolves the health URL from `--url`, falling back to loopback on the port named by `KYNES_LISTEN_ADDRESS` (or 8080).
+/// Resolves the health URL from `--url`, or derives `http://<host>:<port>/healthz` from `KYNES_LISTEN_ADDRESS` (preserving a specific bind IP, mapping wildcard binds to same-family loopback, or defaulting to `127.0.0.1:8080`).
 fn resolve_url(explicit: Option<&str>, listen_address: Option<&str>) -> Result<Url, String> {
     if let Some(raw) = explicit {
         let url = Url::parse(raw).map_err(|error| format!("invalid health URL {raw:?}: {error}"))?;
@@ -62,7 +62,11 @@ pub async fn run(args: HealthArgs) -> u8 {
         }
     };
     crate::config::vault::ensure_tls_provider();
-    let client = match reqwest::Client::builder().timeout(TIMEOUT).user_agent(concat!("kynes/", env!("CARGO_PKG_VERSION"))).build() {
+    let mut builder = reqwest::Client::builder().timeout(TIMEOUT).user_agent(concat!("kynes/", env!("CARGO_PKG_VERSION")));
+    if args.url.is_none() {
+        builder = builder.no_proxy();
+    }
+    let client = match builder.build() {
         Ok(client) => client,
         Err(error) => {
             eprintln!("error: cannot build HTTP client: {error}");
@@ -111,6 +115,7 @@ mod tests {
         assert_eq!(resolve_url(None, None).unwrap().as_str(), "http://127.0.0.1:8080/healthz");
         assert_eq!(resolve_url(None, Some("0.0.0.0:7470")).unwrap().as_str(), "http://127.0.0.1:7470/healthz");
         assert_eq!(resolve_url(None, Some("127.0.0.1:9090")).unwrap().as_str(), "http://127.0.0.1:9090/healthz");
+        assert_eq!(resolve_url(None, Some("127.0.0.2:7470")).unwrap().as_str(), "http://127.0.0.2:7470/healthz");
         assert_eq!(resolve_url(None, Some("[::]:8081")).unwrap().as_str(), "http://[::1]:8081/healthz");
         assert_eq!(resolve_url(Some("https://kynes.example.com/healthz"), None).unwrap().as_str(), "https://kynes.example.com/healthz");
         assert!(resolve_url(Some("ftp://kynes.example.com/healthz"), None).is_err());

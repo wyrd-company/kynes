@@ -215,7 +215,7 @@ Probe the service's /healthz endpoint and exit 0 when healthy.
 
 | Flag | Value | Description | Environment |
 |---|---|---|---|
-| `--url` | url | Health endpoint URL to probe. Defaults to http://127.0.0.1:&lt;port&gt;/healthz using the port from KYNES_LISTEN_ADDRESS (or 8080) |  |
+| `--url` | url | Health endpoint URL to probe. When omitted, probes http://&lt;host&gt;:&lt;port&gt;/healthz derived from KYNES_LISTEN_ADDRESS (preserving a specific bind IP, mapping wildcard 0.0.0.0 or [::] to same-family loopback 127.0.0.1 or [::1], or defaulting to 127.0.0.1:8080 when unset) |  |
 
 ### Exit codes
 

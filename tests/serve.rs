@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, ChildStderr, Command, Output, Stdio};
 use std::thread;
 
 use tempfile::TempDir;
@@ -85,6 +85,7 @@ impl Setup {
 /// A running `kynes serve`, stopped when dropped.
 struct Running {
     child: Child,
+    stderr: Option<BufReader<ChildStderr>>,
     address: String,
 }
 
@@ -98,17 +99,39 @@ impl Running {
             let _ = child.kill();
             panic!("unexpected start-up line: {line:?}");
         };
-        Running { address: address.to_owned(), child }
+        Running { address: address.to_owned(), stderr: Some(stderr), child }
     }
 
-    /// The status line and body of `GET path`.
-    fn get(&self, path: &str) -> (String, String) {
+    /// The status line and body of `GET path`, optionally carrying extra request headers.
+    fn get_with_headers(&self, path: &str, headers: &[(&str, &str)]) -> (String, String) {
         let mut stream = TcpStream::connect(&self.address).unwrap();
-        write!(stream, "GET {path} HTTP/1.0\r\nHost: {}\r\n\r\n", self.address).unwrap();
+        write!(stream, "GET {path} HTTP/1.0\r\nHost: {}\r\n", self.address).unwrap();
+        for (name, value) in headers {
+            write!(stream, "{name}: {value}\r\n").unwrap();
+        }
+        write!(stream, "\r\n").unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         let (head, body) = response.split_once("\r\n\r\n").unwrap();
         (head.lines().next().unwrap().to_owned(), body.to_owned())
+    }
+
+    /// The status line and body of `GET path`.
+    fn get(&self, path: &str) -> (String, String) {
+        self.get_with_headers(path, &[])
+    }
+
+    /// Stops the service cleanly with SIGTERM and returns everything it wrote to stderr after startup.
+    fn stop_and_read_stderr(mut self) -> String {
+        let terminated = Command::new("kill").args(["-TERM", &self.child.id().to_string()]).status().unwrap();
+        assert!(terminated.success());
+        let status = self.child.wait().unwrap();
+        assert!(status.success(), "{status}");
+        let mut output = String::new();
+        if let Some(mut stderr) = self.stderr.take() {
+            stderr.read_to_string(&mut output).unwrap();
+        }
+        output
     }
 }
 
@@ -191,4 +214,50 @@ fn a_cookie_key_that_is_too_short_exits_1_and_says_so() {
     let (output, stderr) = setup.fails();
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.starts_with("error: the cookie key is not usable: it is 9 bytes long, and at least 32 are needed"), "{stderr}");
+}
+
+#[test]
+fn five_xx_responses_redact_internal_paths_while_logging_diagnostics_to_stderr() {
+    let setup = Setup::new("200 OK");
+    let cookie_key_file = setup.path("cookie.key");
+    std::fs::write(&cookie_key_file, COOKIE_KEY).unwrap();
+    setup.configure(&[(&format!("cookie-key: {{ value: {COOKIE_KEY} }}"), "cookie-key: { file: cookie.key }")]);
+    let service = Running::start(&setup);
+    let state_dir = setup.dir.path().display().to_string();
+
+    // 500 internal: removing the file-backed cookie key fails session verification without leaking the path.
+    std::fs::remove_file(&cookie_key_file).unwrap();
+    let (status, body) = service.get_with_headers("/api/me", &[("Cookie", "kynes_session=AAAAAAAAAAAAAAAA")]);
+    assert_eq!(status, "HTTP/1.0 500 Internal Server Error", "{body}");
+    assert!(body.contains(r#""code":"internal""#), "{body}");
+    assert!(!body.contains("cookie.key") && !body.contains(&state_dir), "cookie key path leaked: {body}");
+
+    // 503 custody-unavailable: removing the OpenBao socket fails /healthz without leaking the socket path.
+    std::fs::remove_file(setup.path("openbao.sock")).unwrap();
+    let (status, body) = service.get("/healthz");
+    assert_eq!(status, "HTTP/1.0 503 Service Unavailable", "{body}");
+    assert!(body.contains(r#""code":"custody-unavailable""#), "{body}");
+    assert!(!body.contains("openbao.sock") && !body.contains(&state_dir), "OpenBao socket path leaked: {body}");
+
+    // 503 storage-unavailable: dropping database tables fails public reads without leaking the database path.
+    let db_path = setup.path("state/kynes.db");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute("DROP TABLE tokens", []).unwrap();
+    conn.execute("DROP TABLE operators", []).unwrap();
+    drop(conn);
+    let (status, body) = service.get("/api/public/operators");
+    assert_eq!(status, "HTTP/1.0 503 Service Unavailable", "{body}");
+    assert!(body.contains(r#""code":"storage-unavailable""#), "{body}");
+    assert!(!body.contains("kynes.db") && !body.contains(&state_dir), "database path leaked: {body}");
+
+    let stderr = service.stop_and_read_stderr();
+    assert!(stderr.contains("error: 500 internal:") && stderr.contains("cookie.key"), "missing 500 diagnostic in stderr:\n{stderr}");
+    assert!(
+        stderr.contains("error: 503 custody-unavailable:") && stderr.contains("openbao.sock"),
+        "missing custody diagnostic in stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("error: 503 storage-unavailable:") && stderr.contains("kynes.db"),
+        "missing storage diagnostic in stderr:\n{stderr}"
+    );
 }

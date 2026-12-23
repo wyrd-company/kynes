@@ -785,10 +785,22 @@ fn health_probes_the_service_and_uses_listen_address_by_default() {
     let output = client.command(&["health", "--url", &format!("{}/healthz", service.url)]).output().unwrap();
     assert_exit(&output, 0);
 
-    // Without --url, KYNES_LISTEN_ADDRESS supplies the port to probe on loopback.
+    // Without --url, KYNES_LISTEN_ADDRESS supplies the port to probe on loopback and ignores inherited HTTP proxy settings.
     let port = service.url.rsplit(':').next().unwrap();
-    let output = client.command(&["health"]).env("KYNES_LISTEN_ADDRESS", format!("0.0.0.0:{port}")).output().unwrap();
+    let output = client
+        .command(&["health"])
+        .env("KYNES_LISTEN_ADDRESS", format!("0.0.0.0:{port}"))
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .env("http_proxy", "http://127.0.0.1:1")
+        .output()
+        .unwrap();
     assert_exit(&output, 0);
+
+    // HTTP 200 with a non-"ok" status exits 1.
+    service.route("/healthz", 200, json!({ "status": "down" }));
+    let output = client.command(&["health", "--url", &format!("{}/healthz", service.url)]).output().unwrap();
+    assert_exit(&output, 1);
+    assert!(text(&output.stderr).contains("down"));
 
     // 503 unhealthy exits 1.
     service.route("/healthz", 503, json!({ "code": "custody-unavailable", "message": "Unavailable." }));
