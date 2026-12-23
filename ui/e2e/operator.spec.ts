@@ -405,3 +405,112 @@ test("an agent submits token requests and the operator edits and approves one, d
   await expect(page.getByText("This request was already decided")).toBeVisible();
   await expect(page.getByText("No token was signed for this request.")).toBeVisible();
 });
+
+test("untouched request expiry round-trips, cross-operator conflicts stay visible, and long labels fit mobile dialogs", async ({
+  page,
+  browser,
+  request,
+  baseURL,
+}) => {
+  // 1. Approving an untouched request with seconds during a DST fallback hour preserves the exact instant.
+  const exactExpiry = "2031-11-02T09:30:47Z";
+  const dstSubmitted = await request.post("/api/public/token-requests", {
+    data: {
+      label: "Exact DST expiry",
+      subject: { kind: "t3-thread", id: "agent-dst" },
+      grants: [{ name: "merge", value: "wyrd-company/kynes", delegable: false }],
+      "expires-at": exactExpiry,
+    },
+  });
+  expect(dstSubmitted.status()).toBe(201);
+  const dstReq = await dstSubmitted.json();
+
+  await signIn(page);
+  await page.goto(`/requests/${dstReq.id}`);
+  await page.getByRole("button", { name: "Preview" }).click();
+  await expect(page.getByTestId("preview")).toBeVisible();
+  const approveResponse = page.waitForResponse(
+    (resp) => resp.url().endsWith(`/api/token-requests/${dstReq.id}/approve`) && resp.status() === 201,
+  );
+  await page.getByRole("button", { name: "Approve and sign token" }).click();
+  const approvedBody = await (await approveResponse).json();
+  expect(approvedBody.request.approved["expires-at"]).toBe(exactExpiry);
+  expect(approvedBody.token["expires-at"]).toBe(exactExpiry);
+
+  // 2. Two distinct operator sessions: when boblangley decides a request, alice sees a neutral conflict notice (not 404).
+  const aliceContext = await browser.newContext({ baseURL });
+  const alicePage = await aliceContext.newPage();
+  await alicePage.goto("/dev/sign-in?operator=alice");
+  await alicePage.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Key" }).click();
+  await alicePage.getByRole("button", { name: "Create keypair" }).click();
+  await expect(alicePage.getByTestId("public-key")).toBeVisible();
+
+  for (const staleAction of ["approve", "deny"] as const) {
+    const submitted = await request.post("/api/public/token-requests", {
+      data: {
+        label: `Cross-operator ${staleAction}`,
+        subject: { kind: "t3-thread", id: `race-${staleAction}` },
+        grants: [{ name: "merge", value: "wyrd-company/kynes", delegable: false }],
+      },
+    });
+    expect(submitted.status()).toBe(201);
+    const raced = await submitted.json();
+
+    await alicePage.goto(`/requests/${raced.id}`);
+    if (staleAction === "approve") {
+      await alicePage.getByRole("button", { name: "Preview" }).click();
+      await expect(alicePage.getByTestId("preview")).toBeVisible();
+    } else {
+      await expect(alicePage.getByRole("button", { name: "Deny request" })).toBeVisible();
+    }
+
+    // boblangley denies the request in his own session before alice submits her decision.
+    const bobDeny = await page.request.post(`/api/token-requests/${raced.id}/deny`, {
+      headers: { Origin: baseURL ?? "" },
+      data: {},
+    });
+    expect(bobDeny.status()).toBe(200);
+
+    if (staleAction === "approve") {
+      await alicePage.getByRole("button", { name: "Approve and sign token" }).click();
+    } else {
+      await alicePage.getByRole("button", { name: "Deny request" }).click();
+      await alicePage.getByRole("alertdialog").getByRole("button", { name: "Deny request" }).click();
+    }
+    await expect(alicePage.getByText("This request was already decided")).toBeVisible();
+    await expect(alicePage.getByText("This token request has already been decided.")).toBeVisible();
+    await expect(alicePage.getByText("Token request not found")).toHaveCount(0);
+  }
+  await aliceContext.close();
+
+  // 3. A 64-character unbroken label fits inside a 390px phone viewport denial dialog without clipping buttons.
+  const longLabel = "A".repeat(64);
+  const longSubmitted = await request.post("/api/public/token-requests", {
+    data: {
+      label: longLabel,
+      subject: { kind: "other", id: "mobile-dialog" },
+      grants: [],
+    },
+  });
+  expect(longSubmitted.status()).toBe(201);
+  const longReq = await longSubmitted.json();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/requests/${longReq.id}`);
+  await page.getByRole("button", { name: "Deny request" }).click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toBeVisible();
+  const dims = await dialog.evaluate((el) => ({
+    clientWidth: el.clientWidth,
+    scrollWidth: el.scrollWidth,
+  }));
+  expect(dims.scrollWidth).toBeLessThanOrEqual(dims.clientWidth);
+  for (const name of ["Cancel", "Deny request"]) {
+    const box = await dialog.getByRole("button", { name }).boundingBox();
+    expect(box).not.toBeNull();
+    if (!box) throw new Error(`missing bounding box for ${name}`);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+  }
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+});

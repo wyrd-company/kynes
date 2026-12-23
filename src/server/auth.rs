@@ -83,16 +83,9 @@ pub struct Sessions {
 impl Sessions {
     /// Sessions sealed with `key` for the service at `public_url`. Cookies are `Secure` when the URL is HTTPS.
     pub fn new(key: Secret, public_url: &Url) -> Sessions {
-        let mut base = public_url.clone();
-        base.set_query(None);
-        base.set_fragment(None);
-        let public_url_text = base.as_str().trim_end_matches('/').to_owned();
-        Sessions {
-            key,
-            origin: public_url.origin().ascii_serialization(),
-            public_url: public_url_text,
-            secure: public_url.scheme() == "https",
-        }
+        let origin = public_url.origin().ascii_serialization();
+        let path = public_url.path().trim_end_matches('/');
+        Sessions { key, public_url: format!("{origin}{path}"), origin, secure: public_url.scheme() == "https" }
     }
 
     /// The service's own origin, which a changing request's `Origin` header must equal.

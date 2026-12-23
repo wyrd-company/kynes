@@ -8,8 +8,9 @@ pub mod custody;
 pub mod store;
 pub mod ui;
 
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use time::OffsetDateTime;
@@ -19,10 +20,19 @@ use crate::config::ServerConfig;
 use auth::Sessions;
 use auth::sign_in::SignIn;
 use custody::{Custody, OpenBao};
-use store::Store;
+use store::{Store, TokenRecord};
 
 /// Where the service reads the time. Tests replace it to move time on.
 pub type Clock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
+
+/// A signed token whose approval commit failed after signing and is held for idempotent persistence retry without re-signing.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingApproval {
+    pub operator: String,
+    pub decided_at: OffsetDateTime,
+    pub final_request: String,
+    pub token: TokenRecord,
+}
 
 /// Everything a request handler uses.
 pub struct Service {
@@ -31,6 +41,7 @@ pub struct Service {
     sessions: Sessions,
     sign_in: Option<SignIn>,
     clock: Clock,
+    pending_approvals: Mutex<HashMap<String, PendingApproval>>,
 }
 
 impl fmt::Debug for Service {
@@ -46,7 +57,14 @@ impl fmt::Debug for Service {
 impl Service {
     /// A service on the system clock.
     pub fn new(store: Store, custody: Arc<dyn Custody>, sessions: Sessions) -> Service {
-        Service { store, custody, sessions, sign_in: None, clock: Arc::new(OffsetDateTime::now_utc) }
+        Service {
+            store,
+            custody,
+            sessions,
+            sign_in: None,
+            clock: Arc::new(OffsetDateTime::now_utc),
+            pending_approvals: Mutex::new(HashMap::new()),
+        }
     }
 
     /// The same service, signing operators in through an OpenID Connect provider. Without it, `/auth/login` refuses every sign-in as `failed`.
@@ -79,6 +97,18 @@ impl Service {
     pub fn now(&self) -> OffsetDateTime {
         let now = (self.clock)();
         now.replace_nanosecond(0).unwrap_or(now)
+    }
+
+    pub(crate) fn store_pending_approval(&self, request_id: String, pending: PendingApproval) {
+        self.pending_approvals.lock().unwrap_or_else(|poison| poison.into_inner()).insert(request_id, pending);
+    }
+
+    pub(crate) fn take_pending_approval(&self, request_id: &str, operator: &str) -> Option<PendingApproval> {
+        let mut guard = self.pending_approvals.lock().unwrap_or_else(|poison| poison.into_inner());
+        if guard.get(request_id).is_some_and(|pending| pending.operator == operator) {
+            return guard.remove(request_id);
+        }
+        None
     }
 }
 

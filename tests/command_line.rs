@@ -922,9 +922,17 @@ fn request_submits_a_token_request_and_reports_errors() {
     assert_exit(&output, 1);
     assert!(text(&output.stderr).contains("label"));
 
-    // Unreachable service exits 3.
+    // Unreachable service exits 3 and never echoes credentials from service-url on stderr.
     let offline_svc = Client::new(&unreachable_url()).env("T3CODE_THREAD_ID", "lead-1");
     assert_exit(&offline_svc.command(&["request", "--label", "Unreachable"]).output().unwrap(), 3);
+
+    let creds = Client::new("http://fixture:fake-password@127.0.0.1:1")
+        .command(&["request", "--as", "other:x", "--label", "demo"])
+        .output()
+        .unwrap();
+    assert_exit(&creds, 3);
+    let stderr = text(&creds.stderr);
+    assert!(!stderr.contains("fixture") && !stderr.contains("fake-password"), "credentials leaked on stderr: {stderr}");
 }
 
 // The issue's acceptance scenario, as far as the command line goes.

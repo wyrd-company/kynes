@@ -11,7 +11,7 @@ info:
 
     Signing in. A sign-in in progress is kept in the browser too: `/auth/login` sets the cookie `kynes_sign_in`, HTTP-only, `SameSite=Lax`, `Path=/auth/callback`, `Secure` when the public URL is HTTPS, and valid for 10 minutes. It holds the PKCE verifier, the `state` and the nonce of that sign-in, sealed with the cookie key for that cookie alone, so it cannot stand in for a session. `/auth/callback` clears it whatever the outcome. A sign-in that is refused or fails sends the browser to `/sign-in?refused=<reason>`, where the web interface says why. The reason is one of `missing-claim` (the provider sent no value for the configured claim), `invalid-handle` (the value is not a valid operator handle) and `failed` (anything else: the provider could not be reached or did not authorize, the sign-in expired or was started in another browser, or a check on the provider's answer failed). For `missing-claim` and `invalid-handle` the query also holds `claim`, the name of the configured claim. No other text reaches the page, and the web interface shows `claim` as text, since anyone can write such a link. The details go to the service's log.
 
-    Changing requests. A request to `/api/` or `/auth/logout` whose method is not GET is accepted only from the service's own origin and only with a JSON body: its `Origin` header must equal the origin of the configured public URL, or it answers 403 `cross-origin`, and its `Content-Type` must be `application/json`, or it answers 415 `not-json`. A request that changes state but takes no input sends `Content-Type: application/json` with an empty body or `{}`. On a session endpoint these checks follow the session check, so a request without a session answers 401 first.
+    Changing requests. A session request to `/api/` or `/auth/logout` whose method is not GET is accepted only from the service's own origin and only with a JSON body: its `Origin` header must equal the origin of the configured public URL, or it answers 403 `cross-origin`, and its `Content-Type` must be `application/json`, or it answers 415 `not-json`. A request that changes state but takes no input sends `Content-Type: application/json` with an empty body or `{}`. On a session endpoint these checks follow the session check, so a request without a session answers 401 first. The single public exception is `POST /api/public/token-requests`, which accepts an agent's proposed request without a session or `Origin` header, still requires `Content-Type: application/json`, and enforces a 64 KiB body limit and at most 100 grants and 100 directives.
 servers:
   - url: /
 tags:
@@ -94,7 +94,8 @@ paths:
       operationId: submitTokenRequest
       tags: [public]
       summary: Submit a token request for an operator to review.
-      description: Accepts a proposed token request from an agent without a session and stores it as pending. The response holds only the request id, status, creation time and review URL, with no token string or label.
+      description: >-
+        Accepts a proposed token request from an agent without a session or `Origin` header and stores it as pending. Requires `Content-Type: application/json`, rejects bodies larger than 64 KiB with 400 `bad-request`, and rejects proposals with more than 100 grants or 100 directives with 422 `invalid-request`. The response holds only the request id, status, creation time and review URL, with no token string or label.
       requestBody:
         $ref: "#/components/requestBodies/TokenRequest"
       responses:

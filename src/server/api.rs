@@ -449,11 +449,11 @@ fn normalize_request_body(body: &mut TokenRequestBody) {
     body.expires_at = body.expires_at.map(|at| at.to_offset(UtcOffset::UTC).replace_nanosecond(0).unwrap_or(at));
 }
 
-async fn submit_token_request(State(service): State<Arc<Service>>, headers: HeaderMap, bytes: Bytes) -> Result<Response, ApiError> {
-    check_json_header(&headers)?;
-    if bytes.len() > MAX_PUBLIC_REQUEST_BYTES {
-        return Err(ApiError::bad_request(format!("The request body is larger than {MAX_PUBLIC_REQUEST_BYTES} bytes.")));
-    }
+async fn submit_token_request(State(service): State<Arc<Service>>, request: Request) -> Result<Response, ApiError> {
+    check_json_header(request.headers())?;
+    let bytes = axum::body::to_bytes(request.into_body(), MAX_PUBLIC_REQUEST_BYTES).await.map_err(|_| {
+        ApiError::bad_request(format!("The request body is larger than {MAX_PUBLIC_REQUEST_BYTES} bytes or could not be read."))
+    })?;
     let mut deserializer = serde_json::Deserializer::from_slice(&bytes);
     let mut body: TokenRequestBody = serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {
         let path = error.path().to_string();
@@ -638,12 +638,16 @@ fn no_token_request() -> ApiError {
     ApiError::not_found("There is no token request with that id.")
 }
 
-fn already_decided(status: &str) -> ApiError {
-    let message = match status {
-        "approved" => "This token request has already been approved and issued.",
-        "denied" => "This token request has already been denied.",
-        "issuing" => "This token request is already being approved by another request.",
-        _ => "This token request has already been decided.",
+fn already_decided(status: &str, decided_by: Option<&str>, caller: &str) -> ApiError {
+    let message = if decided_by == Some(caller) {
+        match status {
+            "approved" => "This token request has already been approved and issued.",
+            "denied" => "This token request has already been denied.",
+            "issuing" => "This token request is already being approved by another request.",
+            _ => "This token request has already been decided.",
+        }
+    } else {
+        "This token request has already been decided."
     };
     ApiError::new(StatusCode::CONFLICT, "request-already-decided", message)
 }
@@ -690,72 +694,95 @@ async fn approve_token_request(
 ) -> Result<Response, ApiError> {
     let request = body.to_request()?;
     let now = service.now();
-    // Validate the (possibly edited) request before checking keypair or claiming the pending request.
+    // Validate and prepare all local inputs before claiming or signing so post-sign work only persists.
     token::preview(&request, &operator, now).map_err(refused)?;
+    normalize_request_body(&mut body);
+    let stored = serde_json::to_string(&body).map_err(|error| ApiError::internal(format!("The request could not be stored: {error}.")))?;
+    let token_id = random_id().map_err(ApiError::internal)?;
     if service.store().operator(&operator).await?.is_none() {
         return Err(no_keypair());
     }
-    match service.store().claim_token_request(&id, &operator).await? {
-        ClaimOutcome::Claimed => {}
-        ClaimOutcome::NotFound => return Err(no_token_request()),
-        ClaimOutcome::AlreadyDecided(status) => return Err(already_decided(&status)),
-    }
-    let signed = match service.custody().sign(&operator, &request, now).await {
-        Ok(token) => token,
-        Err(error) => {
-            // Release the claim so the operator can retry if custody temporarily failed.
-            let _ = service.store().release_token_request_claim(&id, &operator).await;
-            return Err(match error {
-                SignError::NoKeypair => no_keypair(),
-                SignError::Request(error) => refused(error),
-                SignError::Custody(error) => ApiError::custody(error.0),
-            });
+
+    // Run claim, signing, and persistence inside a detached task so a client disconnect cannot strand a claimed request.
+    let task = tokio::spawn(async move {
+        if let Some(pending) = service.take_pending_approval(&id, &operator) {
+            return persist_approval(&service, &id, pending).await;
         }
-    };
-    normalize_request_body(&mut body);
-    let stored = match serde_json::to_string(&body) {
-        Ok(text) => text,
-        Err(error) => {
-            let _ = service.store().release_token_request_claim(&id, &operator).await;
-            return Err(ApiError::internal(format!("The request could not be stored: {error}.")));
+        match service.store().claim_token_request(&id, &operator).await? {
+            ClaimOutcome::Claimed => {}
+            ClaimOutcome::NotFound => return Err(no_token_request()),
+            ClaimOutcome::AlreadyDecided { status, decided_by } => {
+                return Err(already_decided(&status, decided_by.as_deref(), &operator));
+            }
         }
-    };
-    let token_id = match random_id() {
-        Ok(token_id) => token_id,
-        Err(error) => {
-            let _ = service.store().release_token_request_claim(&id, &operator).await;
-            return Err(ApiError::internal(error));
-        }
-    };
-    let token_record = TokenRecord {
-        id: token_id,
-        operator: operator.clone(),
-        label: request.label,
-        subject: request.subject.to_string(),
-        request: stored.clone(),
-        token: signed.as_str().to_owned(),
-        revocation_id: signed.revocation_id().to_owned(),
-        issued: now.unix_timestamp(),
-        expires: request.expires.map(OffsetDateTime::unix_timestamp),
-        revoked: None,
-    };
-    let updated =
-        match service.store().complete_token_request_approval(&id, &operator, now.unix_timestamp(), stored, token_record.clone()).await {
-            Ok(Some(record)) => record,
-            Ok(None) => return Err(already_decided("decided")),
+        let signed = match service.custody().sign(&operator, &request, now).await {
+            Ok(token) => token,
             Err(error) => {
+                // Signing did not produce a token, so releasing the claim lets an operator retry safely.
                 let _ = service.store().release_token_request_claim(&id, &operator).await;
-                return Err(error.into());
+                return Err(match error {
+                    SignError::NoKeypair => no_keypair(),
+                    SignError::Request(error) => refused(error),
+                    SignError::Custody(error) => ApiError::custody(error.0),
+                });
             }
         };
+        let pending = super::PendingApproval {
+            operator: operator.clone(),
+            decided_at: now,
+            final_request: stored.clone(),
+            token: TokenRecord {
+                id: token_id,
+                operator,
+                label: request.label,
+                subject: request.subject.to_string(),
+                request: stored,
+                token: signed.as_str().to_owned(),
+                revocation_id: signed.revocation_id().to_owned(),
+                issued: now.unix_timestamp(),
+                expires: request.expires.map(OffsetDateTime::unix_timestamp),
+                revoked: None,
+            },
+        };
+        persist_approval(&service, &id, pending).await
+    });
+
+    let (updated, token_record, decided_at) =
+        task.await.map_err(|error| ApiError::internal(format!("Approval task failed: {error}.")))??;
     Ok((
         StatusCode::CREATED,
         Json(json!({
             "request": token_request_entry(updated)?,
-            "token": entry(token_record, now)?,
+            "token": entry(token_record, decided_at)?,
         })),
     )
         .into_response())
+}
+
+async fn persist_approval(
+    service: &Arc<Service>,
+    id: &str,
+    pending: super::PendingApproval,
+) -> Result<(TokenRequestRecord, TokenRecord, OffsetDateTime), ApiError> {
+    match service
+        .store()
+        .complete_token_request_approval(
+            id,
+            &pending.operator,
+            pending.decided_at.unix_timestamp(),
+            pending.final_request.clone(),
+            pending.token.clone(),
+        )
+        .await
+    {
+        Ok(Some(record)) => Ok((record, pending.token, pending.decided_at)),
+        Ok(None) => Err(already_decided("decided", None, &pending.operator)),
+        Err(error) => {
+            // Never release the claim back to pending after signing succeeded; retain the signed token for idempotent retry.
+            service.store_pending_approval(id.to_owned(), pending);
+            Err(error.into())
+        }
+    }
 }
 
 async fn deny_token_request(
@@ -767,7 +794,7 @@ async fn deny_token_request(
     match service.store().deny_token_request(&id, &operator, now.unix_timestamp()).await? {
         DenyOutcome::Denied(record) => Ok(Json(token_request_entry(record)?)),
         DenyOutcome::NotFound => Err(no_token_request()),
-        DenyOutcome::AlreadyDecided(status) => Err(already_decided(&status)),
+        DenyOutcome::AlreadyDecided { status, decided_by } => Err(already_decided(&status, decided_by.as_deref(), &operator)),
     }
 }
 

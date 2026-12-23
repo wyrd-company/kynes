@@ -39,13 +39,14 @@ export function RequestDetailView({ id }: { id: string }) {
   const query = useQuery(tokenRequestQuery(id));
   const [signed, setSigned] = useState<TokenEntry | null>(null);
   const [conflictMessage, setConflictMessage] = useState<string | null>(null);
+  const [justDenied, setJustDenied] = useState(false);
 
   const deny = useMutation({
     mutationFn: () => api.denyTokenRequest(id),
     onSuccess: async (updated) => {
+      setJustDenied(true);
       queryClient.setQueryData(tokenRequestQuery(id).queryKey, updated);
       await queryClient.invalidateQueries({ queryKey: ["token-requests"] });
-      toast.success("Denied the token request.");
     },
     onError: async (error) => {
       if (error instanceof ApiError && error.code === "request-already-decided") {
@@ -97,23 +98,36 @@ export function RequestDetailView({ id }: { id: string }) {
           <div className="bg-muted h-4 w-96 animate-pulse rounded" />
         </div>
       ) : query.isError ? (
-        <Alert variant="destructive">
-          <CircleAlertIcon aria-hidden />
-          <AlertTitle>
-            {query.error instanceof ApiError && query.error.status === 404
-              ? "Token request not found"
-              : "The token request could not be loaded"}
-          </AlertTitle>
-          <AlertDescription>
-            <p>{describeError(query.error)}</p>
-            {!(query.error instanceof ApiError && query.error.status === 404) && (
-              <Button variant="outline" size="sm" className="mt-2" onClick={() => query.refetch()}>
-                <RotateCwIcon aria-hidden />
-                Try again
-              </Button>
-            )}
-          </AlertDescription>
-        </Alert>
+        conflictMessage && query.error instanceof ApiError && query.error.status === 404 ? (
+          <>
+            <PageHeading title="Token request" />
+            <Alert variant="warning">
+              <CircleAlertIcon aria-hidden />
+              <AlertTitle>This request was already decided</AlertTitle>
+              <AlertDescription>
+                <p>{conflictMessage}</p>
+              </AlertDescription>
+            </Alert>
+          </>
+        ) : (
+          <Alert variant="destructive">
+            <CircleAlertIcon aria-hidden />
+            <AlertTitle>
+              {query.error instanceof ApiError && query.error.status === 404
+                ? "Token request not found"
+                : "The token request could not be loaded"}
+            </AlertTitle>
+            <AlertDescription>
+              <p>{describeError(query.error)}</p>
+              {!(query.error instanceof ApiError && query.error.status === 404) && (
+                <Button variant="outline" size="sm" className="mt-2" onClick={() => query.refetch()}>
+                  <RotateCwIcon aria-hidden />
+                  Try again
+                </Button>
+              )}
+            </AlertDescription>
+          </Alert>
+        )
       ) : query.data.status === "pending" && initialForm ? (
         <>
           <PageHeading title="Review token request">
@@ -166,7 +180,12 @@ export function RequestDetailView({ id }: { id: string }) {
           />
         </>
       ) : (
-        <DecidedRequest entry={query.data} operator={me.data?.operator ?? ""} conflictMessage={conflictMessage} />
+        <DecidedRequest
+          entry={query.data}
+          operator={me.data?.operator ?? ""}
+          conflictMessage={conflictMessage}
+          justDenied={justDenied}
+        />
       )}
     </>
   );
@@ -204,10 +223,12 @@ function DecidedRequest({
   entry,
   operator,
   conflictMessage,
+  justDenied,
 }: {
   entry: TokenRequestEntry;
   operator: string;
   conflictMessage: string | null;
+  justDenied: boolean;
 }) {
   const badge = STATUS_BADGE[entry.status];
   const tokenId = entry["token-id"];
@@ -251,7 +272,11 @@ function DecidedRequest({
             </div>
           )}
           {entry.status === "denied" && (
-            <p className="text-muted-foreground text-sm">No token was signed for this request.</p>
+            <p role={justDenied ? "status" : undefined} className="text-muted-foreground text-sm">
+              {justDenied
+                ? "Denied the token request. No token was signed for this request."
+                : "No token was signed for this request."}
+            </p>
           )}
         </Section>
 

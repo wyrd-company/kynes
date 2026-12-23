@@ -175,5 +175,35 @@ describe("formFromRequest", () => {
     expect(form.ttl).toBe("none");
     expect(form.date).toBe("");
     expect(form.choice).toBe(false);
+    expect(form.exactExpiresAt).toBeUndefined();
+  });
+
+  it("preserves exact seconds and DST-ambiguous instants until the operator edits the expiry", () => {
+    const dstFallBack = "2031-11-02T09:30:47Z";
+    const form = formFromRequest({
+      label: "DST round-trip",
+      subject: { kind: "t3-thread", id: "agent-1" },
+      "operator-choice": null,
+      grants: [],
+      directives: [],
+      "expires-at": dstFallBack,
+    });
+    expect(form.exactExpiresAt).toBe(dstFallBack);
+    expect(localErrors(form, now)).toEqual({});
+    expect(toRequest(form, now)["expires-at"]).toBe(dstFallBack);
+
+    const ordinary = "2027-06-15T14:22:53Z";
+    const ordinaryForm = formFromRequest({
+      label: "Seconds round-trip",
+      subject: { kind: "t3-thread", id: "agent-2" },
+      "operator-choice": null,
+      grants: [],
+      directives: [],
+      "expires-at": ordinary,
+    });
+    expect(toRequest(ordinaryForm, now)["expires-at"]).toBe(ordinary);
+
+    const edited = { ...form, ttl: "24h" as const, exactExpiresAt: undefined };
+    expect(toRequest(edited, now)["expires-at"]).toBe("2026-12-17T08:00:00Z");
   });
 });

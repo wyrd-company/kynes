@@ -18,12 +18,13 @@ import { VisibleText } from "@/components/visible-text";
 import { ApiError, api, describeError, type SubjectKind, type TokenEntry, type TokenRequest } from "@/lib/api";
 import { grantNamesQuery, useMe } from "@/lib/queries";
 import { SUBJECT_KINDS, subjectKindLabel } from "@/lib/terms";
-import { expiryFor, formatDateTime, PRESETS, type Ttl, toLocalInput } from "@/lib/time";
+import { formatDateTime, PRESETS, type Ttl, toLocalInput } from "@/lib/time";
 import {
   type Errors,
   emptyDirective,
   emptyGrant,
   errorKeyFor,
+  formExpiry,
   localErrors,
   type Row,
   rowField,
@@ -182,7 +183,7 @@ export function TokenEditor({
   }
 
   const hasKeypair = me.data?.["has-keypair"] ?? true;
-  const expiry = expiryFor(form.ttl, form.date, now);
+  const expiry = formExpiry(form, now);
 
   return (
     <>
@@ -622,7 +623,7 @@ function TimeToLive({
         aria-labelledby={`${id}-legend`}
         value={form.ttl}
         onValueChange={(ttl) => {
-          const change: Partial<TokenForm> = { ttl: ttl as Ttl };
+          const change: Partial<TokenForm> = { ttl: ttl as Ttl, exactExpiresAt: undefined };
           if (ttl === "date" && !form.date) change.date = toLocalInput(new Date(Date.now() + 24 * 3_600_000));
           update(change);
           clearError();
@@ -656,7 +657,7 @@ function TimeToLive({
             aria-invalid={error ? true : undefined}
             aria-describedby={error ? `${id}-error` : undefined}
             onChange={(event) => {
-              update({ date: event.target.value });
+              update({ date: event.target.value, exactExpiresAt: undefined });
               clearError();
             }}
           />

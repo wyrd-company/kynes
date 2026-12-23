@@ -3,7 +3,7 @@
 mod support;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -870,4 +870,227 @@ async fn public_token_request_submission_requires_json_and_validates_fields() {
     let answer = harness.send(invalid, Some(&bad)).await;
     assert_eq!((answer.status, answer.code()), (StatusCode::UNPROCESSABLE_ENTITY, "invalid-request"));
     assert_eq!(answer.body["field"], "grants[0]");
+
+    // Bodies above 64 KiB and beyond Axum's 2 MiB default both return documented JSON 400 bad-request.
+    for size in [65_537_usize, 2_097_153_usize] {
+        let oversized = Request::post("/api/public/token-requests")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(vec![b' '; size]))
+            .unwrap();
+        let answer = harness.send(oversized, None).await;
+        assert_eq!((answer.status, answer.code()), (StatusCode::BAD_REQUEST, "bad-request"), "size {size}: {}", answer.text);
+    }
+}
+
+#[tokio::test]
+async fn public_review_url_never_exposes_credentials_from_public_url() {
+    let state_dir = tempfile::tempdir().unwrap();
+    let store = Store::open(state_dir.path()).unwrap();
+    let custody = Arc::new(Memory::new());
+    let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse("https://fixture:fake-password@kynes.example.com/").unwrap());
+    let clock = Arc::new(Mutex::new(datetime!(2026-12-16 08:00 UTC)));
+    let read = clock.clone();
+    let service = Arc::new(Service::new(store, custody.clone(), sessions).with_clock(Arc::new(move || *read.lock().unwrap())));
+    let harness = Harness { router: router(service.clone()), service, custody, clock, openapi: OpenApi::load(), state_dir };
+
+    let proposed = release_night("2026-12-17T08:00:00Z");
+    let submit = Request::post("/api/public/token-requests")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(proposed.to_string()))
+        .unwrap();
+    let submitted = harness.send(submit, Some(&proposed)).await;
+    assert_eq!(submitted.status, StatusCode::CREATED, "{}", submitted.text);
+    let review_url = submitted.body["review-url"].as_str().unwrap();
+    assert!(review_url.starts_with("https://kynes.example.com/requests/"), "{review_url}");
+    assert!(!review_url.contains("fixture") && !review_url.contains("fake-password"), "credentials leaked: {review_url}");
+}
+
+#[tokio::test]
+async fn non_decider_cannot_distinguish_approved_from_denied_in_conflict_responses() {
+    let harness = Harness::new();
+    let alice = harness.operator_with_keypair("alice").await;
+    let bob = harness.operator_with_keypair("bob").await;
+    let proposed = release_night("2026-12-17T08:00:00Z");
+
+    let submit_one = || async {
+        let req = Request::post("/api/public/token-requests")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(proposed.to_string()))
+            .unwrap();
+        harness.send(req, Some(&proposed)).await.body["id"].as_str().unwrap().to_owned()
+    };
+    let approved_id = submit_one().await;
+    let denied_id = submit_one().await;
+
+    assert_eq!(
+        harness.post(&format!("/api/token-requests/{approved_id}/approve"), &bob, proposed.clone()).await.status,
+        StatusCode::CREATED
+    );
+    assert_eq!(harness.call(Method::POST, &format!("/api/token-requests/{denied_id}/deny"), Some(&bob), None).await.status, StatusCode::OK);
+
+    // Alice's stale approve and deny on both requests must return the identical neutral 409 message.
+    let a_approve_on_approved = harness.post(&format!("/api/token-requests/{approved_id}/approve"), &alice, proposed.clone()).await;
+    let a_approve_on_denied = harness.post(&format!("/api/token-requests/{denied_id}/approve"), &alice, proposed.clone()).await;
+    let a_deny_on_approved = harness.call(Method::POST, &format!("/api/token-requests/{approved_id}/deny"), Some(&alice), None).await;
+    let a_deny_on_denied = harness.call(Method::POST, &format!("/api/token-requests/{denied_id}/deny"), Some(&alice), None).await;
+
+    for answer in [&a_approve_on_approved, &a_approve_on_denied, &a_deny_on_approved, &a_deny_on_denied] {
+        assert_eq!((answer.status, answer.code()), (StatusCode::CONFLICT, "request-already-decided"), "{}", answer.text);
+        assert_eq!(answer.body["message"], "This token request has already been decided.", "{}", answer.text);
+    }
+}
+
+/// A custody wrapper that fails the first `sign` call and succeeds afterwards, counting invocations.
+struct FailOnceCustody {
+    inner: Memory,
+    fail_next: AtomicBool,
+    sign_calls: AtomicUsize,
+}
+
+impl Custody for FailOnceCustody {
+    fn create<'a>(&'a self, operator: &'a str) -> BoxFuture<'a, Result<PublicKey, CustodyError>> {
+        self.inner.create(operator)
+    }
+
+    fn sign<'a>(&'a self, operator: &'a str, request: &'a TokenRequest, now: OffsetDateTime) -> BoxFuture<'a, Result<Token, SignError>> {
+        self.sign_calls.fetch_add(1, Ordering::SeqCst);
+        if self.fail_next.swap(false, Ordering::SeqCst) {
+            return Box::pin(async { Err(SignError::Custody(CustodyError("transient custody outage".to_owned()))) });
+        }
+        self.inner.sign(operator, request, now)
+    }
+
+    fn check(&self) -> BoxFuture<'_, Result<(), CustodyError>> {
+        self.inner.check()
+    }
+}
+
+#[tokio::test]
+async fn failure_before_signing_allows_retry_and_failure_after_signing_never_re_signs() {
+    // Stage 1: custody fails before signing -> claim released back to pending -> retry signs once and succeeds.
+    let state_dir = tempfile::tempdir().unwrap();
+    let store = Store::open(state_dir.path()).unwrap();
+    let custody = Arc::new(FailOnceCustody { inner: Memory::new(), fail_next: AtomicBool::new(true), sign_calls: AtomicUsize::new(0) });
+    let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap());
+    let clock = Arc::new(Mutex::new(datetime!(2026-12-16 08:00 UTC)));
+    let read = clock.clone();
+    let service = Arc::new(Service::new(store, custody.clone(), sessions).with_clock(Arc::new(move || *read.lock().unwrap())));
+    let harness =
+        Harness { router: router(service.clone()), service, custody: Arc::new(Memory::new()), clock, openapi: OpenApi::load(), state_dir };
+
+    let alice = harness.operator_with_keypair("alice").await;
+    let proposed = release_night("2026-12-17T08:00:00Z");
+    let submit = Request::post("/api/public/token-requests")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(proposed.to_string()))
+        .unwrap();
+    let id1 = harness.send(submit, Some(&proposed)).await.body["id"].as_str().unwrap().to_owned();
+
+    let failed = harness.post(&format!("/api/token-requests/{id1}/approve"), &alice, proposed.clone()).await;
+    assert_eq!((failed.status, failed.code()), (StatusCode::SERVICE_UNAVAILABLE, "custody-unavailable"));
+    assert_eq!(harness.get(&format!("/api/token-requests/{id1}"), Some(&alice)).await.body["status"], "pending");
+
+    let retried = harness.post(&format!("/api/token-requests/{id1}/approve"), &alice, proposed.clone()).await;
+    assert_eq!(retried.status, StatusCode::CREATED, "{}", retried.text);
+    assert_eq!(custody.sign_calls.load(Ordering::SeqCst), 2, "one failed attempt plus one successful sign");
+
+    // Stage 2: signing succeeds, then SQLite token insert fails once -> request is NOT reopened to pending,
+    // and retry persists the already-signed token without invoking custody.sign again.
+    let submit2 = Request::post("/api/public/token-requests")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(proposed.to_string()))
+        .unwrap();
+    let id2 = harness.send(submit2, Some(&proposed)).await.body["id"].as_str().unwrap().to_owned();
+    let calls_before = custody.sign_calls.load(Ordering::SeqCst);
+
+    let db_path = harness.state_dir.path().join(FILE_NAME);
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TRIGGER fail_token_insert BEFORE INSERT ON tokens BEGIN SELECT RAISE(ABORT, 'disk full'); END;")
+            .unwrap();
+    }
+
+    let storage_failed = harness.post(&format!("/api/token-requests/{id2}/approve"), &alice, proposed.clone()).await;
+    assert_eq!((storage_failed.status, storage_failed.code()), (StatusCode::SERVICE_UNAVAILABLE, "storage-unavailable"));
+    assert_eq!(custody.sign_calls.load(Ordering::SeqCst), calls_before + 1);
+    assert_eq!(
+        harness.get("/api/token-requests", Some(&alice)).await.body["requests"].as_array().unwrap().len(),
+        0,
+        "must not reopen pending"
+    );
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("DROP TRIGGER fail_token_insert;").unwrap();
+    }
+
+    let persisted = harness.post(&format!("/api/token-requests/{id2}/approve"), &alice, proposed).await;
+    assert_eq!(persisted.status, StatusCode::CREATED, "{}", persisted.text);
+    assert_eq!(custody.sign_calls.load(Ordering::SeqCst), calls_before + 1, "retry must not re-sign");
+    assert_eq!(harness.get("/api/tokens?state=all", Some(&alice)).await.body["tokens"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn client_disconnect_during_signing_completes_without_stranding_request() {
+    use tokio::io::AsyncWriteExt;
+
+    let state_dir = tempfile::tempdir().unwrap();
+    let store = Store::open(state_dir.path()).unwrap();
+    let custody = Arc::new(DelayedCountingCustody { inner: Memory::new(), sign_calls: AtomicUsize::new(0) });
+    let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap());
+    let clock = Arc::new(Mutex::new(datetime!(2026-12-16 08:00 UTC)));
+    let read = clock.clone();
+    let service = Arc::new(Service::new(store, custody.clone(), sessions).with_clock(Arc::new(move || *read.lock().unwrap())));
+    let app = router(service.clone());
+    let harness = Harness {
+        router: app.clone(),
+        service: service.clone(),
+        custody: Arc::new(Memory::new()),
+        clock,
+        openapi: OpenApi::load(),
+        state_dir,
+    };
+
+    let alice = harness.operator_with_keypair("alice").await;
+    let proposed = release_night("2026-12-17T08:00:00Z");
+    let submit = Request::post("/api/public/token-requests")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(proposed.to_string()))
+        .unwrap();
+    let id = harness.send(submit, Some(&proposed)).await.body["id"].as_str().unwrap().to_owned();
+
+    // Serve over real TCP, send the approve request, wait until signing begins, then drop the TCP socket.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let body = proposed.to_string();
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let raw_request = format!(
+        "POST /api/token-requests/{id}/approve HTTP/1.1\r\nHost: {addr}\r\nOrigin: {PUBLIC_URL}\r\nCookie: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        alice.0,
+        body.len()
+    );
+    stream.write_all(raw_request.as_bytes()).await.unwrap();
+    stream.flush().await.unwrap();
+
+    for _ in 0..50 {
+        if custody.sign_calls.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(custody.sign_calls.load(Ordering::SeqCst), 1, "approval entered signing");
+    drop(stream);
+
+    // Wait for the detached approval task to finish signing and committing.
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    server.abort();
+
+    let detail = harness.get(&format!("/api/token-requests/{id}"), Some(&alice)).await;
+    assert_eq!(detail.status, StatusCode::OK, "request must not be stranded in issuing: {}", detail.text);
+    assert_eq!(detail.body["status"], "approved");
+    assert_eq!(harness.get("/api/tokens?state=all", Some(&alice)).await.body["tokens"].as_array().unwrap().len(), 1);
 }

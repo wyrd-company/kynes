@@ -3,6 +3,7 @@
 //! The schema is created when the file is new, and there are no migrations. Times are Unix seconds. Every call runs on a blocking thread, one at a time.
 
 use std::fmt;
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -11,6 +12,9 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 /// The database's file name in the state directory.
 pub const FILE_NAME: &str = "kynes.db";
+
+/// The exclusive lock file held while a `Store` owns the state directory.
+const LOCK_FILE_NAME: &str = "kynes.lock";
 
 /// The grant names a new database offers.
 pub const DEFAULT_GRANT_NAMES: [&str; 2] = ["merge", "release"];
@@ -129,7 +133,7 @@ pub struct TokenRequestRecord {
 pub enum ClaimOutcome {
     Claimed,
     NotFound,
-    AlreadyDecided(String),
+    AlreadyDecided { status: String, decided_by: Option<String> },
 }
 
 /// Outcome of atomically denying a pending token request.
@@ -137,7 +141,7 @@ pub enum ClaimOutcome {
 pub enum DenyOutcome {
     Denied(TokenRequestRecord),
     NotFound,
-    AlreadyDecided(String),
+    AlreadyDecided { status: String, decided_by: Option<String> },
 }
 
 const TOKEN_REQUEST_COLUMNS: &str = "id, status, request, created, decided_by, decided_at, token_id, final_request";
@@ -176,6 +180,7 @@ fn token_record(row: &Row<'_>) -> rusqlite::Result<TokenRecord> {
 #[derive(Clone)]
 pub struct Store {
     connection: Arc<Mutex<Connection>>,
+    _lock: Arc<File>,
     path: PathBuf,
 }
 
@@ -186,19 +191,31 @@ impl fmt::Debug for Store {
 }
 
 impl Store {
-    /// Opens `kynes.db` in `state_dir`, creating the directory and the schema when they are new, and checks that the database can be written.
+    /// Opens `kynes.db` in `state_dir`, acquiring an exclusive lock on the state directory before creating or upgrading the schema and recovering any interrupted claims.
     pub fn open(state_dir: &Path) -> Result<Store, StoreError> {
         let unusable = |error: &dyn fmt::Display| StoreError(format!("the state directory {} is not usable: {error}", state_dir.display()));
         if state_dir.exists() && !state_dir.is_dir() {
             return Err(unusable(&"it is not a directory"));
         }
         std::fs::create_dir_all(state_dir).map_err(|error| unusable(&error))?;
+        let lock_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(state_dir.join(LOCK_FILE_NAME))
+            .map_err(|error| unusable(&error))?;
+        match lock_file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(unusable(&"another Kynes process is already using it")),
+            Err(TryLockError::Error(error)) => return Err(unusable(&error)),
+        }
         let path = state_dir.join(FILE_NAME);
         let mut connection = Connection::open(&path).map_err(|error| unusable(&error))?;
         connection.busy_timeout(Duration::from_secs(5)).map_err(|error| unusable(&error))?;
         connection.pragma_update(None, "foreign_keys", true).map_err(|error| unusable(&error))?;
         prepare(&mut connection).map_err(|error| unusable(&error))?;
-        Ok(Store { connection: Arc::new(Mutex::new(connection)), path })
+        Ok(Store { connection: Arc::new(Mutex::new(connection)), _lock: Arc::new(lock_file), path })
     }
 
     /// The database file.
@@ -451,12 +468,13 @@ impl Store {
                 transaction.commit()?;
                 return Ok(ClaimOutcome::Claimed);
             }
-            let existing: Option<String> =
-                transaction.query_row("SELECT status FROM token_requests WHERE id = ?1", [&id], |row| row.get(0)).optional()?;
+            let existing: Option<(String, Option<String>)> = transaction
+                .query_row("SELECT status, decided_by FROM token_requests WHERE id = ?1", [&id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?;
             transaction.commit()?;
             Ok(match existing {
                 None => ClaimOutcome::NotFound,
-                Some(status) => ClaimOutcome::AlreadyDecided(status),
+                Some((status, decided_by)) => ClaimOutcome::AlreadyDecided { status, decided_by },
             })
         })
         .await
@@ -537,12 +555,13 @@ impl Store {
                 transaction.commit()?;
                 return Ok(DenyOutcome::Denied(record));
             }
-            let existing: Option<String> =
-                transaction.query_row("SELECT status FROM token_requests WHERE id = ?1", [&id], |row| row.get(0)).optional()?;
+            let existing: Option<(String, Option<String>)> = transaction
+                .query_row("SELECT status, decided_by FROM token_requests WHERE id = ?1", [&id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?;
             transaction.commit()?;
             Ok(match existing {
                 None => DenyOutcome::NotFound,
-                Some(status) => DenyOutcome::AlreadyDecided(status),
+                Some((status, decided_by)) => DenyOutcome::AlreadyDecided { status, decided_by },
             })
         })
         .await
@@ -763,10 +782,24 @@ mod tests {
         store.add_token_request(req).await.unwrap();
 
         assert_eq!(store.claim_token_request("req1", "alice").await.unwrap(), ClaimOutcome::Claimed);
-        assert_eq!(store.claim_token_request("req1", "alice").await.unwrap(), ClaimOutcome::AlreadyDecided("issuing".to_owned()));
-        assert_eq!(store.deny_token_request("req1", "bob", 11).await.unwrap(), DenyOutcome::AlreadyDecided("issuing".to_owned()));
+        assert_eq!(
+            store.claim_token_request("req1", "alice").await.unwrap(),
+            ClaimOutcome::AlreadyDecided { status: "issuing".to_owned(), decided_by: Some("alice".to_owned()) }
+        );
+        assert_eq!(
+            store.deny_token_request("req1", "bob", 11).await.unwrap(),
+            DenyOutcome::AlreadyDecided { status: "issuing".to_owned(), decided_by: Some("alice".to_owned()) }
+        );
 
-        // Reopening recovers an interrupted issuing claim back to pending.
+        // An overlapping open on the same state directory is refused and does not reset the live claim.
+        let overlap = Store::open(&dir.path().join("state")).unwrap_err().to_string();
+        assert!(overlap.contains("already using it"), "{overlap}");
+        assert_eq!(
+            store.claim_token_request("req1", "alice").await.unwrap(),
+            ClaimOutcome::AlreadyDecided { status: "issuing".to_owned(), decided_by: Some("alice".to_owned()) }
+        );
+
+        // Reopening after the owning store stops recovers an interrupted issuing claim back to pending.
         drop(store);
         let store = Store::open(&dir.path().join("state")).unwrap();
         assert_eq!(store.token_request("alice", "req1").await.unwrap().unwrap().status, "pending");
@@ -782,7 +815,10 @@ mod tests {
             .unwrap();
         assert_eq!(approved.status, "approved");
         assert_eq!(approved.token_id.as_deref(), Some("t1"));
-        assert_eq!(store.claim_token_request("req1", "alice").await.unwrap(), ClaimOutcome::AlreadyDecided("approved".to_owned()));
+        assert_eq!(
+            store.claim_token_request("req1", "alice").await.unwrap(),
+            ClaimOutcome::AlreadyDecided { status: "approved".to_owned(), decided_by: Some("alice".to_owned()) }
+        );
         assert_eq!(store.token_request("bob", "req1").await.unwrap(), None, "another operator cannot read alice's decided request");
     }
 }

@@ -124,8 +124,9 @@ function RequestItem({ entry, operator }: { entry: TokenRequestEntry; operator: 
         <h2 id={headingId} className="font-semibold break-words">
           <VisibleText text={shown.label} />
         </h2>
-        <p className="text-muted-foreground mt-0.5 text-sm break-all">
-          {subjectKindLabel(shown.subject.kind)}: <VisibleText text={shown.subject.id} className="font-mono" />
+        <p className="text-muted-foreground mt-0.5 text-sm break-words">
+          {subjectKindLabel(shown.subject.kind)}:{" "}
+          <VisibleText text={shown.subject.id} className="inline-block max-w-full font-mono wrap-anywhere" />
         </p>
       </div>
       <div className="flex min-w-0 flex-col gap-2 break-words">

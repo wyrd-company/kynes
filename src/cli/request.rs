@@ -83,6 +83,15 @@ fn endpoint_url(base: &Url) -> Url {
     url
 }
 
+fn redacted_url(url: &Url) -> String {
+    let mut clean = url.clone();
+    let _ = clean.set_username("");
+    let _ = clean.set_password(None);
+    clean.set_query(None);
+    clean.set_fragment(None);
+    clean.to_string()
+}
+
 /// `kynes request`.
 pub async fn run(args: RequestArgs) -> u8 {
     match run_inner(args).await {
@@ -182,32 +191,33 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
 
     crate::config::vault::ensure_tls_provider();
     let url = endpoint_url(&base_url);
+    let display_url = redacted_url(&url);
     let client =
         reqwest::Client::builder().timeout(TIMEOUT).user_agent(concat!("kynes/", env!("CARGO_PKG_VERSION"))).build().map_err(|error| {
-            eprintln!("error: cannot build HTTP client: {error}");
+            eprintln!("error: cannot build HTTP client: {}", error.without_url());
             Stop(3)
         })?;
     let response = client
-        .post(url.clone())
+        .post(url)
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
         .body(payload.to_string())
         .send()
         .await
         .map_err(|error| {
-            eprintln!("error: could not submit token request to {url}: {error}");
+            eprintln!("error: could not submit token request to {display_url}: {}", error.without_url());
             Stop(3)
         })?;
 
     let status = response.status();
     let body = response.bytes().await.map_err(|error| {
-        eprintln!("error: could not read response from {url}: {error}");
+        eprintln!("error: could not read response from {display_url}: {}", error.without_url());
         Stop(3)
     })?;
 
     if status == StatusCode::CREATED {
         let submitted: SubmittedResponse = serde_json::from_slice(&body).map_err(|error| {
-            eprintln!("error: the service at {url} returned an unreadable response: {error}");
+            eprintln!("error: the service at {display_url} returned an unreadable response: {error}");
             Stop(3)
         })?;
         if args.json {
@@ -232,6 +242,6 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
         return Ok(1);
     }
 
-    eprintln!("error: the Kynes service at {url} answered {status}");
+    eprintln!("error: the Kynes service at {display_url} answered {status}");
     Ok(3)
 }

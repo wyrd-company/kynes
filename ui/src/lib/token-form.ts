@@ -17,6 +17,8 @@ export interface TokenForm {
   rows: Row[];
   ttl: Ttl;
   date: string;
+  /** Original RFC 3339 instant from a submitted request, preserved until the operator edits the expiry. */
+  exactExpiresAt?: string;
 }
 
 let nextKey = 0;
@@ -74,7 +76,17 @@ export function formFromRequest(request: TokenRequest): TokenForm {
     rows,
     ttl: validExpiry ? "date" : "none",
     date: validExpiry ? toLocalInput(validExpiry) : "",
+    exactExpiresAt: validExpiry && expiresAt ? expiresAt : undefined,
   };
+}
+
+/** The expiry a form represents at `now`, preserving an unedited request's exact instant (including seconds and DST offset). */
+export function formExpiry(form: TokenForm, now: Date): Date | null | undefined {
+  if (form.ttl === "date" && form.exactExpiresAt) {
+    const exact = new Date(form.exactExpiresAt);
+    return Number.isNaN(exact.getTime()) ? undefined : exact;
+  }
+  return expiryFor(form.ttl, form.date, now);
 }
 
 /**
@@ -121,7 +133,7 @@ export function localErrors(form: TokenForm, now: Date): Errors {
     if (!row.value) errors[rowField(row.key, "value")] = "Give the grant a value.";
   }
   if (form.ttl === "date") {
-    const at = expiryFor("date", form.date, now);
+    const at = formExpiry(form, now);
     if (!at) errors["expires-at"] = "Choose the date and time the token expires.";
     else if (at.getTime() <= now.getTime()) errors["expires-at"] = "Choose a time in the future.";
   }
@@ -131,7 +143,7 @@ export function localErrors(form: TokenForm, now: Date): Errors {
 /** The token request the form describes at `now`. */
 export function toRequest(form: TokenForm, now: Date): TokenRequest {
   const { grants, directives } = filledRows(form);
-  const expiry = expiryFor(form.ttl, form.date, now);
+  const expiry = formExpiry(form, now);
   return {
     label: form.label,
     subject: { kind: form.kind, id: form.id },

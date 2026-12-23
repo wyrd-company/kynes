@@ -131,7 +131,7 @@ const requestDetailRoute = createRoute({
   path: "/requests/$id",
   component: function RequestDetailRoute() {
     const { id } = requestDetailRoute.useParams();
-    return <RequestDetailView id={id} />;
+    return <RequestDetailView key={id} id={id} />;
   },
 });
 

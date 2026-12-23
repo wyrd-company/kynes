@@ -51,7 +51,7 @@ Return the revoked list.
 
 Submit a token request for an operator to review.
 
-Accepts a proposed token request from an agent without a session and stores it as pending. The response holds only the request id, status, creation time and review URL, with no token string or label.
+Accepts a proposed token request from an agent without a session or `Origin` header and stores it as pending. Requires `Content-Type: application/json`, rejects bodies larger than 64 KiB with 400 `bad-request`, and rejects proposals with more than 100 grants or 100 directives with 422 `invalid-request`. The response holds only the request id, status, creation time and review URL, with no token string or label.
 
 | Status | Response |
 |---|---|
