@@ -1,5 +1,5 @@
 # Supply-chain rules from the dependency security standard: a new release soaks
 # for three days (4320 minutes), and no dependency runs an install script. Add a
-# package that compiles native code to onlyBuiltDependencies.
+# package that compiles native code to allowBuilds.
 minimumReleaseAge: 4320
-onlyBuiltDependencies: []
+allowBuilds: {}

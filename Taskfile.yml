@@ -17,8 +17,8 @@ tasks:
   setup:
     desc: Install the tools the other tasks run, and the git hooks
     cmds:
-      - npm install --global pnpm@12.29.0 @evilmartians/lefthook
-      - cargo install --locked cargo-deny@0.22.3 rumdl@0.3.10 ryl@0.30.0
+      - npm install --global pnpm@12.30.1 @evilmartians/lefthook
+      - cargo install --locked cargo-deny@0.22.3 rumdl@0.4.2 ryl@0.30.1
       - lefthook install
 
   deps:ui:

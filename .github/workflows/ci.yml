@@ -27,8 +27,8 @@ jobs:
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c  # v2.91.2
         with:
           tool: cargo-deny@0.22.3
-      - run: pipx install rumdl==0.3.10
-      - run: pipx install ryl==0.30.0
+      - run: pipx install rumdl==0.4.2
+      - run: pipx install ryl==0.30.1
       - run: task check
 
   # The web interface in a browser, against a development service with keys in memory. It downloads a browser, so it is not part of `task check`.
