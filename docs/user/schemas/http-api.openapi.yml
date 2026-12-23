@@ -26,14 +26,16 @@ paths:
     get:
       operationId: health
       tags: [public]
-      summary: Report that the service is up.
+      summary: Report that the service, its database and OpenBao are reachable.
       responses:
         "200":
-          description: The service is up.
+          description: The service, its database and OpenBao are reachable.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Health"
+        default:
+          $ref: "#/components/responses/Unavailable"
   /api/public/operators:
     get:
       operationId: listOperators

@@ -207,6 +207,31 @@ kynes serve
 kynes serve --config server.yml --listen-address 0.0.0.0:8080
 ```
 
+## `kynes health`
+
+Probe the service's /healthz endpoint and exit 0 when healthy.
+
+### Options
+
+| Flag | Value | Description | Environment |
+|---|---|---|---|
+| `--url` | url | Health endpoint URL to probe. Defaults to http://127.0.0.1:&lt;port&gt;/healthz using the port from KYNES_LISTEN_ADDRESS (or 8080) |  |
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | The service answered healthy. |
+| `1` | The service could not be reached or answered unhealthy; the reason is on standard error. |
+| `2` | The command line or health URL is wrong. |
+
+### Examples
+
+```sh
+kynes health
+kynes health --url http://127.0.0.1:8080/healthz
+```
+
 ## `kynes config`
 
 Check or print the client's or the service's configuration.

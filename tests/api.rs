@@ -11,10 +11,10 @@ use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use kynes::config::secret::{Secret, SecretSource, SecretString};
 use kynes::server::auth::Sessions;
-use kynes::server::custody::Memory;
+use kynes::server::custody::{BoxFuture, Custody, CustodyError, Memory, SignError};
 use kynes::server::store::{FILE_NAME, Store};
 use kynes::server::{Service, api, router};
-use kynes::token::{self, Context, PublicKey, Reason};
+use kynes::token::{self, Context, PublicKey, Reason, Token, TokenRequest};
 use reqwest::Url;
 use serde_json::{Value, json};
 use support::OpenApi;
@@ -595,4 +595,67 @@ async fn the_private_key_is_in_no_response_and_no_database_row() {
     for text in texts {
         assert!(!text.contains(&private.to_bytes_hex()), "{text}");
     }
+}
+
+/// A key custody stub that fails with an error carrying a sensitive OpenBao address.
+struct FailingCustody(&'static str);
+
+impl Custody for FailingCustody {
+    fn create<'a>(&'a self, _operator: &'a str) -> BoxFuture<'a, Result<PublicKey, CustodyError>> {
+        let detail = self.0;
+        Box::pin(async move { Err(CustodyError(format!("OpenBao at {detail} refused the request"))) })
+    }
+
+    fn sign<'a>(&'a self, _operator: &'a str, _request: &'a TokenRequest, _now: OffsetDateTime) -> BoxFuture<'a, Result<Token, SignError>> {
+        let detail = self.0;
+        Box::pin(async move { Err(SignError::Custody(CustodyError(format!("OpenBao at {detail} refused the request")))) })
+    }
+
+    fn check(&self) -> BoxFuture<'_, Result<(), CustodyError>> {
+        let detail = self.0;
+        Box::pin(async move { Err(CustodyError(format!("OpenBao at {detail} could not be reached"))) })
+    }
+}
+
+#[tokio::test]
+async fn health_and_5xx_errors_check_dependencies_and_redact_internal_paths() {
+    let state_dir = tempfile::tempdir().unwrap();
+    let store = Store::open(state_dir.path()).unwrap();
+    let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap());
+    let clock = Arc::new(Mutex::new(datetime!(2026-12-16 08:00 UTC)));
+    let read = clock.clone();
+    let openbao_addr = "http://10.20.30.40:8200";
+    let service =
+        Arc::new(Service::new(store, Arc::new(FailingCustody(openbao_addr)), sessions).with_clock(Arc::new(move || *read.lock().unwrap())));
+    let harness =
+        Harness { router: router(service.clone()), service, custody: Arc::new(Memory::new()), clock, openapi: OpenApi::load(), state_dir };
+
+    // /healthz fails 503 when OpenBao is unreachable, without leaking the OpenBao address.
+    let health = harness.get("/healthz", None).await;
+    assert_eq!((health.status, health.code()), (StatusCode::SERVICE_UNAVAILABLE, "custody-unavailable"));
+    assert!(!health.text.contains(openbao_addr), "OpenBao address leaked: {}", health.text);
+    assert!(!health.text.contains("10.20.30.40"), "OpenBao host leaked: {}", health.text);
+
+    // POST /api/key fails 503 without leaking the OpenBao address.
+    let alice = harness.sign_in("alice").await;
+    let created = harness.call(Method::POST, "/api/key", Some(&alice), None).await;
+    assert_eq!((created.status, created.code()), (StatusCode::SERVICE_UNAVAILABLE, "custody-unavailable"));
+    assert!(!created.text.contains(openbao_addr), "OpenBao address leaked: {}", created.text);
+
+    // Storage failures return 503 without leaking the SQLite database path.
+    let db_path = harness.state_dir.path().join(FILE_NAME);
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute("DROP TABLE tokens", []).unwrap();
+    conn.execute("DROP TABLE operators", []).unwrap();
+    drop(conn);
+
+    let health_db = harness.get("/healthz", None).await;
+    assert_eq!((health_db.status, health_db.code()), (StatusCode::SERVICE_UNAVAILABLE, "storage-unavailable"));
+    assert!(!health_db.text.contains(FILE_NAME), "database file name leaked: {}", health_db.text);
+    assert!(!health_db.text.contains(&harness.state_dir.path().display().to_string()), "state dir leaked: {}", health_db.text);
+
+    let list_ops = harness.get("/api/public/operators", None).await;
+    assert_eq!((list_ops.status, list_ops.code()), (StatusCode::SERVICE_UNAVAILABLE, "storage-unavailable"));
+    assert!(!list_ops.text.contains(FILE_NAME), "database file name leaked: {}", list_ops.text);
+    assert!(!list_ops.text.contains(&harness.state_dir.path().display().to_string()), "state dir leaked: {}", list_ops.text);
 }

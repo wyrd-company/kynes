@@ -28,17 +28,23 @@ use crate::identity::{Identity, IdentityError, Kind};
 use crate::token::{self, Grant, GrantEntry, OPERATOR_GRANT, RequestError, TokenRequest};
 
 /// An error response: a status and an `Error` body with a `code` and a `message`, and for `invalid-request` the `field`.
+/// Server-error responses keep internal diagnostics in `detail` for stderr logs only and send a generic message to callers.
 #[derive(Debug)]
 pub struct ApiError {
     status: StatusCode,
     code: &'static str,
     message: String,
     field: Option<String>,
+    detail: Option<String>,
 }
 
 impl ApiError {
     fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> ApiError {
-        ApiError { status, code, message: message.into(), field: None }
+        ApiError { status, code, message: message.into(), field: None, detail: None }
+    }
+
+    fn server_error(status: StatusCode, code: &'static str, message: &'static str, detail: impl Into<String>) -> ApiError {
+        ApiError { status, code, message: message.to_owned(), field: None, detail: Some(detail.into()) }
     }
 
     pub fn status(&self) -> StatusCode {
@@ -77,25 +83,40 @@ impl ApiError {
         error
     }
 
-    pub fn internal(message: impl Into<String>) -> ApiError {
-        ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
+    pub fn internal(detail: impl Into<String>) -> ApiError {
+        ApiError::server_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "Kynes could not complete the request. Try again, or check the service logs.",
+            detail,
+        )
     }
 
-    fn custody(message: impl Into<String>) -> ApiError {
-        ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "custody-unavailable", message)
+    fn custody(detail: impl Into<String>) -> ApiError {
+        ApiError::server_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "custody-unavailable",
+            "The key store could not be reached. Try again, or check the service logs.",
+            detail,
+        )
     }
 }
 
 impl From<StoreError> for ApiError {
     fn from(error: StoreError) -> ApiError {
-        ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "storage-unavailable", error.0)
+        ApiError::server_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "storage-unavailable",
+            "The Kynes database could not be reached. Try again, or check the service logs.",
+            error.0,
+        )
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         if self.status.is_server_error() {
-            eprintln!("error: {} {}: {}", self.status.as_u16(), self.code, self.message);
+            eprintln!("error: {} {}: {}", self.status.as_u16(), self.code, self.detail.as_deref().unwrap_or(&self.message));
         }
         let mut body = json!({ "code": self.code, "message": self.message });
         if let Some(field) = self.field {
@@ -342,8 +363,10 @@ async fn method_not_allowed(method: Method) -> ApiError {
     ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "method-not-allowed", format!("This endpoint does not take {method} requests."))
 }
 
-async fn health() -> Json<Value> {
-    Json(json!({ "status": "ok" }))
+async fn health(State(service): State<Arc<Service>>) -> Result<Json<Value>, ApiError> {
+    service.store().check().await?;
+    service.custody().check().await.map_err(|error| ApiError::custody(error.0))?;
+    Ok(Json(json!({ "status": "ok" })))
 }
 
 async fn list_operators(State(service): State<Arc<Service>>) -> Result<Json<Value>, ApiError> {

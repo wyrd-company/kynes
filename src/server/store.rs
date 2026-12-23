@@ -134,6 +134,15 @@ impl Store {
         &self.path
     }
 
+    /// Checks that the database answers a read query, for health checks.
+    pub async fn check(&self) -> Result<(), StoreError> {
+        self.run(|connection| {
+            let _: i64 = connection.query_row("SELECT count(*) FROM operators", [], |row| row.get(0))?;
+            Ok(())
+        })
+        .await
+    }
+
     async fn run<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,

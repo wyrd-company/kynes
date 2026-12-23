@@ -58,6 +58,7 @@ ENV KYNES_STATE_DIR=/data \
     KYNES_LISTEN_ADDRESS=0.0.0.0:8080
 VOLUME ["/data"]
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["/usr/local/bin/kynes", "health"]
 USER nonroot
 ENTRYPOINT ["/usr/local/bin/kynes"]
 # serve reads /etc/kynes/server.yml when it exists, then the environment.

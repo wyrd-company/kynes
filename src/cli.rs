@@ -7,6 +7,7 @@
 use clap::{Args, Parser, Subcommand};
 
 pub mod config;
+pub mod health;
 pub mod holder;
 mod render;
 pub mod serve;
@@ -41,6 +42,9 @@ pub enum Command {
     /// Run the service from the server configuration.
     #[command(after_long_help = help_tail(&["serve"]))]
     Serve(serve::ServeArgs),
+    /// Probe the service's /healthz endpoint and exit 0 when healthy.
+    #[command(after_long_help = help_tail(&["health"]))]
+    Health(health::HealthArgs),
     /// Check or print the client's or the service's configuration.
     Config {
         #[command(subcommand)]
@@ -102,6 +106,14 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
             (2, "The command line or the configuration is wrong."),
         ],
     ),
+    (
+        &["health"],
+        &[
+            (0, "The service answered healthy."),
+            (1, "The service could not be reached or answered unhealthy; the reason is on standard error."),
+            (2, "The command line or health URL is wrong."),
+        ],
+    ),
     (&["config", "validate"], &[(0, "The configuration is valid."), (2, "The command line or the configuration is wrong.")]),
     (&["config", "show"], &[(0, "The configuration was printed."), (2, "The command line or the configuration is wrong.")]),
 ];
@@ -120,6 +132,7 @@ pub const EXAMPLES: &[(CommandPath, &[&str])] = &[
     (&["whoami"], &["kynes whoami"]),
     (&["skill"], &["kynes skill > SKILL.md"]),
     (&["serve"], &["kynes serve", "kynes serve --config server.yml --listen-address 0.0.0.0:8080"]),
+    (&["health"], &["kynes health", "kynes health --url http://127.0.0.1:8080/healthz"]),
     (&["config", "validate"], &["kynes config validate --mode client"]),
     (&["config", "show"], &["kynes config show --mode server --json"]),
 ];

@@ -1225,6 +1225,63 @@
       "summary": "Run the service from the server configuration"
     },
     {
+      "examples": [
+        "kynes health",
+        "kynes health --url http://127.0.0.1:8080/healthz"
+      ],
+      "mode": "non-interactive",
+      "name": "health",
+      "options": [
+        {
+          "description": "Health endpoint URL to probe. Defaults to http://127.0.0.1:<port>/healthz using the port from KYNES_LISTEN_ADDRESS (or 8080)",
+          "flags": [
+            "--url"
+          ],
+          "kind": "option",
+          "name": "url",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "url"
+          }
+        },
+        {
+          "description": "Print help (see a summary with '-h')",
+          "flags": [
+            "--help",
+            "-h"
+          ],
+          "kind": "flag",
+          "name": "help",
+          "repeatable": false,
+          "required": false
+        }
+      ],
+      "output": {
+        "exit-codes": [
+          {
+            "code": 0,
+            "meaning": "The service answered healthy."
+          },
+          {
+            "code": 1,
+            "meaning": "The service could not be reached or answered unhealthy; the reason is on standard error."
+          },
+          {
+            "code": 2,
+            "meaning": "The command line or health URL is wrong."
+          }
+        ],
+        "modes": [
+          {
+            "machine-readable": false,
+            "name": "text"
+          }
+        ]
+      },
+      "summary": "Probe the service's /healthz endpoint and exit 0 when healthy"
+    },
+    {
       "mode": "non-interactive",
       "name": "config",
       "options": [

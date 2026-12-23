@@ -5,6 +5,7 @@ use kynes::cli::{self, Cli, Command};
 async fn main() -> std::io::Result<()> {
     let code = match Cli::parse().command {
         Command::Serve(args) => cli::serve::run(args).await,
+        Command::Health(args) => cli::health::run(args).await,
         Command::Config { command } => cli::config::run(command),
         Command::Verify(args) => cli::holder::verify(args).await,
         Command::Attenuate(args) => cli::holder::attenuate(args).await,

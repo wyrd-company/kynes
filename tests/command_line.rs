@@ -775,6 +775,36 @@ fn skill_prints_the_skill_that_ships_with_the_binary() {
     assert_eq!(text(&output.stdout), std::fs::read_to_string(repository().join("skills/kynes/SKILL.md")).unwrap());
 }
 
+#[test]
+fn health_probes_the_service_and_uses_listen_address_by_default() {
+    let service = StandIn::start();
+    service.route("/healthz", 200, json!({ "status": "ok" }));
+    let client = Client::new(&service.url);
+
+    // Explicit --url passes on 200 {"status":"ok"}.
+    let output = client.command(&["health", "--url", &format!("{}/healthz", service.url)]).output().unwrap();
+    assert_exit(&output, 0);
+
+    // Without --url, KYNES_LISTEN_ADDRESS supplies the port to probe on loopback.
+    let port = service.url.rsplit(':').next().unwrap();
+    let output = client.command(&["health"]).env("KYNES_LISTEN_ADDRESS", format!("0.0.0.0:{port}")).output().unwrap();
+    assert_exit(&output, 0);
+
+    // 503 unhealthy exits 1.
+    service.route("/healthz", 503, json!({ "code": "custody-unavailable", "message": "Unavailable." }));
+    let output = client.command(&["health", "--url", &format!("{}/healthz", service.url)]).output().unwrap();
+    assert_exit(&output, 1);
+    assert!(text(&output.stderr).contains("503"));
+
+    // Unreachable URL exits 1.
+    let output = client.command(&["health", "--url", &format!("{}/healthz", unreachable_url())]).output().unwrap();
+    assert_exit(&output, 1);
+
+    // Invalid URL exits 2.
+    let output = client.command(&["health", "--url", "not-a-url"]).output().unwrap();
+    assert_exit(&output, 2);
+}
+
 // The issue's acceptance scenario, as far as the command line goes.
 
 #[test]

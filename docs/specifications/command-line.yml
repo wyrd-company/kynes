@@ -14,6 +14,8 @@ description: >-
 
   `kynes serve` runs the service.
 
+  `kynes health` probes a running service's `/healthz` endpoint and exits `0` when healthy, for container health checks and operational probes.
+
   `kynes config validate` and `kynes config show` inspect configuration, as the configuration standard defines them, with `--mode client` or `--mode server`.
 
   The token. `verify` and `attenuate` read the token from exactly one of: the `KYNES_TOKEN` environment variable, `--token-file <path>`, or `--token-stdin`. A flag wins over the environment variable. The token is never a command-line argument. Surrounding whitespace is trimmed.

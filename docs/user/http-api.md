@@ -49,11 +49,12 @@ Return the revoked list.
 
 ### `GET /healthz`
 
-Report that the service is up.
+Report that the service, its database and OpenBao are reachable.
 
 | Status | Response |
 |---|---|
-| `200` | The service is up. |
+| `200` | The service, its database and OpenBao are reachable. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `internal` (500): a fault in Kynes. |
 
 ## Signing in
 
