@@ -3,10 +3,11 @@
 //! the process's environment.
 
 use std::collections::BTreeSet;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use kynes::config::secret::SecretSource;
-use kynes::config::vault::{VaultAddress, VaultAuth};
+use kynes::config::vault::{VaultAddress, VaultAuth, VaultConnection};
 use kynes::config::{GivenFlag, Inputs, Kind, Mode, Problems, ServerConfig, Source, load, load_client, load_server};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -830,6 +831,26 @@ fn a_password_in_an_address_is_not_repeated() {
     fixture.write("etc/client.yml", "service-url: https://kynes-user:hunter2-password@kynes.example.com\n");
     let (_, effective) = load(Mode::Client, &fixture.inputs).unwrap_or_else(|problems| panic!("{problems}"));
     assert_eq!(clean(effective.redacted()["service-url"].to_string()), "\"https://<redacted>@kynes.example.com/\"");
+}
+
+#[tokio::test]
+async fn a_failed_request_to_openbao_does_not_repeat_the_address_s_credentials_or_query() {
+    // A server that promises a longer body than it sends.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let cut_short = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 4096]);
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{").unwrap();
+    });
+    // Nothing listens on port 1.
+    for (port, expected) in [(1, "cannot reach OpenBao"), (cut_short, "cannot read OpenBao's response")] {
+        let address = VaultAddress::parse(&format!("http://kynes-user:hunter2-password@127.0.0.1:{port}/?token=hunter2-query")).unwrap();
+        let connection = VaultConnection { address, namespace: None, ca_file: None, auth: VaultAuth::None };
+        let error = connection.client().unwrap().get_kv(None, "secret", "a").await.unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+        assert!(!error.contains("hunter2") && !error.contains("kynes-user"), "{error}");
+    }
 }
 
 #[test]

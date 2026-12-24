@@ -213,10 +213,16 @@ impl VaultClient {
             request = request.header("Content-Type", "application/json").body(body.to_string());
         }
         let server = &self.connection.address;
-        let response =
-            request.send().await.map_err(|error| VaultError(format!("cannot reach OpenBao at {server}: {}", error_chain(&error))))?;
+        // The HTTP client's errors carry the whole URL, query and all; `server` already names the address.
+        let response = request
+            .send()
+            .await
+            .map_err(|error| VaultError(format!("cannot reach OpenBao at {server}: {}", error_chain(&error.without_url()))))?;
         let status = response.status();
-        let text = response.text().await.map_err(|error| VaultError(format!("cannot read OpenBao's response from {server}: {error}")))?;
+        let text = response
+            .text()
+            .await
+            .map_err(|error| VaultError(format!("cannot read OpenBao's response from {server}: {}", error.without_url())))?;
         Ok((status, text))
     }
 
