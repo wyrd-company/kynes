@@ -222,7 +222,7 @@ How Kynes authenticates to OpenBao. A layer that sets it replaces it whole. It i
 
 - Type: [an OpenBao authentication mapping](#openbao-authentication).
 - Required.
-- Environment: `BAO_TOKEN`, then `VAULT_TOKEN` sets it to token authentication with that token, when no setting under it is given.
+- Environment: `BAO_TOKEN`, then `VAULT_TOKEN` sets it to token authentication with that token, when no setting under it is given. A token variable whose own address variable is set, `BAO_ADDR` for `BAO_TOKEN` or `VAULT_ADDR` for `VAULT_TOKEN`, is used only with that server.
 
 Its fields, each with a variable and a flag:
 

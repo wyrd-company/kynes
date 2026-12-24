@@ -738,6 +738,49 @@ fn a_token_alias_binds_to_the_server_in_effect_and_breaks_nothing_without_one() 
 }
 
 #[test]
+fn a_token_variable_is_used_only_with_the_server_of_its_own_address_variable() {
+    for (token, own, other) in [
+        ("VAULT_TOKEN", "VAULT_ADDR", "BAO_ADDR"),
+        ("VAULT_TOKEN", "VAULT_ADDR", "KYNES_VAULT_ADDRESS"),
+        ("BAO_TOKEN", "BAO_ADDR", "KYNES_VAULT_ADDRESS"),
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.write("etc/server.yml", SERVER);
+        fixture.env(token, "alias-token").env(own, "https://own.example.com").env(other, "https://other.example.com");
+        let problems = fixture.server_problems();
+        assert_problem(
+            &problems,
+            &[
+                &format!("vault.auth (from environment variable {token})"),
+                &format!("is bound to https://own.example.com/, the server that its token variable is for (environment variable {own})"),
+                &format!("the server is https://other.example.com/ (from environment variable {other})"),
+            ],
+        );
+        assert!(!problems.iter().any(|problem| problem.contains("alias-token")), "{problems:?}");
+
+        // The same server written differently is the same server.
+        fixture.env(other, "https://OWN.example.com:443/");
+        fixture.server().unwrap_or_else(|problems| panic!("{problems}"));
+    }
+
+    // Without its own address variable, or with an empty one, a token is for the server in effect.
+    let mut fixture = Fixture::new();
+    fixture.write("etc/server.yml", SERVER);
+    fixture.env("BAO_TOKEN", "alias-token").env("VAULT_ADDR", "https://vault-addr.example.com");
+    fixture.server().unwrap_or_else(|problems| panic!("{problems}"));
+    let mut fixture = Fixture::new();
+    fixture.write("etc/server.yml", SERVER);
+    fixture.env("VAULT_TOKEN", "alias-token").env("VAULT_ADDR", "").env("BAO_ADDR", "https://bao-addr.example.com");
+    fixture.server().unwrap_or_else(|problems| panic!("{problems}"));
+
+    // A relative socket is the same socket in both variables.
+    let mut fixture = Fixture::new();
+    fixture.write("etc/server.yml", SERVER);
+    fixture.env("VAULT_TOKEN", "alias-token").env("VAULT_ADDR", "unix://run/bao.sock").env("BAO_ADDR", "unix://./run/bao.sock");
+    fixture.server().unwrap_or_else(|problems| panic!("{problems}"));
+}
+
+#[test]
 fn a_password_in_an_address_is_not_repeated() {
     let with_password = "https://kynes-user:hunter2-password@bao.example.com:8200";
     let hidden = "https://<redacted>@bao.example.com:8200";

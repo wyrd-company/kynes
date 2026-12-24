@@ -385,7 +385,9 @@ fn settings_section(page: &mut String, root: &Value, node: &Node, path: &mut Vec
         if let Some(aliases) = child.get("x-kynes-token-aliases").and_then(Value::as_array) {
             let aliases: Vec<String> = aliases.iter().map(|alias| code(alias.as_str().unwrap())).collect();
             facts.push(format!(
-                "Environment: {} sets it to token authentication with that token, when no setting under it is given.",
+                "Environment: {} sets it to token authentication with that token, when no setting under it is given. A token \
+                 variable whose own address variable is set, `BAO_ADDR` for `BAO_TOKEN` or `VAULT_ADDR` for `VAULT_TOKEN`, is used \
+                 only with that server.",
                 aliases.join(", then ")
             ));
         }

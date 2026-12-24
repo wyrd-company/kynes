@@ -41,11 +41,15 @@ pub struct Layer {
     pub origins: BTreeMap<Vec<String>, Source>,
     /// What relative paths in this layer are relative to.
     pub base: PathBuf,
+    /// The address that a token alias is for, and the variable that gives it:
+    /// `VAULT_ADDR` for `VAULT_TOKEN`. Another variable may have set the
+    /// address in effect.
+    pub token_address: Option<(String, Source)>,
 }
 
 impl Layer {
     fn empty(base: PathBuf) -> Layer {
-        Layer { value: Value::Object(Map::new()), origins: BTreeMap::new(), base }
+        Layer { value: Value::Object(Map::new()), origins: BTreeMap::new(), base, token_address: None }
     }
 
     /// The sources of everything at or under `path`, joined for a message.
@@ -104,7 +108,7 @@ pub fn read_file(path: &Path, explicit: bool, problems: &mut Vec<Problem>) -> Op
     leaves(&value, &mut Vec::new(), &mut |at| {
         origins.insert(at.to_vec(), Source::File(path.to_path_buf()));
     });
-    Some(Layer { value, origins, base })
+    Some(Layer { value, origins, base, token_address: None })
 }
 
 /// The environment layer: only the derived variables and documented aliases
@@ -131,6 +135,10 @@ pub fn from_env(schema: &Schema, inputs: &Inputs, problems: &mut Vec<Problem>) -
             continue;
         }
         if let Some((name, token)) = schema.token_aliases(&path).iter().find_map(|name| inputs.env.get(name).map(|value| (name, value))) {
+            layer.token_address = name.strip_suffix("_TOKEN").map(|tool| format!("{tool}_ADDR")).and_then(|own| {
+                let address = inputs.env.get(&own).filter(|address| !address.is_empty())?;
+                Some((address.clone(), Source::Env(own)))
+            });
             let auth = serde_json::json!({ "mode": "token", "token": { "value": token } });
             insert(&mut layer.value, &path, auth);
             for leaf in [&["mode"][..], &["token", "value"][..]] {
@@ -346,6 +354,16 @@ fn segments(location: &jsonschema::paths::Location) -> impl Iterator<Item = Stri
 pub fn resolve_paths(schema: &Schema, layer: &mut Layer, home: Option<&Path>) {
     let base = layer.base.clone();
     let resolve = |text: &str| -> String { absolute(&expand(text, home), &base).to_string_lossy().into_owned() };
+    let resolve_address = |address: &mut String| {
+        if let Some(path) = address.strip_prefix("unix://")
+            && !path.is_empty()
+        {
+            *address = format!("unix://{}", clean(Path::new(&resolve(path))).display());
+        }
+    };
+    if let Some((address, _)) = &mut layer.token_address {
+        resolve_address(address);
+    }
     visit(schema, &schema.view(&schema.root), &mut layer.value, &mut Vec::new(), &mut |view, value, _| {
         if view.is("command") {
             if let Some(Value::String(program)) = value.get_mut(0)
@@ -354,11 +372,8 @@ pub fn resolve_paths(schema: &Schema, layer: &mut Layer, home: Option<&Path>) {
                 *program = resolve(program);
             }
         } else if view.is("vault-address") {
-            if let Value::String(address) = value
-                && let Some(path) = address.strip_prefix("unix://")
-                && !path.is_empty()
-            {
-                *address = format!("unix://{}", clean(Path::new(&resolve(path))).display());
+            if let Value::String(address) = value {
+                resolve_address(address);
             }
         } else if view.is("path")
             && let Value::String(path) = value

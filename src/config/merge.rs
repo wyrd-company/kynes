@@ -27,6 +27,9 @@ pub struct Binding {
     /// The address as a message may show it: without a user name or password.
     pub address: Option<String>,
     pub source: Option<Source>,
+    /// Whether a token variable's own address variable named the server,
+    /// rather than the layers.
+    pub paired: bool,
 }
 
 /// The path of the top-level OpenBao block.
@@ -58,7 +61,8 @@ impl Merged {
         });
         // An `auth` mapping is bound to the server in effect in the layer
         // that declared it: its own block's address in that layer, or else
-        // the top-level address merged up to that layer.
+        // the top-level address merged up to that layer. A token alias whose
+        // own address variable is set is bound to that variable's server.
         for path in declared {
             let block = &path[..path.len() - 1];
             let mut own = block.to_vec();
@@ -68,11 +72,14 @@ impl Merged {
             } else {
                 [vault_path(), vec!["address".to_owned()]].concat()
             };
-            let parsed = lookup(&self.value, &address_path).and_then(Value::as_str).map(VaultAddress::parse);
+            let (address, source) = match &layer.token_address {
+                Some((address, source)) => (Some(address.as_str()), Some(source.clone())),
+                None => (lookup(&self.value, &address_path).and_then(Value::as_str), self.origins.get(&address_path).cloned()),
+            };
+            let parsed = address.map(VaultAddress::parse);
             let server = parsed.as_ref().and_then(|parsed| parsed.as_ref().ok()).map(VaultAddress::server_id);
             let address = parsed.map(|parsed| parsed.map_or_else(|_| "an invalid address".to_owned(), |address| address.to_string()));
-            let source = self.origins.get(&address_path).cloned();
-            self.bindings.insert(path, Binding { server, address, source });
+            self.bindings.insert(path, Binding { server, address, source, paired: layer.token_address.is_some() });
         }
     }
 

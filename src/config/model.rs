@@ -298,6 +298,9 @@ impl Builder<'_> {
 
     fn bound_to(&self, binding: &super::merge::Binding) -> String {
         match (&binding.address, &binding.source) {
+            (Some(address), Some(source)) if binding.paired => {
+                format!("is bound to {address}, the server that its token variable is for ({source})")
+            }
             (Some(address), Some(source)) => format!("is bound to {address}, the server in effect where it was set ({source})"),
             (Some(address), None) => format!("is bound to {address}"),
             _ => "was set where no server was in effect, so it is bound to none".to_owned(),
@@ -310,9 +313,13 @@ impl Builder<'_> {
         if binding.as_ref().and_then(|binding| binding.server.as_ref()) == Some(&address.server_id()) {
             return Some(());
         }
+        let remedy = match &binding {
+            Some(binding) if binding.paired => "a token variable is used only with the server of its own address variable",
+            _ => "set the authentication in the same place as the address it is for",
+        };
         let bound = binding.map(|binding| self.bound_to(&binding)).unwrap_or_default();
         let address_source = sources_under(&self.merged.origins, address_path).unwrap_or_else(|| "default".to_owned());
-        self.problem(auth_path, format!("{bound}, but the server is {address} (from {address_source}); set the authentication in the same place as the address it is for"));
+        self.problem(auth_path, format!("{bound}, but the server is {address} (from {address_source}); {remedy}"));
         None
     }
 
