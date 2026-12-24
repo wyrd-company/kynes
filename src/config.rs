@@ -217,7 +217,7 @@ impl fmt::Debug for Effective {
 impl Effective {
     /// The merged settings with defaults filled in, and every literal secret,
     /// every inline OpenBao credential and the user name and password of every
-    /// URL setting replaced by `<redacted>`. A `command` is shown as written.
+    /// URL setting replaced by `<redacted>`. A `command`'s arguments are shown.
     pub fn redacted(&self) -> Value {
         let schema = Schema::get(self.mode);
         let mut value = self.merged.value.clone();

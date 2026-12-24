@@ -26,7 +26,7 @@ Every scalar setting and list of strings has an environment variable and a flag 
 
 A relative path in a file is relative to that file's directory, and one from a variable or flag to the working directory. A leading `~/` is the home directory. Each source is validated on its own before they are merged, so a broken file is reported even when a later source overrides it, and every problem names the setting and where it came from.
 
-A problem repeats no value from a file, and no name that is not a setting, so a token in the wrong place is not printed. The one exception is a valid OpenBao address, which may be named without its user name and password. For a setting that does not exist it lists the settings that can be given there, a key of a map such as `pinned-keys` is shown as `<name>`, and YAML that does not parse is reported by its line and column. A `file`, `command` or `path` is different: it names something for Kynes to use, so `config show` prints it, and so does a message about reading it. Never put a token in one.
+A problem repeats no value from a file, and no name that is not a setting, so a token in the wrong place is not printed. The one exception is a valid OpenBao address, which may be named without its user name and password. For a setting that does not exist it lists the settings that can be given there, a key of a map such as `pinned-keys` is shown as `<name>`, and YAML that does not parse is reported by its line and column. A `file`, a `command`, a file or directory path, and an OpenBao secret's `mount`, `path` and `key` are different: they name something for Kynes to use, so `config show` prints them, and so does a message about using them. Never put a token in one.
 
 ## Client settings
 
