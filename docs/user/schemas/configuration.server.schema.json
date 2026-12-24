@@ -147,7 +147,7 @@
       "pattern": "^[^/\\s]+(/[^/\\s]+)*$"
     },
     "vault-auth": {
-      "description": "How Kynes authenticates to OpenBao. A layer that sets it replaces it whole. It is bound to the server in effect in the layer that set it, and is used only with that server.",
+      "description": "How Kynes authenticates to OpenBao. A layer that sets it replaces it whole. It is bound to the server in effect in the layer that set it, or, when a token variable sets it and that variable's own address variable is set, to that address, and is used only with that server.",
       "type": "object",
       "properties": {
         "mode": {
