@@ -215,12 +215,17 @@ impl fmt::Debug for Effective {
 }
 
 impl Effective {
-    /// The merged settings with defaults filled in, every literal secret and
-    /// every inline OpenBao credential replaced by `<redacted>`.
+    /// The merged settings with defaults filled in, and every literal secret,
+    /// every inline OpenBao credential and every URL's user name and password
+    /// replaced by `<redacted>`.
     pub fn redacted(&self) -> Value {
         let schema = Schema::get(self.mode);
         let mut value = self.merged.value.clone();
         layer::visit(schema, &schema.view(&schema.root), &mut value, &mut Vec::new(), &mut |view, value, _| {
+            if let Value::String(text) = value {
+                *text = vault::hide_userinfo(text);
+                return;
+            }
             let Some(object) = value.as_object_mut() else { return };
             let fields: &[&str] = match schema.unit(view) {
                 Unit::Secret => &["value"],

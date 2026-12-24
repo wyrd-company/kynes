@@ -153,6 +153,20 @@ impl Schema {
         Some(view)
     }
 
+    /// `path` as a message may show it: the schema's own names and positions
+    /// in lists, with `<name>` for any other, such as a map's key.
+    pub fn shown(&self, path: &[String]) -> Vec<String> {
+        let mut view = Some(self.view(&self.root));
+        path.iter()
+            .map(|segment| {
+                let property = view.as_ref().and_then(|view| view.properties().find_map(|properties| properties.get(segment)));
+                let is_map = view.as_ref().is_some_and(|view| matches!(view.get("additionalProperties"), Some(Value::Object(_))));
+                view = property.map(|node| self.view(node));
+                if view.is_some() || (!is_map && segment.parse::<usize>().is_ok()) { segment.clone() } else { "<name>".to_owned() }
+            })
+            .collect()
+    }
+
     pub fn unit(&self, view: &View<'_>) -> Unit {
         if view.is("secret") || view.is("local-secret") {
             Unit::Secret

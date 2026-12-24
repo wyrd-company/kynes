@@ -318,7 +318,7 @@ fn lists_replace_whole_and_are_json_arrays_in_the_environment_and_on_the_command
     assert_problem(&fixture.server_problems(), &["oidc.scopes", "KYNES_OIDC_SCOPES", "JSON array"]);
     // An empty list clears the inherited one, and is then held to the schema.
     fixture.env("KYNES_OIDC_SCOPES", "[]");
-    assert_problem(&fixture.server_problems(), &["oidc.scopes", "KYNES_OIDC_SCOPES"]);
+    assert_problem(&fixture.server_problems(), &["oidc.scopes", "KYNES_OIDC_SCOPES", "must include `openid`"]);
 }
 
 #[test]
@@ -355,8 +355,75 @@ fn unknown_keys_in_a_file_are_refused() {
     let fixture = Fixture::new();
     fixture.write("etc/server.yml", &format!("{SERVER}auth_token: x\n").replace("client-id: kynes", "client-id: kynes\n  client_id: typo"));
     let problems = fixture.server_problems();
-    assert_problem(&problems, &["auth_token"]);
-    assert_problem(&problems, &["oidc", "client_id"]);
+    assert_problem(&problems, &["etc/server.yml: holds a setting that does not exist here", "`cookie-key`", "`vault`"]);
+    assert_problem(&problems, &["oidc (from file", "does not exist here", "`client-id`"]);
+    assert!(!problems.iter().any(|problem| problem.contains("auth_token") || problem.contains("client_id")), "{problems:?}");
+}
+
+/// A made-up token, to put where a token does not belong.
+const STRAY: &str = "hunter2-token";
+
+#[test]
+fn a_token_that_is_out_of_place_in_a_server_file_is_not_repeated() {
+    let top = SERVER.split("vault:").next().unwrap();
+    let vault = |block: &str| format!("{top}vault: {block}\n");
+    let bao = "address: https://bao.example.com:8200";
+    let files = [
+        // A value of the wrong type or form, at each depth.
+        format!("{top}vault:\n  - {bao}\n    auth: {{ mode: token, token: {{ value: {STRAY} }} }}\n"),
+        vault(STRAY),
+        vault(&format!("{{ address: {{ token: {STRAY} }}, auth: {{ mode: none }} }}")),
+        vault(&format!("{{ address: {STRAY}, auth: {{ mode: none }} }}")),
+        vault(&format!("{{ {bao}, namespace: {{ token: {STRAY} }}, auth: {{ mode: none }} }}")),
+        vault(&format!("{{ {bao}, auth: {STRAY} }}")),
+        vault(&format!("{{ {bao}, auth: {{ mode: {STRAY} }} }}")),
+        SERVER.replace("https://kynes.example.com", STRAY),
+        format!("oidc: [{STRAY}]\n"),
+        // The whole file is the token.
+        format!("{STRAY}\n"),
+        format!("- {STRAY}\n"),
+        // The token is a name. A missing space makes it a part of one.
+        format!("{SERVER}{STRAY}: x\n"),
+        vault(&format!("{{ {bao}, {STRAY}: x, auth: {{ mode: none }} }}")),
+        vault(&format!("{{ {bao}, auth: {{ mode: token, token: {{value:{STRAY}}} }} }}")),
+        vault(&format!("{{ {bao}, auth: {{ mode: none, {STRAY}: x }} }}")),
+        SERVER.replace("{ file: client-secret }", &format!("{{ file: client-secret, {STRAY}: x }}")),
+        SERVER.replace("{ file: client-secret }", &format!("{{ vault: {{ path: a, key: b, {STRAY}: x }} }}")),
+        // YAML that does not parse.
+        vault(&format!("{{ {STRAY}, {STRAY} }}")),
+        format!("{SERVER}{STRAY}: 1\n{STRAY}: 2\n"),
+        vault(&format!("*{STRAY}")),
+        vault(&format!("\"{STRAY}")),
+    ];
+    let fixture = Fixture::new();
+    for text in files {
+        fixture.write("etc/server.yml", &text);
+        let problems = fixture.server_problems();
+        assert!(!problems.iter().any(|problem| problem.contains("hunter2")), "{text}\n{problems:?}");
+    }
+}
+
+#[test]
+fn a_token_that_is_out_of_place_in_a_client_file_is_not_repeated() {
+    let fixture = Fixture::new();
+    for text in [
+        format!("{STRAY}: x\nservice-url: https://kynes.example.com\n"),
+        format!("offline: {STRAY}\n"),
+        format!("service-url: {STRAY}\n"),
+        format!("offline: true\npinned-keys: {{ alice: {STRAY} }}\n"),
+        format!("offline: true\npinned-keys: {{ {STRAY}: x }}\n"),
+        format!("offline: true\npinned-keys: {{ {}: x }}\n", STRAY.to_uppercase()),
+    ] {
+        fixture.write("etc/client.yml", &text);
+        let problems = fixture.client_problems();
+        assert!(!problems.iter().any(|problem| problem.to_lowercase().contains("hunter2")), "{text}\n{problems:?}");
+    }
+
+    // A map's key is not a setting's name, so its path does not show it.
+    fixture.write("etc/client.yml", &format!("offline: true\npinned-keys: {{ {}: x }}\n", STRAY.to_uppercase()));
+    let problems = fixture.client_problems();
+    assert_problem(&problems, &["pinned-keys (from file", "a name that is not allowed", "does not match"]);
+    assert_problem(&problems, &["pinned-keys.<name>", "does not match"]);
 }
 
 #[test]
@@ -400,7 +467,7 @@ fn a_yaml_error_names_the_place_without_quoting_the_file() {
 fn a_duplicate_key_is_refused() {
     let fixture = Fixture::new();
     fixture.write("etc/server.yml", &format!("{SERVER}public-url: https://other.example.com\n"));
-    assert_problem(&fixture.server_problems(), &["etc/server.yml", "is not valid YAML"]);
+    assert_problem(&fixture.server_problems(), &["etc/server.yml", "is not valid YAML at line", "a key is given twice"]);
 }
 
 // Secrets.
@@ -668,6 +735,51 @@ fn a_token_alias_binds_to_the_server_in_effect_and_breaks_nothing_without_one() 
     fixture.write("etc/client.yml", "service-url: https://kynes.example.com\n");
     fixture.env("VAULT_TOKEN", "alias-token").env("BAO_ADDR", "unix:///run/bao.sock");
     load_client(&fixture.inputs).unwrap();
+}
+
+#[test]
+fn a_password_in_an_address_is_not_repeated() {
+    let with_password = "https://kynes-user:hunter2-password@bao.example.com:8200";
+    let hidden = "https://<redacted>@bao.example.com:8200";
+    let server = SERVER.replace("https://bao.example.com:8200", with_password);
+    let clean = |text: String| {
+        assert!(!text.contains("hunter2") && !text.contains("kynes-user"), "{text}");
+        text
+    };
+
+    let mut fixture = Fixture::new();
+    fixture.write("etc/server.yml", &server);
+    let (config, effective) = load(Mode::Server, &fixture.inputs).unwrap_or_else(|problems| panic!("{problems}"));
+    clean(format!("{config:?}\n{effective:?}"));
+    assert!(clean(effective.redacted().to_string()).contains(hidden));
+    // The address itself is kept, for the requests to the server.
+    let kynes::config::Config::Server(config) = config else { panic!("expected the server configuration") };
+    let VaultAddress::Http(url) = &config.vault.address else { panic!("expected an HTTP address") };
+    assert_eq!(url.password(), Some("hunter2-password"));
+    assert!(clean(config.vault.address.to_string()).contains(hidden));
+
+    // The address an `auth` mapping is bound to.
+    fixture.env("BAO_ADDR", "https://elsewhere.example.com");
+    let problems = clean(fixture.server_problems().join("\n"));
+    assert!(problems.contains(&format!("is bound to {hidden}/")), "{problems}");
+
+    // The address of a secret that no `auth` applies to.
+    let fixture = Fixture::new();
+    fixture.write(
+        "etc/server.yml",
+        &SERVER.replace(
+            "cookie-key: { value: development-cookie-key-of-at-least-32-bytes }",
+            "cookie-key: { vault: { address: 'https://kynes-user:hunter2-password@other.example.com', path: a, key: b } }",
+        ),
+    );
+    let problems = clean(fixture.server_problems().join("\n"));
+    assert!(problems.contains("reads from OpenBao at https://<redacted>@other.example.com/"), "{problems}");
+
+    // Every other URL setting is shown without it too.
+    let fixture = Fixture::new();
+    fixture.write("etc/client.yml", "service-url: https://kynes-user:hunter2-password@kynes.example.com\n");
+    let (_, effective) = load(Mode::Client, &fixture.inputs).unwrap_or_else(|problems| panic!("{problems}"));
+    assert_eq!(clean(effective.redacted()["service-url"].to_string()), "\"https://<redacted>@kynes.example.com/\"");
 }
 
 #[test]

@@ -80,10 +80,14 @@ pub fn read_file(path: &Path, explicit: bool, problems: &mut Vec<Problem>) -> Op
     let value: Value = match serde_saphyr::from_str_with_options(&text, options) {
         Ok(value) => value,
         Err(error) => {
-            // The parser's message never quotes the document, so a secret
-            // near the error does not reach the terminal.
+            // The parser's message can quote the document, so only the place
+            // is reported.
             let at = error.location().map(|at| format!(" at line {}, column {}", at.line(), at.column())).unwrap_or_default();
-            problems.push(Problem::file(path, format!("is not valid YAML{at}: {}", first_line(&error.without_snippet().to_string()))));
+            let why = match error.without_snippet() {
+                serde_saphyr::Error::DuplicateMappingKey { .. } => ": a key is given twice",
+                _ => "",
+            };
+            problems.push(Problem::file(path, format!("is not valid YAML{at}{why}")));
             return None;
         }
     };
@@ -101,10 +105,6 @@ pub fn read_file(path: &Path, explicit: bool, problems: &mut Vec<Problem>) -> Op
         origins.insert(at.to_vec(), Source::File(path.to_path_buf()));
     });
     Some(Layer { value, origins, base })
-}
-
-fn first_line(text: &str) -> &str {
-    text.lines().next().unwrap_or(text)
 }
 
 /// The environment layer: only the derived variables and documented aliases
@@ -237,7 +237,6 @@ const SOURCES: [&str; 4] = ["value", "file", "command", "vault"];
 /// Validates one layer against the schema on its own, so a broken lower
 /// layer is never hidden by a higher one.
 pub fn check(schema: &Schema, layer: &mut Layer, problems: &mut Vec<Problem>) {
-    let mut sensitive = Vec::<Vec<String>>::new();
     let mut explained = Vec::<Vec<String>>::new();
     // Schema errors, each with its path and whether it is a `oneOf` failure,
     // filtered once every secret and `auth` mapping has been explained.
@@ -245,7 +244,6 @@ pub fn check(schema: &Schema, layer: &mut Layer, problems: &mut Vec<Problem>) {
     let mut value = std::mem::take(&mut layer.value);
     visit(schema, &schema.view(&schema.root), &mut value, &mut Vec::new(), &mut |view, value, path| match schema.unit(view) {
         Unit::Secret => {
-            sensitive.push(path.to_vec());
             explained.push(path.to_vec());
             let Some(object) = value.as_object() else { return };
             let allowed: Vec<&str> = SOURCES.into_iter().filter(|source| schema.child(view, source).is_some()).collect();
@@ -258,7 +256,6 @@ pub fn check(schema: &Schema, layer: &mut Layer, problems: &mut Vec<Problem>) {
             problems.push(Problem::new(path, layer.source_of(path), message));
         }
         Unit::Auth => {
-            sensitive.push(path.to_vec());
             explained.push(path.to_vec());
             // The schema can only say that no `oneOf` branch matched; the
             // branch the `mode` names says what is wrong.
@@ -269,22 +266,61 @@ pub fn check(schema: &Schema, layer: &mut Layer, problems: &mut Vec<Problem>) {
             let validator = jsonschema::draft202012::options().build(&sub).expect("the committed schema compiles");
             for error in validator.iter_errors(value) {
                 let at: Vec<String> = path.iter().cloned().chain(segments(error.instance_path())).collect();
-                found.push((at, is_one_of(&error), error.masked().to_string()));
+                let message = describe(schema, &sub, &at, &error);
+                found.push((at, is_one_of(&error), message));
             }
         }
         _ => {}
     });
     for error in schema.validator.iter_errors(&value) {
         let path: Vec<String> = segments(error.instance_path()).collect();
-        let message = if sensitive.iter().any(|unit| path.starts_with(unit)) { error.masked().to_string() } else { error.to_string() };
+        let message = describe(schema, &schema.root, &path, &error);
         found.push((path, is_one_of(&error), message));
     }
     for (path, one_of, message) in found {
         if !(one_of && explained.contains(&path)) {
-            problems.push(Problem::new(&path, layer.source_of(&path), message));
+            problems.push(Problem::new(&schema.shown(&path), layer.source_of(&path), message));
         }
     }
     layer.value = value;
+}
+
+/// What is wrong with the value at `path`, refused by the schema `document`.
+/// It quotes nothing from the layer: in a malformed file a token can be
+/// anywhere, and a missing space makes it a part of a name. So no value is
+/// repeated, and no name that is not one of this mapping's settings.
+fn describe(schema: &Schema, document: &Value, path: &[String], error: &jsonschema::ValidationError<'_>) -> String {
+    match error.kind() {
+        ValidationErrorKind::AdditionalProperties { unexpected } => {
+            let taken: Vec<&str> = error
+                .schema_path()
+                .as_str()
+                .strip_suffix("/additionalProperties")
+                .and_then(|at| document.pointer(at)?.get("properties")?.as_object())
+                .map(|properties| properties.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            // A setting of another `auth` mode is safe to name.
+            let settings = schema.at(path).map(|view| schema.children(&view)).unwrap_or_default();
+            let misplaced: Vec<&str> =
+                unexpected.iter().map(String::as_str).filter(|name| settings.iter().any(|(setting, _)| setting == name)).collect();
+            let refused = if misplaced.len() == unexpected.len() {
+                format!("does not take {}", quoted(&misplaced, "or"))
+            } else {
+                "holds a setting that does not exist here".to_owned()
+            };
+            format!("{refused}: it takes only {}", quoted(&taken, "and"))
+        }
+        // What a list must hold is the schema's own.
+        ValidationErrorKind::Contains => {
+            match document.pointer(error.schema_path().as_str()).and_then(|item| item.get("const")?.as_str()) {
+                Some(item) => format!("must include `{item}`"),
+                None => error.masked().to_string(),
+            }
+        }
+        // `masked` shows this one's wrapped error, name and all.
+        ValidationErrorKind::PropertyNames { error } => format!("holds a name that is not allowed: {}", error.masked()),
+        _ => error.masked().to_string(),
+    }
 }
 
 fn is_one_of(error: &jsonschema::ValidationError<'_>) -> bool {

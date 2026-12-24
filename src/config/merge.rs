@@ -24,7 +24,7 @@ pub struct Merged {
 pub struct Binding {
     /// The server, normalised; `None` when no server was in effect.
     pub server: Option<String>,
-    /// The address as written, for messages.
+    /// The address as a message may show it: without a user name or password.
     pub address: Option<String>,
     pub source: Option<Source>,
 }
@@ -68,8 +68,9 @@ impl Merged {
             } else {
                 [vault_path(), vec!["address".to_owned()]].concat()
             };
-            let address = lookup(&self.value, &address_path).and_then(Value::as_str).map(str::to_owned);
-            let server = address.as_deref().and_then(|address| VaultAddress::parse(address).ok()).map(|address| address.server_id());
+            let parsed = lookup(&self.value, &address_path).and_then(Value::as_str).map(VaultAddress::parse);
+            let server = parsed.as_ref().and_then(|parsed| parsed.as_ref().ok()).map(VaultAddress::server_id);
+            let address = parsed.map(|parsed| parsed.map_or_else(|_| "an invalid address".to_owned(), |address| address.to_string()));
             let source = self.origins.get(&address_path).cloned();
             self.bindings.insert(path, Binding { server, address, source });
         }

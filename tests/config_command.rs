@@ -56,7 +56,8 @@ fn validate_exits_2_and_reports_every_problem() {
     assert_eq!(output.status.code(), Some(2));
     let stderr = text(&output.stderr);
     assert!(stderr.contains("error: public-url (from file "), "{stderr}");
-    assert!(stderr.contains("listen_address"), "{stderr}");
+    assert!(stderr.contains("server.yml: holds a setting that does not exist here"), "{stderr}");
+    assert!(!stderr.contains("listen_address"), "{stderr}");
     assert!(stderr.ends_with("The server configuration is not valid.\n"), "{stderr}");
 
     let output = kynes(dir.path()).args(["config", "validate", "--mode", "server", "-c", "server.yml", "--json"]).output().unwrap();

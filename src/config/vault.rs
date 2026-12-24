@@ -12,8 +12,23 @@ use serde_json::Value;
 use super::layer::clean;
 use super::secret::{REDACTED, Secret, SecretError, SecretString};
 
-/// Where an OpenBao server listens.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `text` with a URL's user name and password replaced by `<redacted>`, for
+/// a message or `config show`. Other text is returned as it is.
+pub(super) fn hide_userinfo(text: &str) -> String {
+    match Url::parse(text) {
+        Ok(mut url) if !url.username().is_empty() || url.password().is_some() => {
+            // Neither setter fails on a URL that holds either.
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            url.as_str().replacen("://", &format!("://{REDACTED}@"), 1)
+        }
+        _ => text.to_owned(),
+    }
+}
+
+/// Where an OpenBao server listens. Its `Display` and `Debug` hide a user
+/// name and password in the URL.
+#[derive(Clone, PartialEq, Eq)]
 pub enum VaultAddress {
     Http(Url),
     /// The socket's absolute path, cleaned lexically.
@@ -57,9 +72,15 @@ impl VaultAddress {
 impl fmt::Display for VaultAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            VaultAddress::Http(url) => write!(f, "{url}"),
+            VaultAddress::Http(url) => f.write_str(&hide_userinfo(url.as_str())),
             VaultAddress::Unix(path) => write!(f, "unix://{}", path.display()),
         }
+    }
+}
+
+impl fmt::Debug for VaultAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "VaultAddress({self})")
     }
 }
 
