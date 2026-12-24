@@ -806,6 +806,13 @@ fn a_password_in_an_address_is_not_repeated() {
     let problems = clean(fixture.server_problems().join("\n"));
     assert!(problems.contains(&format!("is bound to {hidden}/")), "{problems}");
 
+    // A query and a fragment are no part of the server's identity, and a message leaves them out.
+    let mut fixture = Fixture::new();
+    fixture.write("etc/server.yml", &SERVER.replace("https://bao.example.com:8200", "https://bao.example.com:8200/?token=hunter2#hunter2"));
+    fixture.env("BAO_ADDR", "https://elsewhere.example.com");
+    let problems = clean(fixture.server_problems().join("\n"));
+    assert!(problems.contains("is bound to https://bao.example.com:8200/,"), "{problems}");
+
     // The address of a secret that no `auth` applies to.
     let fixture = Fixture::new();
     fixture.write(

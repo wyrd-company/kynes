@@ -26,8 +26,9 @@ pub(super) fn hide_userinfo(text: &str) -> String {
     }
 }
 
-/// Where an OpenBao server listens. Its `Display` and `Debug` hide a user
-/// name and password in the URL.
+/// Where an OpenBao server listens. Its `Display` and `Debug` hide a URL's
+/// user name and password, and leave out its query and fragment, which do not
+/// identify the server.
 #[derive(Clone, PartialEq, Eq)]
 pub enum VaultAddress {
     Http(Url),
@@ -72,7 +73,12 @@ impl VaultAddress {
 impl fmt::Display for VaultAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            VaultAddress::Http(url) => f.write_str(&hide_userinfo(url.as_str())),
+            VaultAddress::Http(url) => {
+                let mut url = url.clone();
+                url.set_query(None);
+                url.set_fragment(None);
+                f.write_str(&hide_userinfo(url.as_str()))
+            }
             VaultAddress::Unix(path) => write!(f, "unix://{}", path.display()),
         }
     }
