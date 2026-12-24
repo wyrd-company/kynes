@@ -17,20 +17,5 @@
       "datasourceTemplate": "docker",
       "versioningTemplate": "regex:^qemu-v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
     }
-  ],
-  "packageRules": [
-    {
-      "description": "Keep the repository's three-day cooldown for the generated Intentional CLI action pin.",
-      "matchManagers": [
-        "github-actions"
-      ],
-      "matchFileNames": [
-        ".github/actions/intentional/action.yml"
-      ],
-      "matchPackageNames": [
-        "wyrd-company/intentional-cli"
-      ],
-      "minimumReleaseAge": "3 days"
-    }
   ]
 }

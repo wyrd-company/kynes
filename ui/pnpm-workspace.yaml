@@ -2,4 +2,7 @@
 # for three days (4320 minutes), and no dependency runs an install script. Add a
 # package that compiles native code to allowBuilds.
 minimumReleaseAge: 4320
+# We maintain these, so their releases do not wait.
+minimumReleaseAgeExclude:
+  - "@wyrd-company/*"
 allowBuilds: {}
