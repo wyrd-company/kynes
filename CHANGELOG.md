@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.4
+
+### Fixes
+
+- A configuration error no longer repeats what a file holds: it quotes no value, apart from a valid OpenBao address, and no name that is not a setting, and reports YAML that does not parse by line and column only. Configuration errors and `config show` no longer print the user name or password of a URL setting.
+- `BAO_TOKEN` and `VAULT_TOKEN` are now used only with the server that their own `BAO_ADDR` or `VAULT_ADDR` names: when that variable is set and another server is in effect, the service refuses to start instead of sending the token there.
+
 ## 0.1.3
 
 ### Features
