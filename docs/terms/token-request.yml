@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Token request
+description: >-
+  The proposed content of a token that an agent submits to the service. An operator reviews, edits and approves or denies it, or a voucher approves it. It carries no authority of its own.

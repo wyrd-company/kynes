@@ -8,7 +8,9 @@ description: >-
 
   `kynes attenuate` appends a delegation to a token and prints the new token alone on standard output, so it can be captured.
 
-  `kynes request` submits a proposed token request to the Kynes service for an operator to review, edit, approve or deny in the web interface, and prints the request id and review URL.
+  `kynes request` submits a token request to the Kynes service. An operator reviews it in the web interface, or a voucher approves it at once.
+
+  `kynes collect` collects the signed token of a request submitted from the same state directory.
 
   `kynes whoami` prints the holder identities detected from the environment.
 
@@ -30,9 +32,23 @@ description: >-
 
   `attenuate`. `--to <kind>:<id>` names the recipient and is required. `--keep <name>=<value>`, which may repeat, keeps a grant; `--keep-all` keeps every effective grant that is delegable; with neither, the recipient keeps no grant and receives the directives only. `--ttl <duration>` sets an expiry that far from now, written as a number and a unit such as `90m`, `2h` or `1d`; an expiry later than the token's own is refused. `--directive <text>` may repeat. `--seal` seals the new token.
 
+  `request`. `--as <kind>:<id>` names the token's subject, which is the detected holder when it is left out, so one thread can request a token for another. `--label`, `--operator-choice`, `--operator-choice-delegable`, `--grant`, `--delegable-grant`, `--directive`, and one of `--ttl` and `--expires-at` give the content. `--template <name>` starts from a team template and `--template <operator>/<name>` from an operator's personal one, as the HTTP specification defines; `--label` is then optional. It prints the request id, the status and the review URL as soon as the request is stored.
+
+  A voucher is read from exactly one of `KYNES_VOUCHER`, `--voucher-file <path>` or `--voucher-stdin`. A flag wins over the environment variable. A voucher is never a command-line argument. With a voucher, the content flags narrow its terms, `--label` and `--template` are command-line errors, and the command collects the token before it exits. A voucher the service refuses is never submitted as a request for review.
+
+  `--wait` keeps `request` running until the request is decided and then collects the token. `--timeout <duration>`, given with `--wait`, limits that time; without it the wait has no limit.
+
+  `collect`. `kynes collect <request id>` collects once, and takes `--wait` and `--timeout` as `request` does. It works again for as long as the token is live, so a holder that lost its copy runs it again.
+
+  Collected tokens. Both commands write the token to a file and print its path, which `--token-file` of `verify` and `attenuate` takes. The token itself is not printed. `--json` prints one JSON object with the request id, status, review URL and, once collected, the token file's path; with `--wait` it is printed when the wait ends, and the request id and review URL are written to standard error when the request is stored.
+
+  State. For each request the client keeps a directory `requests/<request id>/` under `$XDG_STATE_HOME/kynes`, or `~/.local/state/kynes` when that is unset or empty, holding the pickup secret, the URL of the service it was sent to and the collected token. Directories have mode `0700` and files `0600`. `collect` uses the recorded service URL. The pickup secret is written before the request is sent, and a submission whose response was lost is repeated with the same secret. A request that turns out denied, interrupted, expired or revoked has its directory removed.
+
+  While waiting, a service that does not answer is tried again for five minutes before the command exits `3`. The request stands, and `kynes collect` resumes the wait.
+
   Public keys and revocation. The client looks up an operator's public key first in its configuration's pinned keys, then from the service's public endpoint. It fetches the revoked list from the service on every `verify` and `attenuate`. `--offline` makes no network call: only pinned keys are used, and the result says on its first line that revocation was not checked. Skipping the revocation check is always the caller's choice. Without `--offline`, a service that cannot be reached is an error even when the key is pinned, because a revoked token would otherwise read as the operator's word.
 
-  Exit codes. `0`: the command succeeded, and for `verify` the token is valid and every grant asked about is held. `1`: the token is invalid, or a delegation was refused; the reason is the one the token specification names, printed on standard error and in the result. `2`: the command line or configuration is wrong, or `attenuate` has no holder identity. `3`: the check could not be made: the service could not be reached, or `--offline` was given and the operator's key is not pinned. `4`: `verify` found the token valid and one or more grants asked about not held; each is named on standard error and in the result.
+  Exit codes. `0`: the command succeeded, and for `verify` the token is valid and every grant asked about is held. `1`: the token is invalid, or a delegation was refused; the reason is the one the token specification names, printed on standard error and in the result. `2`: the command line or configuration is wrong, or `attenuate` has no holder identity. `3`: the check could not be made: the service could not be reached, or `--offline` was given and the operator's key is not pinned. `4`: `verify` found the token valid and one or more grants asked about not held; each is named on standard error and in the result. `5`: `collect`, or `request` with `--wait`, ended with the request still undecided. For `request` and `collect`, `0` means the request was stored and, when the command waits, collects or presents a voucher, that the token was collected; `1` means the service refused the request or the voucher, or the request was denied, interrupted, or its token expired or revoked; `2` includes a request id the state directory does not hold; and `3` means the service could not be reached. `--offline` is a command-line error for both.
 
   Configuration. The client reads `~/.config/kynes/client.yml` and the service reads `/etc/kynes/server.yml`, located and layered as the configuration standard defines. Their settings are defined in `docs/specifications/configuration.yml`. The client's settings are the service URL, pinned operator public keys, and whether to work offline.
 format: cli
@@ -41,4 +57,6 @@ validation-criteria: >-
 
   For every failure reason in the token specification, a test shows `kynes verify` or `kynes attenuate` exits `1` and names that reason in both the text and the JSON result. A test shows a valid token that lacks a grant asked about is reported as valid and exits `4`.
 
-  No command accepts a token as an argument or flag value.
+  No command accepts a token or a voucher as an argument or flag value, and no command prints a pickup secret or a voucher.
+
+  A test shows that `kynes request --wait` ends with a token that `kynes verify` accepts, that `kynes collect` returns the same token after the file is deleted, and that a denied request exits `1`.

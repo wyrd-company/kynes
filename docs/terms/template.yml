@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Template
+description: >-
+  The saved content of a token without its subject, with a lifetime counted from signing. A grant's value may be left blank. A template is personal to one operator or shared with the team, which is every operator of the service. It carries no authority.

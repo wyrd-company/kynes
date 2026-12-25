@@ -9,7 +9,7 @@ Kynes is a delegated security system. An operator signs a token that states what
 
 ## Outcomes
 
-- Authority starts with an operator: a token is signed with that operator's key, and nothing else creates one.
+- Authority starts with an operator: a token is signed with that operator's key, on terms they approved for that token or in advance with a voucher, and nothing else creates one.
 - Delegation only narrows: a holder passes on less than it received, never more.
 - A token is evidence. Kynes itself enforces nothing, though external tools (such as a workspace's Git shim) may check a token before acting.
 - Verifying a token needs the token and the operator's public key, and no call to the issuer.
@@ -24,13 +24,16 @@ Kynes is a delegated security system. An operator signs a token that states what
 - [Holder](docs/terms/holder.yml): the thread, workflow or run that is using a token now.
 - [Operator](docs/terms/operator.yml): a person who works through agents and whose authority a token carries.
 - [Subject](docs/terms/subject.yml): the one thread, workflow or run that an operator issues a token to.
+- [Template](docs/terms/template.yml): the saved content of a token without its subject, personal to an operator or shared with the team.
 - [Token](docs/terms/token.yml): a Biscuit token signed with an operator's key, whose later blocks record delegations.
+- [Token request](docs/terms/token-request.yml): the proposed content of a token, which an operator or a voucher approves.
+- [Voucher](docs/terms/voucher.yml): an operator's approval, given in advance, for tokens on fixed terms within limits.
 
 ## Orient
 
 ```tree
 .
-├── docs/         # Concept, specifications, technical design and glossary terms
+├── docs/         # Concept, decisions, specifications, technical design and glossary terms
 ├── src/          # One package: the library and the binary, by the design's module map
 │   └── server/   # The service: auth, api, store, custody and the embedded ui
 ├── tests/        # Integration tests that run the binary or the router

@@ -8,7 +8,7 @@ description:
       A token is evidence. Kynes itself enforces nothing, though external tools (such as a workspace's Git shim) may check a token before acting. It replaces authority that operators extend in prose, which a receiving agent cannot check.
 properties:
   operator-signed: >-
-    Authority that starts with an operator, signed with a key only the Kynes service can use for them.
+    Authority that starts with an operator, signed with a key only the Kynes service can use for them, on terms they approved for that token or in advance with a voucher.
   narrowing-delegation: >-
     Delegation that can keep or drop what was received and never add to it.
   offline-verification: >-
@@ -18,8 +18,14 @@ properties:
 features:
   issue-tokens: >-
     Lets an operator sign in, create a keypair and sign a token for one subject, with grants, directives and an optional time to live.
+  request-and-collect: >-
+    Lets an agent propose a token for itself or another thread, wait for the operator's decision and collect the signed token.
+  reuse-templates: >-
+    Saves the content of a token, for one operator or for the team, to start tokens, requests and vouchers from.
+  approve-in-advance: >-
+    Lets an operator hand out a voucher that has tokens signed on fixed terms, within a time limit, a number of tokens, or both.
   list-and-revoke: >-
-    Shows an operator their live tokens and revokes one, together with every token delegated from it.
+    Shows an operator their live tokens and vouchers. Revokes a token together with every token delegated from it, and cancels a voucher, optionally revoking every token it produced.
   delegate: >-
     Appends a block that names the delegating holder and the recipient and keeps a subset of the delegable grants.
   verify: >-
@@ -31,6 +37,10 @@ exclusions:
       Enforcement inside Kynes itself. Kynes issues, delegates, verifies and revokes tokens; any decision to block or allow an action based on a token belongs to the external agent or tool (such as a workspace's Git shim) that checks it.
   - >-
       Dishonest agents. A holder states its own identity, and nothing proves it.
+  - >-
+      Passing on part of a voucher. A holder passes on the tokens a voucher produces.
+  - >-
+      Teams within a service. The team is every operator of the service.
   - >-
       Key rotation. An operator has one keypair and cannot replace it.
   - >-
