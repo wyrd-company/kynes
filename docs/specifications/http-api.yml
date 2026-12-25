@@ -44,7 +44,7 @@ description: >-
 
   `POST /api/token-requests/{id}/approve` takes the operator's reviewed (and optionally edited) token request, atomically claims the pending request so repeat or concurrent approvals never issue duplicate tokens, signs the token with the operator's keypair and returns both the decided request and the stored token. It returns 409 `no-keypair` when the operator has no keypair and 409 `request-already-decided` when the request is no longer pending, except for the repeated approval below.
 
-  When the token was signed and could not be stored, approving answers 503 `token-not-stored`. The operator who approved the request sends the same approval again, which stores that token, signs nothing and answers as the first approval would have. An approval with other content, or from another operator, answers 409 `request-already-decided`.
+  When the token was signed and could not be stored, approving answers 503 `token-not-stored`. The operator who approved the request sends the same approval again, which stores that token, signs nothing and answers as the first approval would have. The service compares it with the content recorded as approved before any other check, so it succeeds even when the approved expiry has passed since; the token is then stored as expired. An approval with other content, or from another operator, answers 409 `request-already-decided`.
 
   `POST /api/token-requests/{id}/deny` atomically denies a pending token request and returns 409 `request-already-decided` when it is no longer pending.
 
