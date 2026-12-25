@@ -30,7 +30,7 @@ description: >-
 
   `POST /api/key` creates the operator's keypair, stores the private key in OpenBao and returns the public key. It returns 409 when the operator already has one.
 
-  `GET /api/tokens` lists the operator's tokens. By default it returns live tokens: neither expired nor revoked. `state=all` includes the rest. Each entry has its id, label, subject, grants with their delegable flags, directives, issue time, expiry, state, the token string and, for a token a voucher produced, the voucher's id.
+  `GET /api/tokens` lists the operator's tokens. By default it returns live tokens: neither expired nor revoked. `state=all` includes the rest. Each entry has its id, label, subject, grants with their delegable flags, directives, issue time, expiry, `lifetime-seconds` when it was signed with one, state, the token string and, for a token a voucher produced, the voucher's id.
 
   `POST /api/tokens/preview` takes a token request and returns the authority block as Datalog text for the operator to read. It signs and stores nothing. For a request with `lifetime-seconds`, the times in the text are those of a token signed at that moment, and the response repeats `lifetime-seconds`, which is the term the operator approves; the expiry is worked out when the token is signed.
 
@@ -54,7 +54,7 @@ description: >-
 
   A request whose signing was under way when the service stopped has the status `interrupted`. It is decided, yields no token and is never signed again.
 
-  `GET /api/templates` lists the signed-in operator's personal templates and every team template. `POST /api/templates` creates one, and `GET`, `PUT` and `DELETE` on `/api/templates/{id}` read, replace and delete one. A personal template is visible to its owner alone, and answers 404 to every other operator. Any operator reads, replaces and deletes a team template. An entry states its id, `scope` (`personal` or `team`), name, content, and who last changed it and when.
+  `GET /api/templates` lists the signed-in operator's personal templates and every team template. `POST /api/templates` creates one, and `GET`, `PUT` and `DELETE` on `/api/templates/{id}` read, replace and delete one. A personal template is visible to its owner alone, and answers 404 to every other operator. That covers the template itself. A token or voucher its owner approves holds a copy of the terms, and whoever collects it reads that copy. Any operator reads, replaces and deletes a team template. An entry states its id, `scope` (`personal` or `team`), name, content, and who last changed it and when.
 
   Terms and limits. Templates, vouchers and voucher requests share one form for what a token states. The terms are a token request without its subject: a label; `operator-choice`; `grants`; `directives`; and `lifetime-seconds`, a positive number counted from each token's signing, or absent for tokens that do not expire. They follow the rules of a token request. The limits are an object `limits` with at most one of `expires-at`, a time in the future, and `valid-for-seconds`, a positive number counted from the voucher's creation; and `max-tokens`, at least 1. A voucher has at least one limit.
 
@@ -66,7 +66,7 @@ description: >-
 
   `GET /api/vouchers` lists the operator's live vouchers, and with `state=all` every one. An entry states its id, terms, limits, creation time, state, the number of tokens used, the id, subject and state of each token it produced, and, for a voucher an agent asked for, the request's id and its `requested-by`. The state is the first of `cancelled`, `used-up` and `expired` that applies, otherwise `live`. `GET /api/vouchers/{id}` returns one entry. An operator sees and changes only their own vouchers.
 
-  `POST /api/vouchers` creates a voucher. It takes the terms, with no blank, and `limits`. The service generates the voucher's text and returns it with the entry, and no other response contains it. An entry states a time limit as `expires-at`, also when it was given as `valid-for-seconds`. It answers 409 `no-keypair` when the operator has no keypair. `POST /api/vouchers/preview` takes the same body and returns the authority block as Datalog text for a token signed at that moment for the example subject `other:example`. It stores nothing.
+  `POST /api/vouchers` creates a voucher. It takes the terms, with no blank, and `limits`. The service generates the voucher's text and returns it with the entry, and no other response contains it. An entry states a time limit as `expires-at`, and beside it `valid-for-seconds` when it was given as that. It answers 409 `no-keypair` when the operator has no keypair. `POST /api/vouchers/preview` takes the same body and returns the authority block as Datalog text for a token signed at that moment for the example subject `other:example`. It stores nothing.
 
   `POST /api/vouchers/{id}/cancel` cancels a voucher. With `revoke-tokens` true it also revokes every token the voucher produced; with it false or absent, those tokens stay as they are. Cancelling twice is not an error, so a cancelled voucher's tokens can still be revoked this way. Cancelling and revoking take effect together or not at all. Whatever `revoke-tokens` says, a token whose signing is under way is discarded and its request denied.
 
@@ -85,7 +85,7 @@ format: openapi
 validation-criteria: >-
   A test fails when a route the service serves, or the shape of a request or response, differs from `docs/specifications/http-api.openapi.yml`.
 
-  Every public endpoint answers without a session. No public response holds a private key or the content of a personal template, and the only one that holds a token string or the content of a request or voucher is a pickup with the right pickup secret.
+  Every public endpoint answers without a session. No public response holds a private key or a personal template, and the response to a submission that names one holds none of its content. Terms copied from it reach the submitter only in the token or voucher its owner approved. The only public response that holds a token string or the content of a request or voucher is a pickup with the right pickup secret.
 
   Concurrent requests with one voucher yield exactly `max-tokens` tokens.
 
