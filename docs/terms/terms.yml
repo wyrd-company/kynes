@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Terms
+description: >-
+  What a token states apart from its subject: the label, the operator choice, the grants, the directives and a lifetime counted from signing. Templates, vouchers and voucher requests share this form.

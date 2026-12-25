@@ -24,10 +24,12 @@ Kynes is a delegated security system. An operator signs a token that states what
 - [Holder](docs/terms/holder.yml): the thread, workflow or run that is using a token now.
 - [Operator](docs/terms/operator.yml): a person who works through agents and whose authority a token carries.
 - [Subject](docs/terms/subject.yml): the one thread, workflow or run that an operator issues a token to.
-- [Template](docs/terms/template.yml): the saved content of a token without its subject, personal to an operator or shared with the team.
+- [Template](docs/terms/template.yml): saved terms, and optionally voucher limits, personal to an operator or shared with the team.
+- [Terms](docs/terms/terms.yml): what a token states apart from its subject, with a lifetime in place of an expiry.
 - [Token](docs/terms/token.yml): a Biscuit token signed with an operator's key, whose later blocks record delegations.
 - [Token request](docs/terms/token-request.yml): the proposed content of a token, which an operator or a voucher approves.
 - [Voucher](docs/terms/voucher.yml): an operator's approval, given in advance, for tokens on fixed terms within limits.
+- [Voucher request](docs/terms/voucher-request.yml): a request, prepared by an agent, for an operator to approve a voucher.
 
 ## Orient
 

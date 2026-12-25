@@ -1,0 +1,24 @@
+$schema: https://refinery.systems/ontology/decision-record
+status: accepted
+relationships:
+  contextualizes:
+    - architecture
+    - http-api
+description: >-
+  A template and a voucher state the same things about a token, and a voucher is close to a template that also has permission to sign. The design could make them one thing or two.
+considered-options:
+  "1": >-
+    Two records that share one form. A template is terms with a name and optional voucher limits. A voucher is an approved copy of terms with limits and a secret.
+  "2": >-
+    One record. A template gains a switch and a secret that let whoever presents it have tokens signed.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    A template is meant to be edited, and any operator may edit a team one. With option 2 an edit would change what an operator had already approved, or every edit would have to withdraw that approval, and a record the team shares would sign with one person's key. Copying the terms when the approval is given keeps it to what the operator saw. The shared form gives most of what option 2 offers: any template starts a voucher, one editor and one set of rules serve both, and a voucher can be saved as a template.
+expected-outcomes:
+  positive:
+    - Changing or deleting a template never changes authority already given.
+    - A template can be shared and read freely, because it grants nothing.
+    - One template serves for a token and for a voucher.
+  negative:
+    - Correcting a template does not correct the vouchers made from it. The operator cancels those and creates new ones.

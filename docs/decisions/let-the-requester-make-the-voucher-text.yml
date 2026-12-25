@@ -1,0 +1,25 @@
+$schema: https://refinery.systems/ontology/decision-record
+status: accepted
+relationships:
+  contextualizes:
+    - architecture
+    - http-api
+    - command-line
+description: >-
+  An agent asks for a voucher and an operator approves it later. The agent then has to hold the voucher's text, which the service otherwise stores only as a hash.
+considered-options:
+  "1": >-
+    The client makes the text before it submits, and sends its hash. Approving the request makes the text work.
+  "2": >-
+    The service makes the text on approval and stores it until the agent collects it.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    With option 2 the database would hold working vouchers, and the service would have to choose between deleting the text after the first collection, which a lost response turns into a lost voucher, and keeping it for as long as the voucher lives. With option 1 the text never leaves the client until it is used, collecting again costs nothing, and approving is one transaction with nothing to deliver.
+expected-outcomes:
+  positive:
+    - The service never stores a voucher's text.
+    - Approving a voucher request cannot stop part way.
+  negative:
+    - The service cannot check that a client made the text at random. A client other than `kynes` could choose a weak one.
+    - A voucher's text cannot name its operator, who is not known when it is made.

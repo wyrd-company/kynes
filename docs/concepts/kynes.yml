@@ -19,9 +19,9 @@ features:
   issue-tokens: >-
     Lets an operator sign in, create a keypair and sign a token for one subject, with grants, directives and an optional time to live.
   request-and-collect: >-
-    Lets an agent propose a token for itself or another thread, wait for the operator's decision and collect the signed token.
+    Lets an agent prepare a token for itself or another thread, or a voucher, so the operator reviews and approves instead of filling in a form. The agent waits for the decision and collects the result.
   reuse-templates: >-
-    Saves the content of a token, for one operator or for the team, to start tokens, requests and vouchers from.
+    Saves the terms of a token, and optionally the limits of a voucher, for one operator or for the team, to start tokens, vouchers and requests from. An operator saves what they approved as a template, and agents read the team's, so both learn the common patterns.
   approve-in-advance: >-
     Lets an operator hand out a voucher that has tokens signed on fixed terms, within a time limit, a number of tokens, or both.
   list-and-revoke: >-
