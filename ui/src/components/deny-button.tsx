@@ -31,14 +31,20 @@ export function DenyButton({
   disabled?: boolean;
   failure?: ReactNode;
 }) {
-  const action = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const confirmed = useRef(false);
   return (
-    <div ref={action}>
+    <>
       {failure}
       <AlertDialog>
         <AlertDialogTrigger asChild>
-          <Button type="button" variant="outline" className="text-destructive" disabled={isPending || disabled}>
+          <Button
+            ref={trigger}
+            type="button"
+            variant="outline"
+            className="text-destructive"
+            disabled={isPending || disabled}
+          >
             <SteadyLabel
               icon={<BanIcon aria-hidden />}
               labels={["Deny request", "Denying…"]}
@@ -51,8 +57,8 @@ export function DenyButton({
             if (!confirmed.current) return;
             confirmed.current = false;
             // A fast refusal can arrive before the confirmation dialog finishes closing.
-            const notice = action.current?.querySelector<HTMLElement>('[role="alert"]');
-            if (!notice) return;
+            const notice = trigger.current?.previousElementSibling;
+            if (!(notice instanceof HTMLElement) || notice.getAttribute("role") !== "alert") return;
             event.preventDefault();
             notice.focus();
           }}
@@ -83,6 +89,6 @@ export function DenyButton({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </>
   );
 }
