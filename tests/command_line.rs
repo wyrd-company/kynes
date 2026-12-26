@@ -1274,7 +1274,7 @@ fn a_successful_answer_is_printed_exactly_or_not_at_all() {
     // One that holds the secret in any text is neither changed nor shown, and does not count as a success. The request may be stored, so
     // what resumes it is kept.
     let refusal = format!(
-        "error: the answer of the service at {}/api/agent/requests holds a secret of this client, so nothing of it can be shown: tell \
+        "error: the answer of the service at {}/api/agent/requests holds a secret of this client or a voucher, so nothing of it can be shown: tell \
          whoever runs the service\n",
         service.url
     );
@@ -1476,9 +1476,13 @@ fn no_command_accepts_a_voucher_as_an_argument_and_none_repeats_one() {
     let expected = [("voucher-file", json!("path")), ("voucher-stdin", Value::Null)];
     assert_eq!(flags, expected.map(|(name, takes)| (json!("request"), json!(name), takes, variable.clone())));
 
+    let within = format!("Use {VOUCHER}, please");
     let assigned = format!("--voucher={VOUCHER}");
     let file = format!("--voucher-file={VOUCHER}");
     let grant = format!("merge={VOUCHER}");
+    let subject = format!("other:{VOUCHER}");
+    let url = format!("https://kynes.example.com/{VOUCHER}");
+    let short = &VOUCHER[..VOUCHER.len() - 5];
     for args in [
         &["request", VOUCHER][..],
         &["request", "--label", "x", VOUCHER],
@@ -1487,21 +1491,46 @@ fn no_command_accepts_a_voucher_as_an_argument_and_none_repeats_one() {
         &["request", "--voucher-file", VOUCHER],
         &["request", &file],
         &["request", "--voucher-stdin", VOUCHER],
+        // As ordinary text, which would be sent, stored and signed.
+        &["request", "--label", VOUCHER],
+        &["request", "--label", &within],
+        &["request", "--label", short],
+        &["request", "--label", "x", "--directive", &within],
+        &["request", "--label", "x", "--grant", &grant],
+        &["request", "--label", "x", "--delegable-grant", &grant],
+        &["request", "--label", "x", "--as", &subject],
         &["request", "--as", VOUCHER, "--label", "x"],
         &["request", "--grant", VOUCHER, "--label", "x"],
-        &["request", "--label", "x", "--grant", &grant, "--grant", &grant],
         &["request", "--label", "x", "--ttl", VOUCHER],
+        // As a path or a URL.
+        &["request", "--label", "x", "--config", VOUCHER],
+        &["request", "--label", "x", "--credentials", VOUCHER],
+        &["request", "--label", "x", "--service-url", &url],
+        &["config", "show", "--mode", "client", "--config", VOUCHER],
+        &["config", "validate", "--mode", "client", "--json", "--config", VOUCHER],
+        &["config", "validate", "--mode", "server", "--config", VOUCHER],
+        &["serve", "--config", VOUCHER],
+        &["health", "--url", &url],
         &["collect", VOUCHER],
+        &["templates", VOUCHER],
+        &["request", "--template", VOUCHER],
         &["verify", VOUCHER],
         &["verify", "--token-file", VOUCHER],
         &["attenuate", "--to", VOUCHER],
+        &["attenuate", "--to", "other:x", "--directive", &within],
         &["whoami", VOUCHER],
         &["skill", VOUCHER],
         &[VOUCHER],
+        &["--help", VOUCHER],
     ] {
         let printed = run_with_voucher(client.command(args), "", 2);
-        assert!(printed.contains("error: "), "{args:?}: {printed}");
+        assert!(printed.starts_with("error: an argument holds the text of a voucher"), "{args:?}: {printed}");
     }
+    assert_eq!(service.requests(), [""; 0]);
+    assert!(!client.dir.path().join(".local/state").exists(), "nothing is written either");
+    // The name of a file that holds one is none.
+    let printed = run_with_voucher(client.command(&["request", "--voucher-file", "kynes-voucher.txt"]), "", 2);
+    assert!(printed.contains("cannot read the voucher file kynes-voucher.txt"), "{printed}");
     // Nor is it a token, whichever way it is given as one.
     let mut verify = client.command(&["verify", "--json"]);
     verify.env("KYNES_TOKEN", VOUCHER);
@@ -1514,6 +1543,74 @@ fn no_command_accepts_a_voucher_as_an_argument_and_none_repeats_one() {
         run_with_voucher(config, "", 0);
     }
     assert_eq!(service.requests(), [""; 0]);
+}
+
+/// A variable is no argument, and what reads it may repeat it.
+#[test]
+fn a_voucher_in_another_variable_or_a_file_is_not_repeated_or_sent() {
+    let (service, client) = refusing_vouchers();
+    let run = |args: &[&str], variables: &[(&str, &str)], code: i32| {
+        let mut command = client.command(args);
+        command.envs(variables.iter().copied());
+        run_with_voucher(command, "", code)
+    };
+    let shown = "kynes-voucher.<redacted>";
+    let request = ["request", "--label", "x"];
+    // The paths of the configuration and of the credentials, wherever they are repeated.
+    for args in [&request[..], &["verify"], &["config", "show", "--mode", "client"], &["config", "validate", "--mode", "client"]] {
+        assert!(run(args, &[("KYNES_TOKEN", "kynes.alice.AAAA"), ("KYNES_CONFIG", VOUCHER)], 2).contains(shown), "{args:?}");
+    }
+    for args in [&request[..], &["config", "validate", "--mode", "client", "--json"], &["config", "show", "--mode", "client", "--json"]] {
+        assert!(run(args, &[("KYNES_CREDENTIALS", VOUCHER)], 2).contains(shown), "{args:?}");
+    }
+    assert!(run(&["serve"], &[("KYNES_CONFIG", VOUCHER)], 2).contains(shown));
+    // A setting, also when printing the configuration is what was asked for.
+    let url = format!("https://kynes.example.com/{VOUCHER}");
+    assert!(run(&["config", "show", "--mode", "client", "--json"], &[("KYNES_SERVICE_URL", &url)], 0).contains(shown));
+    assert!(run(&request, &[("KYNES_SERVICE_URL", &url)], 2).contains(shown));
+    // The holder's identity, which is the subject of what is asked for.
+    for (name, value) in [("T3CODE_THREAD_ID", VOUCHER), ("DAG_NAME", VOUCHER)] {
+        let identity = [("T3CODE_THREAD_ID", ""), ("DAG_NAME", ""), ("DAG_RUN_ID", "1"), (name, value)];
+        assert!(run(&["whoami"], &identity, 0).contains(shown));
+        let printed = run(&request, &identity, 2);
+        assert!(printed.contains("the request's subject would hold the text of a voucher"), "{printed}");
+    }
+    assert_eq!(service.requests(), [""; 0]);
+    assert!(!client.dir.path().join(".local/state").exists());
+}
+
+/// Standard input stays open and says nothing, and so does a file that is a pipe.
+#[test]
+fn the_time_given_with_timeout_covers_reading_the_voucher() {
+    let (service, client) = refusing_vouchers();
+    let pipe = client.dir.path().join("pipe");
+    assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let start = |args: &[&str]| {
+        let mut command = client.command(&[&["request"], args].concat());
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+    };
+    for source in [&["--voucher-stdin"][..], &["--voucher-file", pipe.to_str().unwrap()]] {
+        let started = std::time::Instant::now();
+        let mut child = start(&[source, &["--wait", "--timeout", "1s"]].concat());
+        // The pipe to it stays open until it has ended.
+        let stdin = child.stdin.take();
+        let output = child.wait_with_output().unwrap();
+        drop(stdin);
+        assert!((0.9..5.0).contains(&started.elapsed().as_secs_f32()), "{source:?}: {:?}", started.elapsed());
+        assert_exit(&output, 3);
+        let said = text(&output.stderr);
+        assert!(said.contains("before anything was sent, and nothing is stored: run the command again"), "{said}");
+    }
+    // Without a time to end it, whoever started it can. (Terminated, not interrupted, because a test that runs in the background ignores that.)
+    let mut child = start(&["--voucher-stdin"]);
+    let stdin = child.stdin.take();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(child.try_wait().unwrap().is_none(), "it waits");
+    assert!(Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap().success());
+    assert_eq!(child.wait().unwrap().code(), None, "it is ended by the signal");
+    drop(stdin);
+    assert_eq!(service.requests(), [""; 0]);
+    assert!(!client.dir.path().join(".local/state").exists());
 }
 
 #[test]
@@ -1532,8 +1629,12 @@ fn a_service_that_repeats_the_voucher_cannot_make_the_command_print_it() {
     let receipt = json!({ "id": REQUEST_ID, "status": "approved", "created-at": "2026-12-23T08:00:00Z", "review-url": format!("https://x/{VOUCHER}") });
     service.route("/api/agent/requests", 201, receipt);
     let printed = run_with_voucher(client.command(&request), "", 3);
-    assert!(printed.contains("holds a secret of this client"), "{printed}");
+    assert!(printed.contains("holds a secret of this client or a voucher"), "{printed}");
     let id = printed.split_once("Request ").unwrap().1.split_once(':').unwrap().0.to_owned();
+    // One that holds another voucher is no better.
+    let other = json!({ "id": REQUEST_ID, "status": "approved", "created-at": "2026-12-23T08:00:00Z", "review-url": format!("https://x/{}", other_voucher("a")) });
+    service.route("/api/agent/requests", 201, other);
+    assert!(run_with_voucher(client.command(&request), "", 3).contains("holds a secret of this client or a voucher"));
     // The command that resumes finds the voucher in the submission that was kept.
     let client = client.env("KYNES_VOUCHER", "");
     let printed = run_with_voucher(client.command(&["collect", &id]), "", 3);

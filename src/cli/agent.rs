@@ -19,7 +19,9 @@ use serde_json::Value;
 use super::answers::{self, Defined, ServiceError};
 use super::config::{ClientModes, FlagModes};
 use super::holder::{self, ClientArgs, Stop, usage};
+use super::output::say;
 use super::pickup::RequestId;
+use super::voucher;
 use crate::config::secret::{REDACTED, SecretString};
 use crate::config::vault::error_chain;
 use crate::config::{GivenFlag, load_credentials};
@@ -92,7 +94,7 @@ impl AgentService {
         }
         let credentials = load_credentials(&inputs).map_err(|problems| {
             for problem in &problems.0 {
-                eprintln!("error: {problem}");
+                say!("error: {problem}");
             }
             usage("the client's credentials are not valid; `kynes config validate --mode client` checks them")
         })?;
@@ -117,7 +119,7 @@ impl AgentService {
             builder = builder.no_proxy().resolve_to_addrs("localhost", &loopback);
         }
         let http = builder.build().map_err(|error| {
-            eprintln!("error: cannot build the HTTP client: {}", error.without_url());
+            say!("error: cannot build the HTTP client: {}", error.without_url());
             Stop(3)
         })?;
         // A user name and password in the URL would be sent as credentials of their own, beside the client's.
@@ -202,9 +204,9 @@ impl AgentService {
         };
         let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
         if status.is_success() && self.is_in(&body) {
-            eprintln!(
-                "error: the answer of the service at {shown} holds a secret of this client, so nothing of it can be shown: tell whoever \
-                 runs the service"
+            say!(
+                "error: the answer of the service at {shown} holds a secret of this client or a voucher, so nothing of it can be shown: tell \
+                 whoever runs the service"
             );
             return Err(Stop(3));
         }
@@ -238,15 +240,11 @@ impl AgentService {
         self.secrets().iter().fold(text.to_owned(), |text, secret| text.replace(secret, REDACTED))
     }
 
-    /// Whether any text in `value`, or any name in it, holds a secret.
+    /// Whether any text in `value`, or any name in it, holds a secret of this
+    /// client, or a voucher, whosever it is.
     fn is_in(&self, value: &Value) -> bool {
-        let holds = |text: &str| self.secrets().iter().any(|secret| text.contains(secret));
-        match value {
-            Value::String(text) => holds(text),
-            Value::Array(items) => items.iter().any(|item| self.is_in(item)),
-            Value::Object(fields) => fields.iter().any(|(name, field)| holds(name) || self.is_in(field)),
-            Value::Null | Value::Bool(_) | Value::Number(_) => false,
-        }
+        let secrets = self.secrets();
+        voucher::any_text(value, &|text| secrets.iter().any(|secret| text.contains(secret))) || voucher::is_in(value)
     }
 }
 

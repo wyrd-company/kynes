@@ -114,7 +114,7 @@ fn a_voucher_gives_a_thread_a_token_for_itself_and_for_another_until_it_is_used_
 
     // More than it covers is refused, and nobody is asked for it. Then the third token, and no fourth.
     for (beyond, says) in [
-        (&["--grant", "release=wyrd-company/kynes"], "the voucher does not hold the grant release=wyrd-company/kynes"),
+        (&["--grant", "release=wyrd-company/kynes"], "(grants[0]): the voucher does not hold this grant"),
         (&["--ttl", "9h"], "the voucher's tokens last 28800 seconds at most"),
     ] {
         let ended = agent.run(&with(PRESENT, beyond), 1);
@@ -361,6 +361,51 @@ fn a_voucher_cancelled_while_the_token_is_signed_ends_the_command_and_the_one_th
                 assert!(agent.kept().is_empty(), "{then:?}");
                 assert_eq!((world.tokens(), world.standing(&id)), (0, (used, vec![])), "{then:?}");
                 assert!(agent.run(PRESENT, 1).stderr.contains("voucher-cancelled"), "{then:?}");
+            });
+        }
+    });
+}
+
+/// The command that presented the voucher learned that there is no token, and was stopped before it could say so. The submission, which holds the voucher, is gone by then.
+#[test]
+fn a_command_that_resumes_after_the_answer_still_says_what_became_of_the_voucher() {
+    std::thread::scope(|scope| {
+        for (stops, status, says) in [
+            (false, "denied", "the operator cancelled the voucher while the token was being signed"),
+            (true, "interrupted", "one use of the voucher is spent"),
+        ] {
+            scope.spawn(move || {
+                let world = World::new();
+                let (id, text) = world.voucher(1);
+                let agent = world.agent_with(&text);
+                let signing = world.keys.hold();
+                // It cannot print its result.
+                let (reader, writer) = full_pipe();
+                let mut child = agent.command(&with(PRESENT, &["--json"])).stdout(writer).stderr(Stdio::null()).spawn().unwrap();
+                world.await_status(&["issuing"]);
+                if stops {
+                    world.stop();
+                    world.start();
+                } else {
+                    world.cancel(&id);
+                    signing.send(()).unwrap();
+                }
+                let request = agent.kept().pop().unwrap();
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while agent.files(&request) != SENT {
+                    assert!(Instant::now() < deadline, "{status}: {:?}", agent.files(&request));
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                assert!(child.try_wait().unwrap().is_none(), "{status}: it cannot say what it has learned");
+                child.kill().unwrap();
+                child.wait().unwrap();
+                drop(reader);
+                assert!(!holds(&agent.dir(&request), &text), "{status}");
+                let resumed = agent.run(&["collect", &request, "--json"], 1);
+                assert_eq!(resumed.json(), json!({ "id": request, "status": status }));
+                assert!(resumed.stderr.contains(says), "{status}: {}", resumed.stderr);
+                assert!(agent.kept().is_empty(), "{status}");
             });
         }
     });

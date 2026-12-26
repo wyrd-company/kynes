@@ -11,7 +11,8 @@ use serde_json::json;
 use time::OffsetDateTime;
 
 use super::config::{ClientModes, FlagModes, SettingFlags};
-use super::{render, voucher};
+use super::output::{say, show, show_text};
+use super::render;
 use crate::config::{self, ClientConfig, Inputs};
 use crate::identity::{self, Identity};
 use crate::keys::{self, KeysError, Lookup};
@@ -129,8 +130,7 @@ pub(super) fn environment() -> HashMap<String, String> {
 pub(super) struct Stop(pub(super) u8);
 
 pub(super) fn usage(message: impl std::fmt::Display) -> Stop {
-    // What was given in the wrong place may be a voucher.
-    eprintln!("error: {}", voucher::redacted(&message.to_string()));
+    say!("error: {message}");
     Stop(2)
 }
 
@@ -167,9 +167,9 @@ pub(super) fn load_config(inputs: &Inputs) -> Result<ClientConfig, Stop> {
         Ok((config, _)) => Ok(config),
         Err(problems) => {
             for problem in &problems.0 {
-                eprintln!("error: {problem}");
+                say!("error: {problem}");
             }
-            eprintln!("The client configuration is not valid; `kynes config validate --mode client` checks it.");
+            say!("The client configuration is not valid; `kynes config validate --mode client` checks it.");
             Err(Stop(2))
         }
     }
@@ -194,7 +194,7 @@ async fn look_up(token: &str, config: &ClientConfig) -> Result<(HashMap<String, 
         Ok(lookup) => Ok((lookup.key.iter().map(|key| (operator.to_owned(), *key)).collect(), lookup)),
         Err(error @ KeysError::Configuration(_)) => Err(usage(error)),
         Err(error) => {
-            eprintln!("error: {error}");
+            say!("error: {error}");
             Err(Stop(3))
         }
     }
@@ -225,9 +225,9 @@ async fn run_verify(args: VerifyArgs) -> Result<u8, Stop> {
     let notes = Notes { offline: config.offline, no_holder: args.no_holder, key_source: lookup.key_source };
 
     if args.json {
-        println!("{}", serde_json::to_string(&verification).expect("a verification serializes"));
+        show!("{}", serde_json::to_string(&verification).expect("a verification serializes"));
     } else {
-        print!("{}", render::verification(&verification, &context, &notes));
+        show_text!("{}", render::verification(&verification, &context, &notes));
     }
     Ok(verify_outcome(&verification, &context))
 }
@@ -236,12 +236,12 @@ async fn run_verify(args: VerifyArgs) -> Result<u8, Stop> {
 fn verify_outcome(verification: &Verification, context: &Context) -> u8 {
     if !verification.valid {
         let reason = verification.reason.unwrap_or(Reason::Malformed);
-        eprintln!("error: the token is not valid: {reason}: {}", render::explain(reason, verification, context));
+        say!("error: the token is not valid: {reason}: {}", render::explain(reason, verification, context));
         return 1;
     }
     let missing: Vec<_> = verification.asked.iter().filter(|asked| !asked.held).collect();
     for asked in &missing {
-        eprintln!("error: not held: {}", render::grant(&asked.grant));
+        say!("error: not held: {}", render::grant(&asked.grant));
     }
     if missing.is_empty() { 0 } else { 4 }
 }
@@ -283,12 +283,12 @@ async fn run_attenuate(args: AttenuateArgs) -> Result<u8, Stop> {
     match token::delegate(&token, &delegation, &context) {
         Ok(delegated) => {
             if args.json {
-                println!("{}", json!({ "delegated": true, "token": delegated.as_str() }));
+                show!("{}", json!({ "delegated": true, "token": delegated.as_str() }));
             } else {
-                println!("{delegated}");
+                show!("{delegated}");
             }
             if config.offline {
-                eprintln!("note: revocation was not checked, because the client is offline.");
+                say!("note: revocation was not checked, because the client is offline.");
             }
             Ok(0)
         }
@@ -303,13 +303,13 @@ async fn run_attenuate(args: AttenuateArgs) -> Result<u8, Stop> {
                 }
                 other => other.to_string(),
             };
-            eprintln!("error: cannot delegate: {reason}: {message}");
+            say!("error: cannot delegate: {reason}: {message}");
             if args.json {
                 let verification = match &refusal {
                     Refusal::Invalid(verification) => serde_json::to_value(verification).expect("a verification serializes"),
                     _ => serde_json::Value::Null,
                 };
-                println!("{}", json!({ "delegated": false, "reason": reason, "message": message, "verification": verification }));
+                show!("{}", json!({ "delegated": false, "reason": reason, "message": message, "verification": verification }));
             }
             Ok(1)
         }

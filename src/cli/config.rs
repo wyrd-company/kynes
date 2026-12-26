@@ -9,6 +9,7 @@ use clap::parser::ValueSource;
 use clap::{Arg, ArgAction, ArgMatches, Args, FromArgMatches, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
+use super::output::{say, show, show_text};
 use crate::config::{self, GivenFlag, Inputs, Inspection, Kind, Mode, Problem, Problems};
 
 /// Which modes' settings a [`SettingFlags`] offers.
@@ -199,7 +200,7 @@ pub fn run(command: ConfigCommand) -> u8 {
     let mut inputs = match Inputs::from_process() {
         Ok(inputs) => inputs,
         Err(error) => {
-            eprintln!("error: cannot read the working directory: {error}");
+            say!("error: cannot read the working directory: {error}");
             return 2;
         }
     };
@@ -218,22 +219,22 @@ pub fn run(command: ConfigCommand) -> u8 {
     match inspected {
         Ok(inspection) if show => {
             if inspect.json {
-                println!(
+                show!(
                     "{}",
                     json!({ "mode": mode.name(), "files": inspection.files, "configuration": inspection.configuration, "sources": sources(&inspection) })
                 );
             } else {
-                print!("{}", render(mode, &inspection));
+                show_text!("{}", render(mode, &inspection));
             }
             0
         }
         Ok(inspection) => {
             if inspect.json {
-                println!("{}", json!({ "valid": true, "mode": mode.name(), "files": inspection.files, "errors": [] }));
+                show!("{}", json!({ "valid": true, "mode": mode.name(), "files": inspection.files, "errors": [] }));
             } else {
-                println!("The {} configuration is valid.", mode.name());
+                show!("The {} configuration is valid.", mode.name());
                 for file in &inspection.files {
-                    println!("Read {}", file.display());
+                    show!("Read {}", file.display());
                 }
             }
             0
@@ -247,7 +248,7 @@ pub fn run(command: ConfigCommand) -> u8 {
 
 fn report(mode: Mode, problems: &Problems, json: bool) {
     for problem in &problems.0 {
-        eprintln!("error: {problem}");
+        say!("error: {problem}");
     }
     if json {
         let errors: Vec<Value> = problems
@@ -255,9 +256,9 @@ fn report(mode: Mode, problems: &Problems, json: bool) {
             .iter()
             .map(|problem| json!({ "setting": problem.setting, "source": problem.source, "message": problem.message }))
             .collect();
-        println!("{}", json!({ "valid": false, "mode": mode.name(), "errors": errors }));
+        show!("{}", json!({ "valid": false, "mode": mode.name(), "errors": errors }));
     } else {
-        eprintln!("The {} configuration is not valid.", mode.name());
+        say!("The {} configuration is not valid.", mode.name());
     }
 }
 
