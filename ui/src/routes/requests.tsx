@@ -4,9 +4,9 @@ import { PlusIcon, RotateCwIcon } from "lucide-react";
 import { useId } from "react";
 import { PageHeading } from "@/components/page";
 import { RequestClient } from "@/components/request-client";
+import { RequestStatusBadge } from "@/components/request-status";
 import { DirectiveList, GrantList } from "@/components/token-contents";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -16,13 +16,7 @@ import { requestsQuery, useMe } from "@/lib/queries";
 import { subjectKindLabel } from "@/lib/terms";
 import { formatDateTime } from "@/lib/time";
 
-const STATUS_BADGE = {
-  pending: { variant: "info", text: "Pending" },
-  approved: { variant: "success", text: "Approved" },
-  denied: { variant: "destructive", text: "Denied" },
-} as const;
-
-/** Token requests submitted by agents: pending ones by default, or with this operator's decided requests. */
+/** Token requests submitted by agents: by default those that wait for this operator, or with the ones they decided. */
 export function RequestsView({ all, setAll }: { all: boolean; setAll: (all: boolean) => void }) {
   const switchId = useId();
   const requests = useQuery(requestsQuery(all ? "all" : "pending"));
@@ -41,7 +35,7 @@ export function RequestsView({ all, setAll }: { all: boolean; setAll: (all: bool
       <div className="mb-4 flex items-center gap-3">
         <Switch id={switchId} checked={all} onCheckedChange={setAll} />
         <Label htmlFor={switchId} className="text-base font-normal">
-          Show approved and denied requests
+          Show decided requests
         </Label>
       </div>
       {requests.isPending ? (
@@ -61,7 +55,7 @@ export function RequestsView({ all, setAll }: { all: boolean; setAll: (all: bool
         <EmptyList all={all} />
       ) : (
         <ul
-          aria-label={all ? "All token requests" : "Pending token requests"}
+          aria-label={all ? "All token requests" : "Token requests waiting for you"}
           className="bg-card divide-y rounded-lg border"
         >
           {requests.data.map((entry) => (
@@ -114,7 +108,6 @@ function ListSkeleton() {
 
 function RequestItem({ entry, operator }: { entry: RequestEntry; operator: string }) {
   const headingId = useId();
-  const badge = STATUS_BADGE[entry.status];
   const shown = entry.approved ?? entry.requested;
   return (
     <li
@@ -142,20 +135,22 @@ function RequestItem({ entry, operator }: { entry: RequestEntry; operator: strin
         <DirectiveList directives={shown.directives ?? []} />
       </div>
       <div className="text-sm">
-        <Badge variant={badge.variant} className="mb-1">
-          {badge.text}
-        </Badge>
+        <RequestStatusBadge status={entry.status} className="mb-1" />
         <p className="text-muted-foreground">Submitted {formatDateTime(entry["created-at"])}</p>
         {entry["decided-at"] && (
           <p className="text-muted-foreground">
-            {entry.status === "approved" ? "Approved" : "Denied"} {formatDateTime(entry["decided-at"])}
+            {entry.status === "denied" ? "Denied" : "Approved"} {formatDateTime(entry["decided-at"])}
           </p>
         )}
       </div>
       <div className="flex flex-wrap items-start gap-2 md:justify-end">
-        <Button asChild variant={entry.status === "pending" ? "default" : "outline"} size="sm">
+        <Button
+          asChild
+          variant={entry.status === "pending" || entry.status === "issuing" ? "default" : "outline"}
+          size="sm"
+        >
           <Link to="/requests/$id" params={{ id: entry.id }}>
-            {entry.status === "pending" ? "Review" : "View"}
+            {entry.status === "pending" ? "Review" : entry.status === "issuing" ? "Finish" : "View"}
           </Link>
         </Button>
       </div>

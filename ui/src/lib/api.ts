@@ -28,7 +28,11 @@ export interface TokenRequest {
 
 export type TokenState = "live" | "expired" | "revoked";
 
-export type RequestStatus = "pending" | "approved" | "denied";
+/**
+ * `issuing`: approved, and the signed token could not be stored yet. `interrupted`: the service stopped while it was signing the token, so
+ * the request yields none.
+ */
+export type RequestStatus = "pending" | "issuing" | "approved" | "denied" | "interrupted";
 
 export interface TokenEntry {
   id: string;
@@ -108,6 +112,8 @@ export function describeError(error: unknown): string {
   if (error.status === UNREACHABLE) return "Kynes could not be reached. Check your connection and try again.";
   if (error.code === "custody-unavailable")
     return "Kynes cannot reach its key store right now. Try again in a minute, and if it persists, tell whoever runs Kynes.";
+  if (error.code === "token-not-stored")
+    return "The token is signed, and Kynes still cannot store it. Try again in a minute, and if it persists, tell whoever runs Kynes.";
   if (error.status >= 500)
     return "Kynes could not complete the request. Try again, and if it persists, tell whoever runs Kynes.";
   return error.message;

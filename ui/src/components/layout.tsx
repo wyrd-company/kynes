@@ -19,8 +19,8 @@ const NAV = [
 /** The frame of every view for a signed-in operator: where they are, who they are, and the way out. */
 export function AppLayout() {
   const me = useMe();
-  const pendingRequests = useQuery(requestsQuery("pending"));
-  const pendingCount = pendingRequests.data?.length ?? 0;
+  const waitingRequests = useQuery(requestsQuery("pending"));
+  const waitingCount = waitingRequests.data?.length ?? 0;
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const signOut = useMutation({
@@ -56,9 +56,9 @@ export function AppLayout() {
                     className="text-muted-foreground hover:bg-accent hover:text-accent-foreground aria-[current=page]:text-foreground aria-[current=page]:bg-accent inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-sm font-medium aria-[current=page]:font-semibold aria-[current=page]:underline aria-[current=page]:decoration-2 aria-[current=page]:underline-offset-[6px]"
                   >
                     {item.label}
-                    {item.to === "/requests" && pendingCount > 0 && (
-                      <Badge variant="info" aria-label={`${pendingCount} pending`}>
-                        {pendingCount}
+                    {item.to === "/requests" && waitingCount > 0 && (
+                      <Badge variant="info" aria-label={`${waitingCount} waiting for you`}>
+                        {waitingCount}
                       </Badge>
                     )}
                   </Link>

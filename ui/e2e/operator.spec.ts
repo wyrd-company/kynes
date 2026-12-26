@@ -347,7 +347,7 @@ test("an agent submits token requests and the operator edits and approves one, d
   await requestsNav.click();
   await expect(page).toHaveURL(/\/requests$/);
   await expect(page.getByRole("heading", { level: 1, name: "Requests" })).toBeVisible();
-  const list = page.getByRole("list", { name: "Pending token requests" });
+  const list = page.getByRole("list", { name: "Token requests waiting for you" });
   await expect(list).toContainText("Agent requested deploy");
   await expect(list).toContainText("U+200B");
   await expect(list.getByText("From client development")).toHaveCount(3);
@@ -378,7 +378,7 @@ test("an agent submits token requests and the operator edits and approves one, d
   // Operator denies the second request via the confirmation dialog (Cancel focused by default).
   await page.getByRole("link", { name: "Back to requests" }).click();
   await expect(page).toHaveURL(/\/requests$/);
-  const secondRow = page.getByRole("list", { name: "Pending token requests" }).getByRole("listitem").filter({
+  const secondRow = page.getByRole("list", { name: "Token requests waiting for you" }).getByRole("listitem").filter({
     hasText: "Too broad",
   });
   await secondRow.getByRole("link", { name: "Review" }).click();
@@ -402,6 +402,81 @@ test("an agent submits token requests and the operator edits and approves one, d
   await page.getByRole("button", { name: "Approve and sign token" }).click();
   await expect(page.getByText("This request was already decided")).toBeVisible();
   await expect(page.getByText("No token was signed for this request.")).toBeVisible();
+});
+
+test("an operator finishes an approval whose token could not be stored", async ({ page, request, baseURL }) => {
+  const submitted = await submitRequest(request, baseURL ?? "", {
+    label: "Signed on a full disk",
+    subject: { kind: "t3-thread", id: "agent-thread-4" },
+    grants: [{ name: "merge", value: "wyrd-company/kynes", delegable: true }],
+  });
+  const { id } = await submitted.json();
+  await signIn(page);
+  await page.goto(`/requests/${id}`);
+  await page.getByLabel("Label").fill("Signed on a full disk (edited)");
+  await page.getByRole("button", { name: "Preview" }).click();
+  await page.request.get("/dev/storing?works=false");
+  await page.getByRole("button", { name: "Approve and sign token" }).click();
+  await expect(page.getByText("The token is signed but not stored")).toBeVisible();
+  await expect(page.getByText("Signed on a full disk (edited)")).toBeVisible();
+  // What was approved can only be stored: there is no field to edit, and nothing to deny.
+  await expect(page.getByRole("textbox")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Deny request" })).toHaveCount(0);
+  await checkView(page, "request-not-stored");
+
+  // It waits for them in the list, also after they went away.
+  const nav = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: /Requests/ });
+  await expect(nav).toContainText("1");
+  await nav.click();
+  const item = page.getByRole("listitem").filter({ hasText: "Signed on a full disk (edited)" });
+  await expect(item).toContainText("Token not stored");
+  await checkView(page, "requests-not-stored");
+  await page.reload();
+  await item.getByRole("link", { name: "Finish" }).click();
+
+  // While storing still fails it says so and stays; once it works, the approval ends as any other does.
+  await page.getByRole("button", { name: "Store the token" }).click();
+  await expect(page.getByText("The token was not stored")).toBeVisible();
+  await checkView(page, "request-still-not-stored");
+  await page.request.get("/dev/storing?works=true");
+  await page.getByRole("button", { name: "Store the token" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Token signed" })).toBeVisible();
+  await expect(page.getByText("The agent that asked collects this token by itself")).toBeVisible();
+  await expect(page.getByTestId("signed-token")).toContainText(`kynes.${OPERATOR}.`);
+  await expect(nav).not.toContainText("1");
+  await checkView(page, "request-stored");
+  await page.goto(`/requests/${id}`);
+  await expect(page.getByText("Approved", { exact: true })).toBeVisible();
+  const tokens = await (await page.request.get("/api/tokens")).json();
+  const label = "Signed on a full disk (edited)";
+  expect(tokens.tokens.filter((token: { label: string }) => token.label === label)).toHaveLength(1);
+});
+
+test("a request whose signing was interrupted says that it yields no token", async ({ page, request, baseURL }) => {
+  const submitted = await submitRequest(request, baseURL ?? "", {
+    label: "Interrupted by a restart",
+    subject: { kind: "t3-thread", id: "agent-thread-5" },
+  });
+  const { id } = await submitted.json();
+  await signIn(page);
+  const denied = await page.request.post(`/api/requests/${id}/deny`, { headers: { Origin: baseURL ?? "" }, data: {} });
+  expect(denied.status()).toBe(200);
+  // The development service cannot be stopped while it signs, so its answers are given what such a request has after the next start.
+  await page.route(/\/api\/requests(\?|\/)/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const entry of body.requests ?? [body])
+      if (entry.id === id) Object.assign(entry, { status: "interrupted", approved: entry.requested });
+    await route.fulfill({ response, json: body });
+  });
+  await page.goto("/requests");
+  await page.getByLabel("Show decided requests").click();
+  const item = page.getByRole("listitem").filter({ hasText: "Interrupted by a restart" });
+  await expect(item).toContainText("Interrupted");
+  await item.getByRole("link", { name: "View" }).click();
+  await expect(page.getByText("The agent has to submit a new request.")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Store|Copy/ })).toHaveCount(0);
+  await checkView(page, "request-interrupted");
 });
 
 test("a request from before clients had credentials is shown as not authenticated", async ({

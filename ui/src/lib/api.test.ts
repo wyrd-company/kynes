@@ -15,6 +15,10 @@ describe("describeError", () => {
     expect(describeError(new ApiError(500, "internal", "panic at src/server/api.rs:12"))).not.toContain("src/");
   });
 
+  it("says that a token which could not be stored is signed", () => {
+    expect(describeError(new ApiError(503, "token-not-stored", "disk full"))).toMatch(/^The token is signed/);
+  });
+
   it("says when the service could not be reached", () => {
     expect(describeError(new ApiError(UNREACHABLE, "unreachable", ""))).toMatch(/could not be reached/);
   });
