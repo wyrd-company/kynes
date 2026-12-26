@@ -80,6 +80,14 @@
   --color-mark-muted: var(--mark-muted);
 }
 
+/* A form is locked while it is saved. It dims only when that takes a while, so a quick answer does not make it flash. */
+fieldset:disabled :is(input, textarea, button) {
+  transition:
+    opacity 0s linear 250ms,
+    background-color 0s linear 250ms,
+    color 0s linear 250ms;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;

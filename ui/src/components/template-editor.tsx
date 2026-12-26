@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { CircleAlertIcon, SaveIcon } from "lucide-react";
 import { type FocusEvent, type ReactNode, useId, useState } from "react";
+import { toast } from "sonner";
 import { Field } from "@/components/field";
 import { Section } from "@/components/page";
 import { SCOPE_MEANS, WHOEVER_SIGNS } from "@/components/template-contents";
@@ -10,8 +11,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { ApiError, describeError, type TemplateScope } from "@/lib/api";
+import { ApiError, describeError, type Template, type TemplateScope } from "@/lib/api";
 import { useMe } from "@/lib/queries";
+import { useStillHere } from "@/lib/still-here";
 import { type TemplateForm, templateErrorKey, templateErrors, templateName } from "@/lib/template-form";
 import { type Errors, sentence } from "@/lib/token-form";
 
@@ -29,6 +31,7 @@ export function TemplateEditor({
   isNew = false,
   intro,
   save,
+  onSaved,
   onRefused,
   saveLabel,
   blocked = () => null,
@@ -38,9 +41,11 @@ export function TemplateEditor({
   initialForm: TemplateForm;
   isNew?: boolean;
   intro: ReactNode;
-  save: (form: TemplateForm) => Promise<void>;
-  /** Handles an answer that is about more than one field, and says whether it did. */
-  onRefused?: (error: ApiError, form: TemplateForm) => Promise<boolean>;
+  save: (form: TemplateForm) => Promise<Template>;
+  /** What follows a save, unless the operator has gone elsewhere by then. */
+  onSaved: (template: Template) => void;
+  /** Handles an answer that is about more than one field, and says whether it did, or gives the template when it holds what was written already. */
+  onRefused?: (error: ApiError, form: TemplateForm) => Promise<Template | boolean>;
   saveLabel: string;
   /** Why there is nothing to save, or null when there is. */
   blocked?: (form: TemplateForm) => string | null;
@@ -76,16 +81,30 @@ export function TemplateEditor({
 
   const left = (key: string, event: FocusEvent) => fieldErrors.left(key, event, templateErrors(form));
 
+  const here = useStillHere();
   const saving = useMutation({
     mutationFn: save,
-    onSuccess: fieldErrors.clear,
+    onSuccess: (template) => {
+      if (here.current) onSaved(template);
+    },
     onError: async (error, sent) => {
       try {
-        if (error instanceof ApiError && (await onRefused?.(error, sent))) return fieldErrors.clear();
+        const settled = error instanceof ApiError && (await onRefused?.(error, sent));
+        if (typeof settled === "object") {
+          if (here.current) onSaved(settled);
+          return;
+        }
+        if (settled && here.current) return fieldErrors.clear();
       } catch (further) {
         // What the answer was about could not be loaded. Saving again asks for it again.
         show({
           form: `It was changed by someone else meanwhile, and that change could not be loaded. ${describeError(further)}`,
+        });
+        return;
+      }
+      if (!here.current) {
+        toast.error(`What you wrote for the template you left was not saved. ${describeError(error)}`, {
+          duration: Infinity,
         });
         return;
       }
@@ -108,218 +127,226 @@ export function TemplateEditor({
   const operator = me.data?.operator ?? "";
   const nothingToSave = blocked(form);
   return (
-    <form noValidate onSubmit={onSave} className="flex flex-col gap-6" aria-describedby="template-editor-intro">
-      <div id="template-editor-intro" className="text-muted-foreground -mt-2 max-w-prose">
-        {intro}
-      </div>
+    <form noValidate onSubmit={onSave} aria-describedby="template-editor-intro">
+      {/* What is saved is what was sent, so nothing can be written until the answer is there. */}
+      <fieldset disabled={saving.isPending} className="flex min-w-0 flex-col gap-6">
+        <div id="template-editor-intro" className="text-muted-foreground -mt-2 max-w-prose">
+          {intro}
+        </div>
 
-      {isNew && (
-        <Section title="Its name and who it is for">
+        {isNew && (
+          <Section title="Its name and who it is for">
+            <div className="grid max-w-3xl gap-5">
+              <Field
+                label="Name"
+                hint={
+                  form.scope === "personal" ? (
+                    <>
+                      Written{" "}
+                      <code className="font-mono">
+                        {templateName({ ...form, name: form.name || "<name>" }, operator)}
+                      </code>
+                      . The name and the scope stay as they are once the template is saved.
+                    </>
+                  ) : (
+                    "The name and the scope stay as they are once the template is saved."
+                  )
+                }
+                error={errors.name}
+              >
+                {(control) => (
+                  <Input
+                    {...control}
+                    ref={register("name")}
+                    value={form.name}
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="font-mono"
+                    placeholder="release"
+                    onChange={(event) => update({ name: event.target.value }, "name")}
+                    onBlur={(event) => left("name", event)}
+                  />
+                )}
+              </Field>
+              <fieldset>
+                <legend id={`${scopeId}-legend`} className="mb-2 text-sm font-medium">
+                  Scope
+                </legend>
+                <RadioGroup
+                  ref={register("scope")}
+                  aria-labelledby={`${scopeId}-legend`}
+                  value={form.scope}
+                  onValueChange={(scope) => update({ scope: scope as TemplateScope }, "scope", "name")}
+                  className="gap-3 outline-none"
+                >
+                  {SCOPES.map((scope) => (
+                    <div key={scope.value} className="flex items-start gap-2">
+                      <RadioGroupItem
+                        id={`${scopeId}-${scope.value}`}
+                        value={scope.value}
+                        aria-describedby={`${scopeId}-${scope.value}-means`}
+                        className="mt-1 size-5"
+                      />
+                      <div>
+                        <Label htmlFor={`${scopeId}-${scope.value}`} className="min-h-7 text-base font-normal">
+                          {scope.label}
+                        </Label>
+                        <p id={`${scopeId}-${scope.value}-means`} className="text-muted-foreground text-sm">
+                          {SCOPE_MEANS[scope.value]}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </RadioGroup>
+              </fieldset>
+            </div>
+          </Section>
+        )}
+
+        <Section title="What it is for">
           <div className="grid max-w-3xl gap-5">
             <Field
-              label="Name"
-              hint={
-                form.scope === "personal" ? (
-                  <>
-                    Written{" "}
-                    <code className="font-mono">
-                      {templateName({ ...form, name: form.name || "<name>" }, operator)}
-                    </code>
-                    . The name and the scope stay as they are once the template is saved.
-                  </>
-                ) : (
-                  "The name and the scope stay as they are once the template is saved."
-                )
-              }
-              error={errors.name}
+              label="Label"
+              hint="The label of each token made from the template. Whoever uses it can change it."
+              error={errors.label}
             >
               {(control) => (
                 <Input
                   {...control}
-                  ref={register("name")}
-                  value={form.name}
+                  ref={register("label")}
+                  value={form.label}
                   autoComplete="off"
-                  spellCheck={false}
-                  className="font-mono"
-                  placeholder="release"
-                  onChange={(event) => update({ name: event.target.value }, "name")}
-                  onBlur={(event) => left("name", event)}
+                  placeholder="Kynes release night"
+                  onChange={(event) => update({ label: event.target.value }, "label")}
+                  onBlur={(event) => left("label", event)}
                 />
               )}
             </Field>
-            <fieldset>
-              <legend id={`${scopeId}-legend`} className="mb-2 text-sm font-medium">
-                Scope
-              </legend>
-              <RadioGroup
-                ref={register("scope")}
-                aria-labelledby={`${scopeId}-legend`}
-                value={form.scope}
-                onValueChange={(scope) => update({ scope: scope as TemplateScope }, "scope", "name")}
-                className="gap-3 outline-none"
-              >
-                {SCOPES.map((scope) => (
-                  <div key={scope.value} className="flex items-start gap-2">
-                    <RadioGroupItem
-                      id={`${scopeId}-${scope.value}`}
-                      value={scope.value}
-                      aria-describedby={`${scopeId}-${scope.value}-means`}
-                      className="mt-1 size-5"
-                    />
-                    <div>
-                      <Label htmlFor={`${scopeId}-${scope.value}`} className="min-h-7 text-base font-normal">
-                        {scope.label}
-                      </Label>
-                      <p id={`${scopeId}-${scope.value}-means`} className="text-muted-foreground text-sm">
-                        {SCOPE_MEANS[scope.value]}
-                      </p>
-                    </div>
-                  </div>
-                ))}
-              </RadioGroup>
-            </fieldset>
+            <Hidden text={form.label} />
           </div>
         </Section>
-      )}
 
-      <Section title="What it is for">
-        <div className="grid max-w-3xl gap-5">
-          <Field
-            label="Label"
-            hint="The label of each token made from the template. Whoever uses it can change it."
-            error={errors.label}
-          >
-            {(control) => (
-              <Input
-                {...control}
-                ref={register("label")}
-                value={form.label}
-                autoComplete="off"
-                placeholder="Kynes release night"
-                onChange={(event) => update({ label: event.target.value }, "label")}
-                onBlur={(event) => left("label", event)}
-              />
-            )}
-          </Field>
-          <Hidden text={form.label} />
-        </div>
-      </Section>
-
-      <Section
-        title="What it grants"
-        description={
-          <p>
-            Leave a grant's value empty when it varies, such as the repository to release. Whoever makes a token from
-            the template gives it. Directives are rules in prose that bind every holder.
-          </p>
-        }
-      >
-        <OperatorChoice
-          operator={WHOEVER_SIGNS}
-          form={form}
-          update={(change) => update(change, "operator-choice")}
-          error={errors["operator-choice"]}
-          register={register}
-        />
-        <TermsRows
-          rows={form.rows}
-          setRows={(change) => setForm((old) => ({ ...old, rows: change(old.rows) }))}
-          errors={errors}
-          register={register}
-          changing={fieldErrors.changing}
-          left={left}
-          blanks
-        />
-      </Section>
-
-      <Section title="How long each token lasts">
-        <DurationChoice
-          legend="Time to live"
-          value={form.lifetime}
-          other={form.otherLifetime}
-          others={[{ value: "none", label: "No expiry" }]}
-          onChange={(lifetime) => update({ lifetime }, "lifetime")}
-          error={errors.lifetime}
-          errorRef={register("lifetime")}
-          hint={
-            form.lifetime === null
-              ? "What you started from ends at a fixed time, which would have passed when the template is used. Choose one of these instead."
-              : form.lifetime === "none"
-                ? "Tokens made from the template never expire."
-                : "Counted from when each token is signed."
+        <Section
+          title="What it grants"
+          description={
+            <p>
+              Leave a grant's value empty when it varies, such as the repository to release. Whoever makes a token from
+              the template gives it. Directives are rules in prose that bind every holder.
+            </p>
           }
-        />
-      </Section>
-
-      <Section
-        title="Voucher limits"
-        description={
-          <p>
-            Optional. They are filled in when a voucher is made from the template. A token made from it ignores them.
-          </p>
-        }
-      >
-        <div className="grid gap-6">
-          <DurationChoice
-            legend="The voucher can be used for"
-            value={form.validFor}
-            other={form.otherValidFor}
-            others={[{ value: "none", label: "No time limit" }]}
-            onChange={(validFor) => update({ validFor }, "validFor")}
-            error={errors.validFor}
-            errorRef={register("validFor")}
+        >
+          <OperatorChoice
+            operator={WHOEVER_SIGNS}
+            form={form}
+            update={(change) => update(change, "operator-choice")}
+            error={errors["operator-choice"]}
+            register={register}
           />
-          <Field label="Most tokens it yields" hint="Empty for no limit." error={errors.maxTokens} className="max-w-48">
-            {(control) => (
-              <Input
-                {...control}
-                ref={register("maxTokens")}
-                inputMode="numeric"
-                autoComplete="off"
-                value={form.maxTokens}
-                onChange={(event) => update({ maxTokens: event.target.value }, "maxTokens")}
-                onBlur={(event) => left("maxTokens", event)}
-              />
-            )}
-          </Field>
-        </div>
-      </Section>
+          <TermsRows
+            rows={form.rows}
+            setRows={(change) => setForm((old) => ({ ...old, rows: change(old.rows) }))}
+            errors={errors}
+            register={register}
+            changing={fieldErrors.changing}
+            left={left}
+            blanks
+          />
+        </Section>
 
-      <div className="flex flex-col gap-3">
-        {notice?.(form)}
-        {errors.form && (
-          <div ref={register("form")} tabIndex={-1} className="outline-none">
-            <Alert variant="destructive">
-              <CircleAlertIcon aria-hidden />
-              <AlertTitle>The template was not saved</AlertTitle>
-              <AlertDescription>
-                <p>{errors.form}</p>
-              </AlertDescription>
-            </Alert>
+        <Section title="How long each token lasts">
+          <DurationChoice
+            legend="Time to live"
+            value={form.lifetime}
+            other={form.otherLifetime}
+            others={[{ value: "none", label: "No expiry" }]}
+            onChange={(lifetime) => update({ lifetime }, "lifetime")}
+            error={errors.lifetime}
+            errorRef={register("lifetime")}
+            hint={
+              form.lifetime === null
+                ? "What you started from ends at a fixed time, which would have passed when the template is used. Choose one of these instead."
+                : form.lifetime === "none"
+                  ? "Tokens made from the template never expire."
+                  : "Counted from when each token is signed."
+            }
+          />
+        </Section>
+
+        <Section
+          title="Voucher limits"
+          description={
+            <p>
+              Optional. They are filled in when a voucher is made from the template. A token made from it ignores them.
+            </p>
+          }
+        >
+          <div className="grid gap-6">
+            <DurationChoice
+              legend="The voucher can be used for"
+              value={form.validFor}
+              other={form.otherValidFor}
+              others={[{ value: "none", label: "No time limit" }]}
+              onChange={(validFor) => update({ validFor }, "validFor")}
+              error={errors.validFor}
+              errorRef={register("validFor")}
+            />
+            <Field
+              label="Most tokens it yields"
+              hint="Empty for no limit."
+              error={errors.maxTokens}
+              className="max-w-48"
+            >
+              {(control) => (
+                <Input
+                  {...control}
+                  ref={register("maxTokens")}
+                  inputMode="numeric"
+                  autoComplete="off"
+                  value={form.maxTokens}
+                  onChange={(event) => update({ maxTokens: event.target.value }, "maxTokens")}
+                  onBlur={(event) => left("maxTokens", event)}
+                />
+              )}
+            </Field>
           </div>
-        )}
-        {form.scope === "team" && (
-          <p className="text-muted-foreground max-w-prose text-sm">
-            This is a team template: every operator and every configured client can read what you save.
-          </p>
-        )}
-        <div className="flex flex-wrap items-center gap-3">
-          <Button type="submit" disabled={saving.isPending || nothingToSave !== null}>
-            <SaveIcon aria-hidden />
-            {saving.isPending ? "Saving…" : saveLabel}
-          </Button>
-          {secondaryAction}
-          {nothingToSave !== null ? (
-            <p className="text-muted-foreground text-sm">{nothingToSave}</p>
-          ) : (
-            JSON.stringify(form) !== JSON.stringify(initialForm) && (
-              <p role="status" className="text-warning text-sm">
-                Unsaved changes
-              </p>
-            )
+        </Section>
+
+        <div className="flex flex-col gap-3">
+          {notice?.(form)}
+          {errors.form && (
+            <div ref={register("form")} tabIndex={-1} className="outline-none">
+              <Alert variant="destructive">
+                <CircleAlertIcon aria-hidden />
+                <AlertTitle>The template was not saved</AlertTitle>
+                <AlertDescription>
+                  <p>{errors.form}</p>
+                </AlertDescription>
+              </Alert>
+            </div>
           )}
+          {form.scope === "team" && (
+            <p className="text-muted-foreground max-w-prose text-sm">
+              This is a team template: every operator and every configured client can read what you save.
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-3">
+            <Button type="submit" disabled={nothingToSave !== null}>
+              <SaveIcon aria-hidden />
+              {saving.isPending ? "Saving…" : saveLabel}
+            </Button>
+            {secondaryAction}
+            {nothingToSave !== null ? (
+              <p className="text-muted-foreground text-sm">{nothingToSave}</p>
+            ) : (
+              JSON.stringify(form) !== JSON.stringify(initialForm) && (
+                <p role="status" className="text-warning text-sm">
+                  Unsaved changes
+                </p>
+              )
+            )}
+          </div>
         </div>
-      </div>
+      </fieldset>
     </form>
   );
 }

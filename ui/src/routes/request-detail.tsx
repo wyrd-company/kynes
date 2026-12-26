@@ -184,6 +184,7 @@ export function RequestDetailView({ id }: { id: string }) {
             signFn={approve}
             onSigned={onSigned}
             onDecided={onDecided}
+            locked={deny.isPending}
             secondaryActions={
               <DenyButton
                 label={query.data.requested.label}
