@@ -102,7 +102,7 @@ When your work needs authority you do not hold, ask an operator for it. You prop
    kynes collect <request id> --wait --timeout 9m
    ```
 
-   When it exits `5` the operator has not decided. Run it again while you have other work to do. When you have none, do not wait on: end your turn with the review URL and the request id, say what is waiting for the token, and collect it when you are resumed.
+   When it exits `5` the token is not collected yet, and standard error says how the request stands. When it is approved, run the command again: the token is ready, and the operator has nothing left to do. When it is not decided yet, run it again while you have other work to do. When you have none, do not wait on: end your turn with the review URL and the request id, say what is waiting for the token, and collect it when you are resumed.
 
 4. It prints the path of a file that holds the token. Verify that file before you act, because what was signed may differ from what you asked for:
 
@@ -119,7 +119,7 @@ Act on the exit code of `kynes collect`, and of `kynes request`:
 | Exit | Meaning | What you do |
 |---|---|---|
 | `0` | `collect`: the token is in the file. `request`: the request is stored. | Go on with the next step. |
-| `5` | The operator has not decided yet, or the time was up before the token was collected. | Make sure the operator has the review URL, which standard error repeats. Do the work that needs no token, and collect again later. |
+| `5` | The token is not collected yet: the operator has not decided, or the time was up before an approved token was collected. Standard error says which. | When it is approved, collect again. When it is not decided, make sure the operator has the review URL, which standard error repeats, do the work that needs no token, and collect again later. |
 | `1` | There is no token. Standard error says why: the service refused the request or no longer knows it, the operator denied it, the service stopped while it was signing, or the token expired or was revoked. | When it was refused, correct what the message names and submit again. When the service stopped or the token expired, submit it again. When the service does not know the request, tell the operator what the message says. When it was denied or revoked, take that as the operator's answer: do the work that needs no token and report the rest. |
 | `3` | The service did not answer, or not in a way that can be shown. | The request stands. Run `kynes collect` with its id again later. Submit a second request only when the message says that nothing was sent. |
 | `2` | The command or its configuration is wrong, or the service refused this machine's credentials. | Fix the command from the message. For credentials, tell the operator what it says. Once they are right, `kynes collect` goes on with the same request. |
