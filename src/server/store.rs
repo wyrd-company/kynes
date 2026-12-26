@@ -851,6 +851,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_denied_voucher_request_cannot_be_approved_in_the_store() {
+        use super::vouchers::{ApproveOutcome, VoucherRecord};
+
+        let (_dir, store) = store_with_alice().await;
+        let record = RequestRecord { kind: RequestKind::Voucher, voucher_hash: Some("the proposed voucher hash".to_owned()), ..request() };
+        let id = record.id.clone();
+        assert_eq!(store.add_request(record).await.unwrap(), AddOutcome::Added);
+        assert!(matches!(store.deny_request(&id, "alice", 20).await.unwrap(), DenyOutcome::Denied(_)));
+
+        let clock: crate::server::Clock = Arc::new(|| time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(30));
+        let approval = store
+            .approve_voucher("alice", &id, &clock, |now, secret_hash| {
+                Ok::<_, ()>(VoucherRecord {
+                    id: "voucher1".to_owned(),
+                    operator: "alice".to_owned(),
+                    secret_hash,
+                    content: "{}".to_owned(),
+                    created: now.unix_timestamp(),
+                    expires: None,
+                    max_tokens: Some(1),
+                    cancelled: None,
+                    used: 0,
+                    request_id: None,
+                    requested_by: None,
+                })
+            })
+            .await
+            .unwrap();
+        assert!(
+            matches!(approval, ApproveOutcome::AlreadyDecided(record) if record.status == RequestStatus::Denied),
+            "a denied request was approved"
+        );
+        assert!(store.vouchers("alice").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_new_database_offers_the_default_grant_names_and_keeps_what_is_written_when_reopened() {
         let (dir, store) = store_with_alice().await;
         assert_eq!(store.grant_names().await.unwrap(), ["merge", "release"]);

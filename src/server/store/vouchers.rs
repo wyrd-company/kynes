@@ -97,7 +97,6 @@ pub enum CreateOutcome<E> {
     Created(Box<VoucherRecord>),
     /// The operator has no keypair, and nothing was stored.
     NoKeypair,
-    HashInUse,
     /// It does not conform, and nothing was stored.
     Refused(E),
 }
@@ -205,9 +204,6 @@ impl Store {
             };
             if !has_keypair(&transaction, &operator)? {
                 return Ok(CreateOutcome::NoKeypair);
-            }
-            if hash_in_use(&transaction, &record.secret_hash, None)? {
-                return Ok(CreateOutcome::HashInUse);
             }
             insert_voucher(&transaction, &record)?;
             transaction.commit()?;
