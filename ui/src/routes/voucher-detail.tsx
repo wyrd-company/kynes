@@ -392,7 +392,7 @@ function CancelVoucher({
           </div>
         </section>
         <AlertDialogFooter
-          className={`grid shrink-0 grid-cols-2 border-t p-3 sm:px-6 ${revokeOnly ? "" : "sm:grid-cols-3"}`}
+          className={`grid shrink-0 grid-cols-2 border-t p-3 sm:px-6 ${revokeOnly ? "" : "sm:grid-cols-[auto_auto_1fr]"}`}
         >
           <AlertDialogCancel className="h-auto min-h-10 px-2 py-1 whitespace-normal" disabled={pending !== null}>
             Back to voucher
@@ -412,7 +412,7 @@ function CancelVoucher({
           )}
           <Button
             variant="destructive"
-            className={revokeOnly ? "" : "col-span-2 sm:col-span-1"}
+            className={`h-auto min-h-10 px-2 py-1 whitespace-normal ${revokeOnly ? "" : "col-span-2 sm:col-span-1"}`}
             disabled={pending !== null || Boolean(failure)}
             onClick={() => void cancel(true)}
           >
