@@ -87,7 +87,7 @@ tasks:
       - cd ui && pnpm exec playwright test
 
   test:openbao:
-    desc: Run the key custody test against an OpenBao development server in Docker, which it then removes
+    desc: Run the tests of key custody and of clients' secrets against an OpenBao development server in Docker, which it then removes
     vars:
       COMPOSE:
         sh: echo "docker compose --file tests/openbao/compose.yml --project-name kynes-openbao-test-$$"
@@ -96,7 +96,7 @@ tasks:
       - "{{.COMPOSE}} up --detach --wait"
       - |
           address="http://$({{.COMPOSE}} port openbao 8200)"
-          KYNES_TEST_OPENBAO_ADDR="$address" KYNES_TEST_OPENBAO_TOKEN=kynes-test-root cargo test --locked --test custody_openbao -- --ignored
+          KYNES_TEST_OPENBAO_ADDR="$address" KYNES_TEST_OPENBAO_TOKEN=kynes-test-root cargo test --locked --test custody_openbao --test clients_openbao -- --ignored
 
   test:release:
     desc: Test the release scripts, Homebrew formula rendering and release-chain hook validation without publishing; checks the formula with brew style and brew audit when Homebrew is installed
