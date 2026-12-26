@@ -197,7 +197,7 @@ async fn a_changing_request_is_accepted_only_from_the_service_s_origin_with_a_js
     let harness = Harness::new();
     let alice = harness.sign_in("alice").await;
     let request = |origin: Option<&str>, content_type: Option<&str>| {
-        let mut builder = Request::post("/api/key").header(header::COOKIE, &alice.cookie).header("kynes-operator", &alice.operator);
+        let mut builder = Request::post("/api/key").header(header::COOKIE, &alice.cookie);
         if let Some(origin) = origin {
             builder = builder.header(header::ORIGIN, origin);
         }
@@ -214,8 +214,13 @@ async fn a_changing_request_is_accepted_only_from_the_service_s_origin_with_a_js
         let answer = harness.send(request(Some(PUBLIC_URL), content_type), None).await;
         assert_eq!((answer.status, answer.code()), (StatusCode::UNSUPPORTED_MEDIA_TYPE, "not-json"), "{content_type:?}");
     }
-    assert_eq!(harness.get("/api/public/operators", None).await.body, json!({ "operators": [] }), "nothing was created");
     let answer = harness.send(request(Some(PUBLIC_URL), Some("application/json")), None).await;
+    assert_eq!((answer.status, answer.code()), (StatusCode::PRECONDITION_FAILED, "operator-changed"));
+    assert_eq!(answer.body["message"], "This page is out of date or was opened for another operator. Reload the page to continue.");
+    assert_eq!(harness.get("/api/public/operators", None).await.body, json!({ "operators": [] }), "nothing was created");
+    let mut named = request(Some(PUBLIC_URL), Some("application/json"));
+    named.headers_mut().insert("kynes-operator", alice.operator.parse().unwrap());
+    let answer = harness.send(named, None).await;
     assert_eq!(answer.status, StatusCode::CREATED);
 }
 
@@ -224,12 +229,11 @@ async fn every_session_change_requires_exactly_one_header_naming_its_operator() 
     let harness = Harness::new();
     let alice = harness.sign_in("alice").await;
     let before = harness.database_text();
-    for endpoint in harness.openapi.session_endpoints() {
-        let (method, path) = endpoint.split_once(' ').unwrap();
-        let method: Method = method.parse().unwrap();
-        if method.is_safe() || matches!(path, "/api/tokens/preview" | "/api/vouchers/preview") {
+    for (method, path) in api::endpoints() {
+        if method.is_safe() || !path.starts_with("/api/") || path.starts_with("/api/public/") || path.starts_with("/api/agent/") {
             continue;
         }
+        assert!(harness.openapi.has_parameter(method.as_str(), path, "PageOperator"), "{method} {path} must declare PageOperator");
         for operators in [&[][..], &[""][..], &["bob"][..], &["alice", "alice"][..]] {
             let mut request = Request::builder()
                 .method(method.clone())
@@ -242,29 +246,58 @@ async fn every_session_change_requires_exactly_one_header_naming_its_operator() 
             }
             // The refusal comes before body parsing or a lookup in the handler.
             let answer = harness.send(request.body(Body::from("{")).unwrap(), None).await;
-            assert_eq!((answer.status, answer.code()), (StatusCode::PRECONDITION_FAILED, "operator-changed"), "{endpoint}, {operators:?}");
+            assert_eq!(
+                (answer.status, answer.code()),
+                (StatusCode::PRECONDITION_FAILED, "operator-changed"),
+                "{method} {path}, {operators:?}"
+            );
         }
     }
     assert_eq!(harness.database_text(), before);
 }
 
 #[tokio::test]
-async fn previews_do_not_require_the_page_operator_header() {
+async fn a_stale_page_cannot_sign_save_a_template_or_cancel_a_voucher() {
+    let harness = Harness::new();
+    let alice = harness.operator_with_keypair("alice").await;
+    let stale = Session { operator: "bob".to_owned(), cookie: alice.cookie.clone() };
+    let voucher = harness.post("/api/vouchers", &alice, json!({ "label": "Release", "limits": { "max-tokens": 1 } })).await;
+    assert_eq!(voucher.status, StatusCode::CREATED);
+    let id = voucher.body["voucher"]["id"].as_str().unwrap();
+    let cancel = format!("/api/vouchers/{id}/cancel");
+    let changes = [
+        ("/api/tokens", release_night("2026-12-17T08:00:00Z"), StatusCode::CREATED),
+        ("/api/templates", json!({ "scope": "team", "name": "release", "label": "Release" }), StatusCode::CREATED),
+        (cancel.as_str(), json!({}), StatusCode::OK),
+    ];
+    for (path, body, status) in changes {
+        let before = harness.database_text();
+        let refused = harness.post(path, &stale, body.clone()).await;
+        assert_eq!((refused.status, refused.code()), (StatusCode::PRECONDITION_FAILED, "operator-changed"), "{path}");
+        assert_eq!(harness.database_text(), before, "{path} changed the database");
+
+        // The same body reaches a real write when the page names the operator in the cookie.
+        let accepted = harness.post(path, &alice, body).await;
+        assert_eq!(accepted.status, status, "{path}: {}", accepted.text);
+        assert_ne!(harness.database_text(), before, "{path} did not exercise a write");
+    }
+}
+
+#[tokio::test]
+async fn previews_require_the_page_operator_and_use_that_operator() {
     let harness = Harness::new();
     let alice = harness.sign_in("alice").await;
+    let stale = Session { operator: "bob".to_owned(), cookie: alice.cookie.clone() };
     let previews = [
         ("/api/tokens/preview", release_night("2026-12-17T08:00:00Z")),
         ("/api/vouchers/preview", json!({ "label": "Release", "limits": { "max-tokens": 1 } })),
     ];
     for (path, proposed) in previews {
-        let request = Request::post(path)
-            .header(header::COOKIE, &alice.cookie)
-            .header(header::ORIGIN, PUBLIC_URL)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(proposed.to_string()))
-            .unwrap();
-        let answer = harness.send(request, Some(&proposed)).await;
+        let refused = harness.post(path, &stale, proposed.clone()).await;
+        assert_eq!((refused.status, refused.code()), (StatusCode::PRECONDITION_FAILED, "operator-changed"), "{path}");
+        let answer = harness.post(path, &alice, proposed).await;
         assert_eq!(answer.status, StatusCode::OK, "{path}: {}", answer.text);
+        assert!(answer.body["datalog"].as_str().unwrap().contains("issuer(\"alice\")"), "{path}");
     }
 }
 
