@@ -70,9 +70,17 @@ pub struct Terms {
 pub struct Narrowing {
     /// All that the token is to hold, or `None` for every grant of the voucher and its operator choice.
     pub held: Option<Held>,
-    /// In UTC, to the second. At most one of this and the lifetime is given.
-    pub expires_at: Option<OffsetDateTime>,
-    pub lifetime_seconds: Option<i64>,
+    /// When the token is to end, or `None` for the voucher's lifetime.
+    pub end: Option<End>,
+}
+
+/// When a token ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// In UTC, to the second.
+    At(OffsetDateTime),
+    /// So many seconds after its signing.
+    After(i64),
 }
 
 /// The operator choice and the grants that a request names. It asks for nothing else.
@@ -206,23 +214,31 @@ impl Terms {
             narrowed.operator_choice = operator_choice;
             narrowed.grants = grants;
         }
-        if let Some(seconds) = asked.lifetime_seconds {
-            if let Some(longest) = self.lifetime_seconds.filter(|longest| seconds > *longest) {
-                return Err(Nonconforming::new("lifetime-seconds", format!("the voucher's tokens last {longest} seconds at most")));
+        if let Some(end) = asked.end {
+            let field = match end {
+                End::At(_) => "expires-at",
+                End::After(_) => "lifetime-seconds",
+            };
+            if let Some(longest) = self.lifetime_seconds {
+                let later = match end {
+                    End::At(at) => at > after("lifetime-seconds", longest, now)?,
+                    End::After(seconds) => seconds > longest,
+                };
+                if later {
+                    return Err(Nonconforming::new(field, format!("the voucher's tokens last {longest} seconds at most")));
+                }
             }
-            narrowed.lifetime_seconds = Some(seconds);
-        }
-        if let Some(at) = asked.expires_at {
-            if let Some(longest) = self.lifetime_seconds
-                && at > after("lifetime-seconds", longest, now)?
-            {
-                return Err(Nonconforming::new("expires-at", format!("the voucher's tokens last {longest} seconds at most")));
-            }
-            narrowed.lifetime_seconds = None;
+            narrowed.lifetime_seconds = match end {
+                End::At(_) => None,
+                End::After(seconds) => Some(seconds),
+            };
         }
         Ok(narrowed)
     }
 }
+
+/// What the text of every voucher starts with, before its secret.
+pub const VOUCHER_PREFIX: &str = "kynes-voucher.";
 
 impl Limits {
     /// Checks these as those of a voucher created at `now`, and returns the last moment it can be used, if there is one.
@@ -393,8 +409,8 @@ mod tests {
 
     #[test]
     fn a_narrowed_voucher_never_ends_a_token_later_than_its_lifetime_does() {
-        let lifetime = |seconds| Narrowing { lifetime_seconds: Some(seconds), ..Default::default() };
-        let expiry = |at| Narrowing { expires_at: Some(at), ..Default::default() };
+        let lifetime = |seconds| Narrowing { end: Some(End::After(seconds)), ..Default::default() };
+        let expiry = |at| Narrowing { end: Some(End::At(at)), ..Default::default() };
         let voucher = voucher();
         for seconds in [1, 3599, 3600] {
             assert_eq!(voucher.narrow(lifetime(seconds), NOW).unwrap().lifetime_seconds, Some(seconds));

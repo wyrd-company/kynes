@@ -24,7 +24,7 @@ tags:
   - name: sign-in
     description: Signing in through the configured OpenID Connect provider and signing out.
   - name: session
-    description: The signed-in operator's key and tokens, the requests to review, the templates and the shared grant names, for the web interface.
+    description: The signed-in operator's key, tokens and vouchers, the requests to review, the templates and the shared grant names, for the web interface.
 paths:
   /healthz:
     get:
@@ -117,11 +117,13 @@ paths:
     post:
       operationId: submitRequest
       tags: [agent]
-      summary: Submit a request for an operator to review.
+      summary: Submit a request for an operator to review, or for a voucher to approve.
       description: >-
         Stores what an agent asks an operator to approve as pending, with the name of the client it came from. The `kind` says what it is, and a field that does not belong to that kind is refused. This release takes the kind `token` alone, and answers any other with 422 `invalid-request` for `kind`. A body larger than 64 KiB answers 400 `bad-request`, and more than 100 grants or 100 directives answer 422 `invalid-request`. The response holds the request's id, status, creation time and review URL, and nothing of its content. A token request may name a template instead of giving a label. Submission validates only what the agent supplied. A missing template answers 422 for `template`; a stored request keeps its source revision and the contribution of each field for the operator to review.
 
         The request's id is the first 32 characters of its `pickup-hash`. A submission whose id is stored already is recognised before its content is checked. The same body, byte for byte, answers 200 with the request as it is now, so a client that got no answer sends it again. While the token is being signed, that answer waits until the attempt has ended. A token that was signed and could not be stored is stored first, and answers 503 `token-not-stored` when that fails again. Any other body answers 409 `pickup-hash-in-use`.
+
+        A request of the kind `token` that presents a `voucher` is never pending. The token is signed with the key of the voucher's operator before this answers `approved`, and a request beyond the voucher's terms answers 422 for the field that is. When the voucher was cancelled while the token was being signed, there is no token and this answers `denied`. A refused request is not stored and uses nothing of the voucher. Neither does one whose token could not be signed, which answers a 5xx: sent again, it is a new submission. One whose token was signed counts as a use, and so does one that a stop of the service interrupted while it was being signed.
       security:
         - client: []
       requestBody:
@@ -129,7 +131,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/SubmittedRequest"
+              oneOf:
+                - $ref: "#/components/schemas/SubmittedRequest"
+                - $ref: "#/components/schemas/PresentedVoucher"
       responses:
         "200":
           description: The same submission was stored before. This is its request as it is now.
@@ -138,7 +142,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/RequestReceipt"
         "201":
-          description: The request was stored as pending.
+          description: The request was stored as pending or, when it presents a voucher, decided.
           content:
             application/json:
               schema:
@@ -147,6 +151,16 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/ClientUnauthorized"
+        "403":
+          description: "The voucher cannot be used. `voucher-unknown`: no voucher has this text. Otherwise the first of these that applies: `voucher-cancelled`, `voucher-used-up`, `voucher-expired`."
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      code:
+                        enum: [voucher-unknown, voucher-cancelled, voucher-used-up, voucher-expired]
         "409":
           description: "`pickup-hash-in-use`: another request has this `pickup-hash`, or one that starts with the same 32 characters."
           content:
@@ -501,7 +515,7 @@ paths:
         - name: state
           in: query
           required: false
-          description: "`pending` (the default) lists pending requests and those this operator approved whose token could not be stored; `all` also includes the requests this operator decided."
+          description: "`pending` (the default) lists pending requests and those this operator or their voucher approved whose token could not be stored; `all` also includes the requests this operator or their voucher decided."
           schema:
             type: string
             enum: [pending, all]
@@ -800,6 +814,168 @@ paths:
           $ref: "#/components/responses/Invalid"
         default:
           $ref: "#/components/responses/Unavailable"
+  /api/vouchers:
+    get:
+      operationId: listVouchers
+      tags: [session]
+      summary: List the operator's vouchers.
+      security:
+        - session: []
+      parameters:
+        - name: state
+          in: query
+          required: false
+          description: "`live` (the default) lists vouchers that can be used; `all` lists every voucher."
+          schema:
+            type: string
+            enum: [live, all]
+            default: live
+      responses:
+        "200":
+          description: The operator's vouchers, the most recently created first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VoucherList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        default:
+          $ref: "#/components/responses/Unavailable"
+    post:
+      operationId: createVoucher
+      tags: [session]
+      summary: Create a voucher.
+      description: Approves in advance tokens on these terms, within these limits, for whoever presents the voucher's text through a configured client. No other response contains the text, and the service keeps only its SHA-256.
+      security:
+        - session: []
+      requestBody:
+        $ref: "#/components/requestBodies/NewVoucher"
+      responses:
+        "201":
+          description: The voucher and its text.
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedVoucher"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "409":
+          description: "`no-keypair`: the operator has no keypair yet."
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      code:
+                        const: no-keypair
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/vouchers/preview:
+    post:
+      operationId: previewVoucher
+      tags: [session]
+      summary: Show the authority block of a token that a voucher would produce.
+      description: Checks the terms and limits as creating the voucher does, and returns the authority block of a token signed at that moment for the example subject `other:example`. It stores nothing and needs no keypair.
+      security:
+        - session: []
+      requestBody:
+        $ref: "#/components/requestBodies/NewVoucher"
+      responses:
+        "200":
+          description: The authority block.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Preview"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/vouchers/{id}:
+    get:
+      operationId: getVoucher
+      tags: [session]
+      summary: Return one of the operator's vouchers.
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/VoucherId"
+      responses:
+        "200":
+          description: The voucher.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VoucherEntry"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/vouchers/{id}/cancel:
+    post:
+      operationId: cancelVoucher
+      tags: [session]
+      summary: Cancel one of the operator's vouchers, and revoke its tokens when asked to.
+      description: The voucher produces no token from then on. One that is being signed at that moment is discarded and its request denied. With `revoke-tokens` every token it produced is revoked too, and both take effect or neither does. Cancelling a cancelled voucher keeps the first time and is not an error, so its tokens can still be revoked this way.
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/VoucherId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VoucherCancellation"
+      responses:
+        "200":
+          description: The voucher, cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VoucherEntry"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        default:
+          $ref: "#/components/responses/Unavailable"
   /api/grant-names:
     get:
       operationId: getGrantNames
@@ -876,6 +1052,13 @@ components:
       description: The template's id. Another operator's personal template is not found, as one that does not exist.
       schema:
         type: string
+    VoucherId:
+      name: id
+      in: path
+      required: true
+      description: The voucher's id, which is not its text. A voucher of another operator is not found.
+      schema:
+        type: string
     RequestId:
       name: id
       in: path
@@ -898,6 +1081,12 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/TokenRequest"
+    NewVoucher:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/NewVoucher"
   responses:
     BadRequest:
       description: "`bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list."
@@ -945,7 +1134,7 @@ components:
                   code:
                     const: cross-origin
     NotFound:
-      description: "`not-found`: there is no such operator, token, request or template, or it is another operator's."
+      description: "`not-found`: there is no such operator, token, request, template or voucher, or it is another operator's."
       content:
         application/json:
           schema:
@@ -1154,7 +1343,7 @@ components:
       description: A stored token. `state` is `revoked` once revoked, otherwise `expired` once its expiry has passed, otherwise `live`.
       type: object
       additionalProperties: false
-      required: [id, label, subject, operator-choice, grants, directives, issued-at, expires-at, lifetime-seconds, revoked-at, state, token]
+      required: [id, label, subject, operator-choice, grants, directives, issued-at, expires-at, lifetime-seconds, revoked-at, state, token, voucher-id]
       properties:
         id:
           type: string
@@ -1200,6 +1389,11 @@ components:
           description: The token in its wire form, to copy again.
           type: string
           pattern: "^kynes\\.[a-z0-9][a-z0-9-]*\\.[A-Za-z0-9_=-]+$"
+        voucher-id:
+          description: The id of the voucher that produced the token, or null.
+          oneOf:
+            - $ref: "#/components/schemas/VoucherEntry/properties/id"
+            - type: "null"
     TokenList:
       type: object
       additionalProperties: false
@@ -1451,6 +1645,36 @@ components:
         - anyOf:
             - required: [label]
             - required: [template]
+    PresentedVoucher:
+      description: >-
+        A request for a token that presents a voucher. The token has the voucher's label, directives and lifetime and, when this has neither `grants` nor `operator-choice`, all of its grants and its operator choice. When this has either of those two, the token holds exactly what the two name: an empty `grants` alone, or a null `operator-choice` alone, asks for a token with no grant. A grant or operator choice that is named has to be the voucher's, and is delegable only if it is there. An `expires-at` or `lifetime-seconds` may not end the token later than the voucher's lifetime does.
+      type: object
+      additionalProperties: false
+      required: [kind, pickup-hash, voucher, subject]
+      properties:
+        kind:
+          const: token
+        pickup-hash:
+          $ref: "#/components/schemas/SubmittedRequest/properties/pickup-hash"
+        voucher:
+          description: The voucher's text.
+          $ref: "#/components/schemas/CreatedVoucher/properties/text"
+        subject:
+          $ref: "#/components/schemas/TokenRequest/properties/subject"
+        operator-choice:
+          $ref: "#/components/schemas/TokenRequest/properties/operator-choice"
+        grants:
+          $ref: "#/components/schemas/TokenRequest/properties/grants"
+        directives:
+          description: A directive is refused, because the token's first block states every one as the operator's own word. Leave the field out.
+          type: array
+          maxItems: 0
+        expires-at:
+          $ref: "#/components/schemas/TokenRequest/properties/expires-at"
+        lifetime-seconds:
+          $ref: "#/components/schemas/TokenRequest/properties/lifetime-seconds"
+      allOf:
+        - $ref: "#/components/schemas/OneEnd"
     RequestReceipt:
       description: What an agent gets back when it submits a request.
       type: object
@@ -1548,7 +1772,7 @@ components:
       description: A stored request shown to a signed-in operator.
       type: object
       additionalProperties: false
-      required: [id, kind, status, client, created-at, decided-by, decided-at, token-id, requested, approved]
+      required: [id, kind, status, client, created-at, decided-by, decided-at, token-id, presented-voucher-id, requested, approved]
       properties:
         id:
           type: string
@@ -1557,7 +1781,7 @@ components:
           description: What the request asks for.
           enum: [token]
         status:
-          description: Besides `pending`, `approved` and `denied`, a request is `issuing` when its operator approved it and the signed token could not be stored yet, and `interrupted` when the service stopped while it was signing the token, which decides it without one.
+          description: Besides `pending`, `approved` and `denied`, a request is `issuing` when its operator or their voucher approved it and the signed token could not be stored yet, and `interrupted` when the service stopped while it was signing the token, which decides it without one.
           enum: [pending, issuing, approved, denied, interrupted]
         client:
           description: The name of the client the request came from, or null for a request stored before clients had credentials.
@@ -1568,6 +1792,7 @@ components:
           type: string
           format: date-time
         decided-by:
+          description: The operator who decided the request, or whose voucher did, or null while it is pending.
           oneOf:
             - $ref: "#/components/schemas/Handle"
             - type: "null"
@@ -1581,10 +1806,16 @@ components:
             - type: string
               pattern: "^[0-9a-f]{32}$"
             - type: "null"
+        presented-voucher-id:
+          description: The id of the voucher that the request presented, which decided it for the voucher's operator, or null when it presented none.
+          oneOf:
+            - $ref: "#/components/schemas/VoucherEntry/properties/id"
+            - type: "null"
         requested:
+          description: What was asked for. For a request that presented a voucher, this is the voucher's terms as the request narrowed them.
           $ref: "#/components/schemas/ProposedToken"
         approved:
-          description: What the operator approved, or null when they approved nothing.
+          description: What the operator approved, or null when they approved nothing. For a request that presented a voucher it is the same as what was asked for.
           oneOf:
             - $ref: "#/components/schemas/TokenRequest"
             - type: "null"
@@ -1606,3 +1837,151 @@ components:
           $ref: "#/components/schemas/RequestEntry"
         token:
           $ref: "#/components/schemas/TokenEntry"
+    VoucherLimits:
+      description: "What ends a voucher: a time, a number of tokens or both, of which it has at least one. The time is given either as `expires-at` or as `valid-for-seconds`."
+      type: object
+      additionalProperties: false
+      properties:
+        expires-at:
+          description: The last moment the voucher can be used, which has to be in the future.
+          oneOf:
+            - type: string
+              format: date-time
+            - type: "null"
+        valid-for-seconds:
+          description: How long the voucher can be used, in seconds from its creation.
+          oneOf:
+            - type: integer
+              minimum: 1
+            - type: "null"
+        max-tokens:
+          description: How many tokens the voucher yields.
+          oneOf:
+            - type: integer
+              minimum: 1
+            - type: "null"
+      anyOf:
+        - required: [expires-at]
+          properties:
+            expires-at:
+              type: string
+        - required: [valid-for-seconds]
+          properties:
+            valid-for-seconds:
+              type: integer
+        - required: [max-tokens]
+          properties:
+            max-tokens:
+              type: integer
+      not:
+        required: [expires-at, valid-for-seconds]
+        properties:
+          expires-at:
+            type: string
+          valid-for-seconds:
+            type: integer
+    NewVoucher:
+      description: The terms of the tokens that a voucher produces, which are a token request without its subject and with a lifetime in place of an expiry, and the voucher's limits.
+      type: object
+      additionalProperties: false
+      required: [label, limits]
+      properties:
+        label:
+          $ref: "#/components/schemas/TokenRequest/properties/label"
+        operator-choice:
+          $ref: "#/components/schemas/TokenRequest/properties/operator-choice"
+        grants:
+          $ref: "#/components/schemas/TokenRequest/properties/grants"
+        directives:
+          $ref: "#/components/schemas/TokenRequest/properties/directives"
+        lifetime-seconds:
+          $ref: "#/components/schemas/Terms/properties/lifetime-seconds"
+        limits:
+          $ref: "#/components/schemas/VoucherLimits"
+    VoucherEntry:
+      description: A stored voucher. `state` is the first of `cancelled`, `used-up` and `expired` that applies, otherwise `live`.
+      type: object
+      additionalProperties: false
+      required: [id, label, operator-choice, grants, directives, lifetime-seconds, limits, created-at, cancelled-at, state, tokens-used, tokens]
+      properties:
+        id:
+          type: string
+          pattern: "^[0-9a-f]{32}$"
+        label:
+          type: string
+        operator-choice:
+          $ref: "#/components/schemas/TokenEntry/properties/operator-choice"
+        grants:
+          $ref: "#/components/schemas/TokenEntry/properties/grants"
+        directives:
+          $ref: "#/components/schemas/TokenEntry/properties/directives"
+        lifetime-seconds:
+          $ref: "#/components/schemas/Terms/properties/lifetime-seconds"
+        limits:
+          description: The limits, each null when there is none. A time limit that was given as `valid-for-seconds` is stated as `expires-at` too.
+          type: object
+          additionalProperties: false
+          required: [expires-at, valid-for-seconds, max-tokens]
+          properties:
+            expires-at:
+              $ref: "#/components/schemas/VoucherLimits/properties/expires-at"
+            valid-for-seconds:
+              $ref: "#/components/schemas/VoucherLimits/properties/valid-for-seconds"
+            max-tokens:
+              $ref: "#/components/schemas/VoucherLimits/properties/max-tokens"
+        created-at:
+          type: string
+          format: date-time
+        cancelled-at:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: "null"
+        state:
+          enum: [live, cancelled, used-up, expired]
+        tokens-used:
+          description: How much of the voucher is used. Besides the tokens below, it counts each request whose token is being signed or could not be stored yet, and each whose signing was interrupted.
+          type: integer
+          minimum: 0
+        tokens:
+          description: The tokens it produced, the first one first.
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, subject, state]
+            properties:
+              id:
+                $ref: "#/components/schemas/TokenEntry/properties/id"
+              subject:
+                $ref: "#/components/schemas/Subject"
+              state:
+                $ref: "#/components/schemas/TokenEntry/properties/state"
+    VoucherList:
+      type: object
+      additionalProperties: false
+      required: [vouchers]
+      properties:
+        vouchers:
+          type: array
+          items:
+            $ref: "#/components/schemas/VoucherEntry"
+    CreatedVoucher:
+      type: object
+      additionalProperties: false
+      required: [voucher, text]
+      properties:
+        voucher:
+          $ref: "#/components/schemas/VoucherEntry"
+        text:
+          description: The voucher as it is handed over. Whoever has it can use the voucher from any configured client.
+          type: string
+          pattern: "^kynes-voucher\\.[A-Za-z0-9_-]{43}$"
+    VoucherCancellation:
+      type: object
+      additionalProperties: false
+      properties:
+        revoke-tokens:
+          description: Whether to revoke every token the voucher produced too.
+          type: boolean
+          default: false

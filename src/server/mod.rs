@@ -1,6 +1,6 @@
 //! The service: sign-in, the HTTP interface, storage, key custody and the embedded web interface.
 //!
-//! It does nothing in the background: expiry is computed when tokens are listed, and the revoked list is a query.
+//! It does nothing in the background: expiry is computed when tokens and vouchers are listed, and the revoked list is a query.
 
 pub mod api;
 pub mod auth;
@@ -35,10 +35,10 @@ fn to_the_second(clock: &Clock) -> OffsetDateTime {
     now.replace_nanosecond(0).unwrap_or(now)
 }
 
-/// A token that was signed for an approved request and could not be stored yet. It is held in memory, so that storing it again signs nothing.
+/// A token that was signed for an approved request, or for one that presented a voucher, and could not be stored yet. It is held in memory, so that storing it again signs nothing.
 #[derive(Clone, Debug)]
 pub(crate) struct Unstored {
-    /// What the operator approved, as the request records it.
+    /// What was approved, as the request records it.
     pub approved: String,
     pub token: TokenRecord,
 }
@@ -180,6 +180,12 @@ impl Service {
     /// Whether a token is held for the request `id`.
     pub(crate) fn is_unstored(&self, id: &str) -> bool {
         self.unstored.lock().unwrap_or_else(PoisonError::into_inner).contains_key(id)
+    }
+
+    /// The requests whose token is held and comes from the voucher `voucher_id`.
+    pub(crate) fn unstored_of_voucher(&self, voucher_id: &str) -> Vec<String> {
+        let held = self.unstored.lock().unwrap_or_else(PoisonError::into_inner);
+        held.iter().filter(|(_, held)| held.token.voucher_id.as_deref() == Some(voucher_id)).map(|(id, _)| id.clone()).collect()
     }
 
     /// A receiver that sees every change from now on. Take it before reading what may change.
