@@ -1385,8 +1385,10 @@ fn extended(answer: &Value) -> [Value; 2] {
 fn an_answer_that_the_endpoint_does_not_give_changes_nothing() {
     let openapi = OpenApi::load();
     let (submission, pickup) = ("POST /api/agent/requests", "POST /api/agent/requests/{id}/pickup");
+    let listing = "GET /api/agent/templates";
     // A new agent endpoint fails here until it has a row below.
-    assert_eq!(openapi.agent_endpoints(), BTreeSet::from([submission, pickup].map(str::to_owned)));
+    assert_eq!(openapi.agent_endpoints(), BTreeSet::from([submission, pickup, listing].map(str::to_owned)));
+    check_template_list_answers(&openapi, listing);
     // Each command takes a moment, so they are shared out.
     const PARTS: usize = 4;
     std::thread::scope(|scope| {
@@ -1490,6 +1492,61 @@ fn an_answer_that_the_endpoint_does_not_give_changes_nothing() {
             });
         }
     });
+}
+
+/// The listing row of the agent answer table. It has no request id; even when a request already exists, listing is read-only.
+fn check_template_list_answers(openapi: &OpenApi, endpoint: &str) {
+    let (method, uri) = endpoint.split_once(' ').unwrap();
+    let world = World::new();
+    let agent = world.agent();
+    let id = submit(&agent);
+    assert_eq!(world.approve(&id).0, 201);
+    agent.run(&["collect", &id], 0);
+    let state = || agent.files(&id).into_iter().map(|name| agent.file(&id, &name)).collect::<Vec<_>>();
+    let before = state();
+    let entry = json!({
+        "id": "0123456789abcdef0123456789abcdef",
+        "name": "release", "revision": 1, "label": "Release",
+        "operator-choice": { "delegable": true },
+        "grants": [{ "name": "merge", "value": null, "delegable": true }],
+        "directives": ["Review CI"], "lifetime-seconds": 28_800,
+        "limits": { "max-tokens": 5, "valid-for-seconds": null },
+    });
+    let mut later = entry.clone();
+    later["later-field"] = json!({ "a-number": 5 });
+    later["grants"][0]["later-field"] = json!(true);
+    let mut answers = vec![(200, json!([]), json!([])), (200, json!([later]), json!([entry]))];
+    answers.extend([200, 201, 202, 204, 299].map(|status| (status, json!([entry]), json!([entry]))));
+    for field in entry.as_object().unwrap().keys() {
+        let mut without = entry.clone();
+        without.as_object_mut().unwrap().remove(field);
+        answers.push((200, json!([without]), json!([without])));
+        let mut wrong = entry.clone();
+        wrong[field] = json!(false);
+        answers.push((200, json!([wrong]), json!([wrong])));
+    }
+    let mut wrong_grant = entry.clone();
+    wrong_grant["grants"][0]["value"] = json!(34);
+    for body in [entry.clone(), Value::Null, json!([wrong_grant]), json!({ "templates": [entry] })] {
+        answers.push((200, body.clone(), body));
+    }
+    for status in [400, 403, 404, 405, 409, 415, 422, 429] {
+        let error = json!({ "code": "not-found", "message": "No." });
+        answers.push((status, error.clone(), error));
+    }
+    for (status, answer, known) in answers {
+        let defined = openapi.check(method, uri, None, status, Some("application/json"), known.to_string().as_bytes()).is_ok();
+        world.gate.then([At::Answer(status, answer.to_string())]);
+        let ended = agent.run(&["templates", "--json"], if defined { 0 } else { 3 });
+        if defined {
+            assert_eq!(ended.json(), known);
+        } else {
+            assert!(ended.stdout.is_empty(), "{endpoint} answered {status} {answer}");
+            assert!(ended.stderr.contains("but not as Kynes does"), "{}", ended.stderr);
+        }
+        assert_eq!(agent.kept(), [id.as_str()]);
+        assert_eq!(state(), before, "{endpoint} answered {status} {answer}");
+    }
 }
 
 // The state directory, and what never leaves it.
