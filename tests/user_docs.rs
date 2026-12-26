@@ -987,6 +987,25 @@ fn every_asset_is_listed_and_used_and_every_page_is_in_the_navigation() {
     }
 }
 
+/// Any user of a machine can list the arguments of its running programs, whatever the shell substituted into them.
+#[test]
+fn no_documented_command_gives_openbao_a_secret_as_an_argument() {
+    let mut problems = Vec::new();
+    let mut checked = 0;
+    for page in pages() {
+        for line in code_blocks(&page.body, "sh").iter().flat_map(|block| block.lines()) {
+            for command in line.split('|').map(str::trim).filter(|command| command.starts_with("bao ")) {
+                checked += 1;
+                if command.contains('$') {
+                    problems.push(format!("{}: {line}", page.path.display()));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "give the value on standard input, as `key=-`: {problems:#?}");
+    assert!(checked >= 8, "only {checked} commands were checked");
+}
+
 #[test]
 fn every_configuration_snippet_validates_against_a_configuration_schema() {
     let validators: Vec<(&str, jsonschema::Validator)> =
