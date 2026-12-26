@@ -403,6 +403,82 @@ fn a_waiting_command_outlasts_a_killed_and_a_stopped_service_and_no_log_line_hol
     }
 }
 
+/// A voucher that is approved, refused in each way, fails to be signed and fails to be stored, so that everything the service writes about one is written.
+#[test]
+fn no_log_line_and_no_file_of_the_service_holds_a_voucher() {
+    const SECRET: &str = "the-workspace-secret-of-at-least-32-characters";
+    let key = PrivateKey::new().to_prefixed_string();
+    let down = Arc::new(AtomicBool::new(false));
+    let setup = Setup::with_openbao({
+        let down = down.clone();
+        move |request| match request.contains("/operators/alice") {
+            true if down.load(Ordering::SeqCst) => ("503 Service Unavailable", "{}".to_owned()),
+            true => ("200 OK", serde_json::json!({ "data": { "data": { "private-key": key.as_str() } } }).to_string()),
+            false => ("200 OK", "{}".to_owned()),
+        }
+    });
+    setup.configure(&[("cookie-key:", &format!("clients: {{ workspace: {{ value: {SECRET} }} }}\ncookie-key:"))]);
+    let service = Running::start(&setup);
+    let url = format!("http://{}", service.address);
+    std::fs::write(setup.path("credentials.yml"), format!("{url}: {{ name: workspace, secret: {{ value: {SECRET} }} }}\n")).unwrap();
+    let session = Sessions::new(
+        Secret { source: SecretSource::Value(SecretString::new(COOKIE_KEY.to_owned())), dir: Default::default() },
+        &Url::parse("http://kynes.test").unwrap(),
+    );
+    let cookie = tokio::runtime::Runtime::new().unwrap().block_on(session.start("alice", OffsetDateTime::now_utc())).unwrap();
+    let cookie = cookie.to_str().unwrap().split(';').next().unwrap();
+    assert_eq!(service.post("/api/key", cookie, "").unwrap().0, "HTTP/1.0 201 Created");
+    let terms = r#"{"label":"demo","grants":[{"name":"merge","value":"x","delegable":false}],"limits":{"max-tokens":3}}"#;
+    let (status, created) = service.post("/api/vouchers", cookie, terms).unwrap();
+    assert_eq!(status, "HTTP/1.0 201 Created", "{created}");
+    let created: serde_json::Value = serde_json::from_str(&created).unwrap();
+    let voucher = created["text"].as_str().unwrap();
+
+    let presents = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_kynes"))
+            .env_clear()
+            .envs([("HOME", setup.path("home").to_str().unwrap()), ("KYNES_VOUCHER", voucher)])
+            .current_dir(setup.dir.path())
+            .args(["request", "--as", "other:x", "--service-url", &url, "--credentials", "credentials.yml", "--wait", "--timeout", "2s"])
+            .args(args)
+            .output()
+            .unwrap();
+        (output.status.code(), String::from_utf8(output.stderr).unwrap())
+    };
+    let database = |sql: &str| rusqlite::Connection::open(setup.path("state/kynes.db")).unwrap().execute_batch(sql).unwrap();
+    let fail = |what: &str| database(&format!("CREATE TRIGGER fail BEFORE {what} BEGIN SELECT RAISE(ABORT, 'disk full'); END;"));
+    let expect = |args: &[&str], code: i32, says: &str| {
+        let (ended, stderr) = presents(args);
+        assert_eq!(ended, Some(code), "{stderr}");
+        assert!(stderr.contains(says), "{stderr}");
+    };
+    expect(&[], 0, "Request ");
+    expect(&["--grant", "merge=y"], 1, "rejected (grants[0])");
+    down.store(true, Ordering::SeqCst);
+    expect(&[], 3, "The key store could not be reached");
+    down.store(false, Ordering::SeqCst);
+    for (what, says) in [("INSERT ON requests", "database could not be reached"), ("INSERT ON tokens", "signed and could not be stored")] {
+        fail(what);
+        expect(&[], 3, says);
+        database("DROP TRIGGER fail;");
+    }
+    let cancel = format!("/api/vouchers/{}/cancel", created["voucher"]["id"].as_str().unwrap());
+    assert_eq!(service.post(&cancel, cookie, r#"{"revoke-tokens":true}"#).unwrap().0, "HTTP/1.0 200 OK");
+    expect(&[], 1, "rejected (voucher-cancelled)");
+
+    let secret = voucher.strip_prefix("kynes-voucher.").unwrap();
+    let files: Vec<PathBuf> = std::fs::read_dir(setup.path("state")).unwrap().map(|entry| entry.unwrap().path()).collect();
+    assert!(files.contains(&setup.path("state/kynes.db")));
+    for file in files {
+        assert!(!String::from_utf8_lossy(&std::fs::read(&file).unwrap()).contains(secret), "{}", file.display());
+    }
+    let log = service.stop_and_read_stderr();
+    for written in ["503 custody-unavailable", "503 storage-unavailable", "503 token-not-stored"] {
+        assert!(log.contains(written), "{log}");
+    }
+    assert!(!log.contains(secret), "{log}");
+}
+
 #[test]
 fn five_xx_responses_redact_internal_paths_while_logging_diagnostics_to_stderr() {
     let setup = Setup::new("200 OK");
