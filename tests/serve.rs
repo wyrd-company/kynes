@@ -1,5 +1,8 @@
 //! `kynes serve`, run as an operator runs it: from the server configuration, and failing with a clear message when the configuration, the state directory, the cookie key or OpenBao is unusable. OpenBao is a stand-in on a Unix socket that answers the start-up check.
 
+#[path = "support/oidc.rs"]
+mod oidc;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::net::UnixListener;
@@ -120,6 +123,12 @@ impl Running {
 
     /// The status line and body of `GET path`, optionally carrying extra request headers.
     fn get_with_headers(&self, path: &str, headers: &[(&str, &str)]) -> (String, String) {
+        let (head, body) = self.head_and_body(path, headers);
+        (head.lines().next().unwrap().to_owned(), body)
+    }
+
+    /// The status line with the headers, and the body, of `GET path`.
+    fn head_and_body(&self, path: &str, headers: &[(&str, &str)]) -> (String, String) {
         let mut stream = TcpStream::connect(&self.address).unwrap();
         write!(stream, "GET {path} HTTP/1.0\r\nHost: {}\r\n", self.address).unwrap();
         for (name, value) in headers {
@@ -129,7 +138,7 @@ impl Running {
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         let (head, body) = response.split_once("\r\n\r\n").unwrap();
-        (head.lines().next().unwrap().to_owned(), body.to_owned())
+        (head.to_owned(), body.to_owned())
     }
 
     /// Sends `body` to `path` as the operator with this session cookie does, and returns the status line and the body, or `None` when the service ends first.
@@ -486,6 +495,50 @@ fn no_log_line_and_no_file_of_the_service_holds_a_voucher() {
         assert!(log.contains(written), "{log}");
     }
     assert!(!log.contains(secret), "{log}");
+}
+
+/// What a sign-in provider sends is logged when it refuses, and so is a claim that is no handle.
+#[test]
+fn no_log_line_holds_a_voucher_that_the_sign_in_provider_sends() {
+    const SECRET: &str = "Ab3-_Ab3-_Ab3-_Ab3-_Ab3-_Ab3-_Ab3-_Ab3-_Ab3";
+    let voucher = format!("kynes-voucher.{SECRET}");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let provider = runtime.block_on(oidc::StandIn::start(([127, 0, 0, 1], 0).into(), oidc::Options::default())).unwrap();
+    provider.set_user(oidc::User::operator(&voucher));
+    let setup = Setup::new("200 OK");
+    let secret = oidc::Options::default().client_secret;
+    setup.configure(&[("https://id.example.com", provider.issuer()), ("{ value: client-secret }", &format!("{{ value: {secret} }}"))]);
+    let service = Running::start(&setup);
+    let header = |head: &str, name: &str| {
+        let found = head.lines().find_map(|line| line.to_lowercase().starts_with(name).then(|| line[name.len()..].trim().to_owned()));
+        found.unwrap_or_else(|| panic!("no {name} in {head}"))
+    };
+    // Starts a sign-in as a browser does, and returns its cookie and where the provider is.
+    let start = || {
+        let (head, _) = service.head_and_body("/auth/login", &[]);
+        let cookie = header(&head, "set-cookie:").split(';').next().unwrap().to_owned();
+        (cookie, Url::parse(&header(&head, "location:")).unwrap())
+    };
+    let back = |cookie: &str, query: &str| {
+        let (head, _) = service.head_and_body(&format!("/auth/callback?{query}"), &[("Cookie", cookie)]);
+        assert!(header(&head, "location:").starts_with("/sign-in?refused="), "{head}");
+        assert!(!head.contains(SECRET), "{head}");
+    };
+    let (cookie, authorize) = start();
+    let state = authorize.query_pairs().find(|(name, _)| name == "state").unwrap().1.into_owned();
+    back(&cookie, &format!("error=denied+for+{voucher}&state={state}"));
+
+    let (cookie, authorize) = start();
+    kynes::config::vault::ensure_tls_provider();
+    let browser = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let answer = runtime.block_on(browser.get(authorize).send()).unwrap();
+    let callback = Url::parse(answer.headers()["location"].to_str().unwrap()).unwrap();
+    back(&cookie, callback.query().unwrap());
+
+    let log = service.stop_and_read_stderr();
+    assert!(log.contains(r#"the provider did not authorize: "denied for kynes-voucher.<redacted>""#), "{log}");
+    assert!(log.contains(r#"is "kynes-voucher.<redacted>", which is not a valid handle"#), "{log}");
+    assert!(!log.contains(SECRET), "{log}");
 }
 
 #[test]

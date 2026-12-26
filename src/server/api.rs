@@ -27,6 +27,7 @@ use time::{OffsetDateTime, UtcOffset};
 use super::auth::clients::{self, Client};
 use super::auth::{Changing, Operator, sign_in};
 use super::custody::{SignError, Signed, ToSign};
+use super::log::log;
 use super::store::{
     AddOutcome, ClaimOutcome, CompleteOutcome, DenyOutcome, OperatorRecord, RequestKind, RequestRecord, RequestStatus, StoreError,
     TokenRecord,
@@ -169,7 +170,7 @@ impl From<Nonconforming> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         if self.status.is_server_error() {
-            eprintln!("error: {} {}: {}", self.status.as_u16(), self.code, self.detail.as_deref().unwrap_or(&self.message));
+            log!("error: {} {}: {}", self.status.as_u16(), self.code, self.detail.as_deref().unwrap_or(&self.message));
         }
         let mut body = json!({ "code": self.code, "message": self.message });
         if let Some(field) = self.field {
@@ -1349,9 +1350,7 @@ async fn issue_token(service: &Service, claim: Claim) -> Result<Issued, ApiError
         Err(error) => {
             // Nothing was signed, so the request can be approved or submitted again.
             if let Err(error) = service.store().release_request_claim(&id, &operator).await {
-                eprintln!(
-                    "error: the request {id} was not signed, stays claimed all the same, and is interrupted at the next start: {error}"
-                );
+                log!("error: the request {id} was not signed, stays claimed all the same, and is interrupted at the next start: {error}");
             }
             return Err(unsigned(error));
         }

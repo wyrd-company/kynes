@@ -5,6 +5,7 @@
 pub mod api;
 pub mod auth;
 pub mod custody;
+mod log;
 pub mod store;
 pub mod terms;
 pub mod ui;
@@ -24,6 +25,7 @@ use auth::Sessions;
 use auth::clients::Clients;
 use auth::sign_in::SignIn;
 use custody::{Custody, OpenBao};
+use log::log;
 use store::{Store, TokenRecord};
 
 /// Where the service reads the time. Tests replace it to move time on.
@@ -251,7 +253,7 @@ pub async fn serve(config: &ServerConfig) -> Result<(), ServeError> {
     let listener = TcpListener::bind(address).await.map_err(|error| ServeError(format!("cannot listen on {address}: {error}")))?;
     let bound = listener.local_addr().map_err(|error| ServeError(format!("cannot listen on {address}: {error}")))?;
     let stopped = stopped()?;
-    eprintln!("listening on http://{bound}");
+    log!("listening on http://{bound}");
     let service = Arc::new(service);
     let stopping = service.clone();
     axum::serve(listener, router(service))
