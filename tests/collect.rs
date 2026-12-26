@@ -3,6 +3,8 @@
 //! Each test covers ways these commands can end: the exit code, what is left in the state directory and what the database holds.
 
 mod support;
+#[path = "collect/vouchers.rs"]
+mod vouchers;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -56,6 +58,7 @@ struct Keys {
     memory: Memory,
     signed: AtomicUsize,
     stop_at: Mutex<Option<(Step, mpsc::Sender<()>)>>,
+    held: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
 impl Keys {
@@ -64,6 +67,13 @@ impl Keys {
         let (sender, receiver) = mpsc::channel();
         *self.stop_at.lock().unwrap() = Some((step, sender));
         receiver
+    }
+
+    /// The next signature waits until the sender says to go on.
+    fn hold(&self) -> tokio::sync::oneshot::Sender<()> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        *self.held.lock().unwrap() = Some(receiver);
+        sender
     }
 
     async fn reach(&self, step: Step) {
@@ -83,6 +93,10 @@ impl Custody for Keys {
     fn sign<'a>(&'a self, operator: &'a str, request: &'a ToSign, clock: &'a Clock) -> BoxFuture<'a, Result<Signed, SignError>> {
         Box::pin(async move {
             self.reach(Step::Signing).await;
+            let held = self.held.lock().unwrap().take();
+            if let Some(held) = held {
+                held.await.unwrap();
+            }
             let signed = self.memory.sign(operator, request, clock).await;
             self.signed.fetch_add(1, Ordering::SeqCst);
             self.reach(Step::Signed).await;
@@ -383,6 +397,8 @@ struct Agent {
     env: BTreeMap<String, String>,
     /// Every pickup secret that was in the state directory, also of requests whose directory is gone.
     secrets: Mutex<BTreeSet<String>>,
+    /// The secret of every voucher that it was handed.
+    vouchers: Mutex<BTreeSet<String>>,
 }
 
 /// What a command printed and how it ended.
@@ -412,7 +428,7 @@ impl Agent {
         std::fs::create_dir_all(&config).unwrap();
         std::fs::write(config.join("client.yml"), format!("service-url: {service}\n")).unwrap();
         let env = BTreeMap::from([("T3CODE_THREAD_ID".to_owned(), LEAD.to_owned())]);
-        let agent = Agent { home, env, secrets: Mutex::default() };
+        let agent = Agent { home, env, secrets: Mutex::default(), vouchers: Mutex::default() };
         agent.credentials(service, &format!("value: {SECRET}"));
         agent
     }
@@ -436,7 +452,7 @@ impl Agent {
         command
     }
 
-    /// Runs `kynes` to its end. It never prints a pickup secret, the client's secret or a token.
+    /// Runs `kynes` to its end. It never prints a pickup secret, the client's secret, a voucher or a token.
     #[track_caller]
     fn run(&self, args: &[&str], code: i32) -> Ended {
         self.note_secrets();
@@ -449,7 +465,7 @@ impl Agent {
         let printed = format!("{}{}", ended.stdout, ended.stderr);
         assert!(!printed.contains(SECRET) && !printed.contains("kynes.alice."), "{printed}");
         self.note_secrets();
-        for secret in self.secrets.lock().unwrap().iter() {
+        for secret in self.secrets.lock().unwrap().iter().chain(self.vouchers.lock().unwrap().iter()) {
             assert!(!printed.contains(secret), "{printed}");
         }
         ended
@@ -1436,7 +1452,19 @@ fn an_answer_that_the_endpoint_does_not_give_changes_nothing() {
                     answers.extend(spoiled(answer).into_iter().map(|answer| (200, answer)));
                 }
                 for status in [400, 403, 404, 405, 409, 415, 422, 429] {
-                    let codes = ["bad-request", "not-found", "pickup-hash-in-use", "not-json", "invalid-request", "x"];
+                    let codes = [
+                        "bad-request",
+                        "not-found",
+                        "pickup-hash-in-use",
+                        "not-json",
+                        "invalid-request",
+                        "voucher-unknown",
+                        "voucher-cancelled",
+                        "voucher-used-up",
+                        "voucher-expired",
+                        "no-keypair",
+                        "x",
+                    ];
                     answers.extend(codes.map(|code| (status, json!({ "code": code, "message": "No." }))));
                 }
                 let refusal = json!({ "code": "invalid-request", "message": "No." });

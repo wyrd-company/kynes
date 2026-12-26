@@ -59,9 +59,9 @@ pub(super) struct AgentService {
     base: Url,
     name: String,
     secret: SecretString,
-    /// The pickup secret of the request it is called about, which is not
-    /// printed either.
-    pickup_secret: Option<SecretString>,
+    /// The secrets of the request it is called about, which are not printed
+    /// either.
+    held: Vec<SecretString>,
 }
 
 impl AgentService {
@@ -121,7 +121,7 @@ impl AgentService {
             Stop(3)
         })?;
         // A user name and password in the URL would be sent as credentials of their own, beside the client's.
-        Ok(AgentService { http, base: shown, name: credential.name.clone(), secret, pickup_secret: None })
+        Ok(AgentService { http, base: shown, name: credential.name.clone(), secret, held: Vec::new() })
     }
 
     /// The service's URL, without a user name, password, query or fragment.
@@ -129,9 +129,9 @@ impl AgentService {
         &self.base
     }
 
-    /// The same service, called about the request that has this pickup secret.
-    pub fn about(self, pickup_secret: SecretString) -> AgentService {
-        AgentService { pickup_secret: Some(pickup_secret), ..self }
+    /// The same service, called about the request that has these secrets.
+    pub fn about(self, held: Vec<SecretString>) -> AgentService {
+        AgentService { held, ..self }
     }
 
     /// Sends `body` to the endpoint that answers `T` about the request `id`,
@@ -226,11 +226,11 @@ impl AgentService {
     }
 
     /// The secrets the service receives, in the forms it does: the client's as
-    /// it is and within the Basic credentials, and the pickup secret.
+    /// it is and within the Basic credentials, and those of the request.
     fn secrets(&self) -> Vec<String> {
         let secret = self.secret.expose();
-        let pickup_secret = self.pickup_secret.iter().map(|secret| secret.expose().to_owned());
-        [secret.to_owned(), STANDARD_NO_PAD.encode(format!("{}:{secret}", self.name))].into_iter().chain(pickup_secret).collect()
+        let held = self.held.iter().map(|secret| secret.expose().to_owned());
+        [secret.to_owned(), STANDARD_NO_PAD.encode(format!("{}:{secret}", self.name))].into_iter().chain(held).collect()
     }
 
     /// `text` with each secret replaced wherever it holds it.

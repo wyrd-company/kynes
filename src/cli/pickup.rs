@@ -27,6 +27,7 @@ use super::agent::{AgentArgs, AgentService, Answer};
 use super::answers::{Pickup, Receipt, ServiceError, Status};
 use super::config::RecordedServiceModes;
 use super::holder::{self, Stop, usage};
+use super::voucher;
 use crate::config::secret::SecretString;
 
 /// How long a service that does not answer is tried again.
@@ -184,7 +185,7 @@ impl Saved {
         Ok((SecretString::new(read(PICKUP_SECRET)?), url))
     }
 
-    /// The body of a submission that may not have reached the service.
+    /// The body of a submission that may not have reached the service. It holds the voucher that the request presents.
     fn submission(&self) -> Result<Option<String>, Stop> {
         match fs::read_to_string(self.dir.join(SUBMISSION)) {
             Ok(body) => Ok(Some(body)),
@@ -291,6 +292,9 @@ struct Follow {
     /// The request, once `kynes collect` can resume it.
     resumable: RefCell<Option<RequestId>>,
     last: RefCell<Last>,
+    /// Whether the request presents a voucher, as far as the submission that
+    /// is sent shows. It is decided at once then, by the voucher.
+    presents_voucher: Cell<bool>,
     /// Whether it has said that the request is undecided, and where an
     /// operator reviews it.
     said_undecided: Cell<bool>,
@@ -328,6 +332,7 @@ impl Follow {
             ends_at,
             resumable: RefCell::default(),
             last: RefCell::default(),
+            presents_voucher: Cell::default(),
             said_undecided: Cell::default(),
         })
     }
@@ -398,13 +403,13 @@ impl Follow {
         // From here on the request can be resumed, so the id is printed before anything is sent.
         eprintln!("Request {id}: `kynes collect {id}` collects the result, and resumes this command if it stops.", id = saved.id);
         self.resumable.replace(Some(saved.id.clone()));
-        let service = service.about(pickup_secret.clone());
+        let service = self.about(service, &pickup_secret, Some(&body));
 
         let outcome = self.send(&service, &saved, body).await?;
-        if let Some(why) = outcome.status.why_no_token() {
+        if let Some(why) = self.why_no_token(outcome.status) {
             return Ok(self.no_token(&saved, &outcome, why));
         }
-        if self.wait {
+        if self.wait || self.presents_voucher.get() {
             return self.pick_up(&service, &saved, &pickup_secret, outcome).await;
         }
         self.print("Token request submitted.", &outcome);
@@ -415,16 +420,42 @@ impl Follow {
         let saved = Saved::locate(args.id.clone())?;
         let (pickup_secret, url) = saved.read()?;
         self.resumable.replace(Some(args.id.clone()));
-        let service = AgentService::open(&args.agent, Some(&url)).await?.about(pickup_secret.clone());
+        let service = AgentService::open(&args.agent, Some(&url)).await?;
+        let submission = saved.submission()?;
+        let service = self.about(service, &pickup_secret, submission.as_deref());
         let mut outcome = Outcome { id: args.id.clone(), status: Status::Pending, created_at: None, review_url: None, token_file: None };
         outcome.review_url = saved.receipt().map(|receipt| receipt.review_url);
-        if let Some(body) = saved.submission()? {
+        if let Some(body) = submission {
             outcome = self.send(&service, &saved, body).await?;
-            if let Some(why) = outcome.status.why_no_token() {
+            if let Some(why) = self.why_no_token(outcome.status) {
                 return Ok(self.no_token(&saved, &outcome, why));
             }
         }
         self.pick_up(&service, &saved, &pickup_secret, outcome).await
+    }
+
+    /// `service`, called about the request with this pickup secret, whose
+    /// `submission` may hold a voucher.
+    fn about(&self, service: AgentService, pickup_secret: &SecretString, submission: Option<&str>) -> AgentService {
+        let submission: Value = submission.and_then(|body| serde_json::from_str(body).ok()).unwrap_or_default();
+        let voucher = submission["voucher"].as_str().and_then(voucher::secret_of);
+        self.presents_voucher.set(voucher.is_some());
+        service.about([pickup_secret.clone()].into_iter().chain(voucher.map(|secret| SecretString::new(secret.to_owned()))).collect())
+    }
+
+    /// Why there is no token and never will be when the request stands so, or
+    /// `None` when there is one or may be one later.
+    fn why_no_token(&self, status: Status) -> Option<&'static str> {
+        match status {
+            Status::Denied if self.presents_voucher.get() => {
+                Some("the operator cancelled the voucher while the token was being signed, so there is no token")
+            }
+            Status::Interrupted if self.presents_voucher.get() => Some(
+                "the service stopped while it was signing the token, so there is none, and one use of the voucher is spent: submit a new \
+                 request",
+            ),
+            _ => status.why_no_token(),
+        }
     }
 
     /// Sends the saved submission until the service answers whether it is
@@ -492,7 +523,7 @@ impl Follow {
                 self.print("Token collected.", &outcome);
                 return Ok(0);
             }
-            if let Some(why) = outcome.status.why_no_token() {
+            if let Some(why) = self.why_no_token(outcome.status) {
                 return Ok(self.no_token(saved, &outcome, why));
             }
             self.say_undecided(&outcome);
