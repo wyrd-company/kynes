@@ -11,7 +11,7 @@ info:
 
     Signing in. A sign-in in progress is kept in the browser too: `/auth/login` sets the cookie `kynes_sign_in`, HTTP-only, `SameSite=Lax`, `Path=/auth/callback`, `Secure` when the public URL is HTTPS, and valid for 10 minutes. It holds the PKCE verifier, the `state` and the nonce of that sign-in, sealed with the cookie key for that cookie alone, so it cannot stand in for a session. `/auth/callback` clears it whatever the outcome. A sign-in that is refused or fails sends the browser to `/sign-in?refused=<reason>`, where the web interface says why. The reason is one of `missing-claim` (the provider sent no value for the configured claim), `invalid-handle` (the value is not a valid operator handle) and `failed` (anything else: the provider could not be reached or did not authorize, the sign-in expired or was started in another browser, or a check on the provider's answer failed). For `missing-claim` and `invalid-handle` the query also holds `claim`, the name of the configured claim. No other text reaches the page, and the web interface shows `claim` as text, since anyone can write such a link. The details go to the service's log.
 
-    Changing requests. A session request to `/api/` or `/auth/logout` whose method is not GET is accepted only from the service's own origin and only with a JSON body: its `Origin` header must equal the origin of the configured public URL, or it answers 403 `cross-origin`, and its `Content-Type` must be `application/json`, or it answers 415 `not-json`. A request that changes state but takes no input sends `Content-Type: application/json` with an empty body or `{}`. On a session endpoint these checks follow the session check, so a request without a session answers 401 first.
+    Session POST, PUT and DELETE requests under `/api/`. The service checks the session first (401 `signed-out`), then that `Origin` equals the configured public URL's origin (403 `cross-origin`), then that `Content-Type` is `application/json` (415 `not-json`). Before reading the body it checks that exactly one `Kynes-Operator` header names the session's operator. A missing, repeated or different value answers 412 `operator-changed` and changes nothing. A request that takes no input sends the JSON content type with an empty body or `{}`. `POST /auth/logout` uses the origin and content type checks and works for whichever session the browser holds.
 
     Agents. A path under `/api/agent/` takes HTTP Basic credentials: the name of a client in the service's `clients` setting, and its secret. They are checked before anything else about the request, for a path or a method that does not exist too. Without them it answers 401 `client-unauthorized` with a `WWW-Authenticate` header, and the answer is the same when the header is missing, the name is unknown and the secret is wrong. When the service cannot read the client's secret it answers 503 `client-secret-unavailable`. A session does not open an agent endpoint, and a client's credentials open nothing else. An agent endpoint needs no `Origin` header, and a request that sends a body needs `Content-Type: application/json`.
 
@@ -442,6 +442,8 @@ paths:
       description: Checks the request as signing does and returns the authority block as Datalog text for the operator to read. It signs and stores nothing, and needs no keypair.
       security:
         - session: []
+      parameters:
+        - $ref: "#/components/parameters/PageOperator"
       requestBody:
         $ref: "#/components/requestBodies/TokenRequest"
       responses:
@@ -457,6 +459,8 @@ paths:
           $ref: "#/components/responses/SignedOut"
         "403":
           $ref: "#/components/responses/CrossOrigin"
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
         "415":
           $ref: "#/components/responses/NotJson"
         "422":
@@ -937,6 +941,8 @@ paths:
       description: Checks the terms and limits as creating the voucher does, and returns the authority block of a token signed at that moment for the example subject `other:example`. It stores nothing and needs no keypair.
       security:
         - session: []
+      parameters:
+        - $ref: "#/components/parameters/PageOperator"
       requestBody:
         $ref: "#/components/requestBodies/NewVoucher"
       responses:
@@ -952,6 +958,8 @@ paths:
           $ref: "#/components/responses/SignedOut"
         "403":
           $ref: "#/components/responses/CrossOrigin"
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
         "415":
           $ref: "#/components/responses/NotJson"
         "422":

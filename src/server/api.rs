@@ -14,7 +14,6 @@ use axum::extract::{FromRequest, FromRequestParts, Path, RawQuery, Request, Stat
 use axum::handler::Handler;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
-use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, any};
 use axum::{Extension, Json, Router, middleware};
@@ -26,7 +25,7 @@ use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 
 use super::auth::clients::{self, Client};
-use super::auth::{Changing, Operator, sign_in};
+use super::auth::{Changing, Operator, require_page_operator, sign_in};
 use super::custody::{SignError, Signed, ToSign};
 use super::log::log;
 use super::store::{
@@ -101,6 +100,14 @@ impl ApiError {
 
     pub fn cross_origin(origin: &str) -> ApiError {
         ApiError::new(StatusCode::FORBIDDEN, "cross-origin", format!("A request that changes something is accepted only from {origin}."))
+    }
+
+    pub(super) fn operator_changed() -> ApiError {
+        ApiError::new(
+            StatusCode::PRECONDITION_FAILED,
+            "operator-changed",
+            "This page is out of date or was opened for another operator. Reload the page to continue.",
+        )
     }
 
     pub fn not_json() -> ApiError {
@@ -561,6 +568,7 @@ const AGENT_PATH: &str = "/api/agent/";
 /// The routes, and every method and path they serve as the OpenAPI document writes them.
 struct Routes {
     router: Router<Arc<Service>>,
+    /// The session POST, PUT and DELETE routes that [`router`] puts behind the page operator check.
     session_changes: Router<Arc<Service>>,
     /// The routes under [`AGENT_PATH`], which [`router`] puts behind the check of the client's credentials.
     agent: Router<Arc<Service>>,
@@ -568,10 +576,10 @@ struct Routes {
 }
 
 impl Routes {
-    fn add(mut self, method: Method, path: &'static str, changes_state: bool, route: MethodRouter<Arc<Service>>) -> Routes {
+    fn add(mut self, method: Method, path: &'static str, route: MethodRouter<Arc<Service>>) -> Routes {
         let router = if path.starts_with(AGENT_PATH) {
             &mut self.agent
-        } else if changes_state && path.starts_with("/api/") && !path.starts_with("/api/public/") {
+        } else if !method.is_safe() && path.starts_with("/api/") && !path.starts_with("/api/public/") {
             &mut self.session_changes
         } else {
             &mut self.router
@@ -582,23 +590,19 @@ impl Routes {
     }
 
     fn get<H: Handler<T, Arc<Service>>, T: 'static>(self, path: &'static str, handler: H) -> Routes {
-        self.add(Method::GET, path, false, axum::routing::get(handler))
+        self.add(Method::GET, path, axum::routing::get(handler))
     }
 
     fn post<H: Handler<T, Arc<Service>>, T: 'static>(self, path: &'static str, handler: H) -> Routes {
-        self.add(Method::POST, path, true, axum::routing::post(handler))
-    }
-
-    fn post_read_only<H: Handler<T, Arc<Service>>, T: 'static>(self, path: &'static str, handler: H) -> Routes {
-        self.add(Method::POST, path, false, axum::routing::post(handler))
+        self.add(Method::POST, path, axum::routing::post(handler))
     }
 
     fn delete<H: Handler<T, Arc<Service>>, T: 'static>(self, path: &'static str, handler: H) -> Routes {
-        self.add(Method::DELETE, path, true, axum::routing::delete(handler))
+        self.add(Method::DELETE, path, axum::routing::delete(handler))
     }
 
     fn put<H: Handler<T, Arc<Service>>, T: 'static>(self, path: &'static str, handler: H) -> Routes {
-        self.add(Method::PUT, path, true, axum::routing::put(handler))
+        self.add(Method::PUT, path, axum::routing::put(handler))
     }
 }
 
@@ -618,7 +622,7 @@ fn routes() -> Routes {
         .post("/api/key", create_keypair)
         .get("/api/tokens", list_tokens)
         .post("/api/tokens", create_token)
-        .post_read_only("/api/tokens/preview", preview_token)
+        .post("/api/tokens/preview", preview_token)
         .get("/api/tokens/{id}", get_token)
         .post("/api/tokens/{id}/revoke", revoke_token)
         .get("/api/requests", list_requests)
@@ -633,7 +637,7 @@ fn routes() -> Routes {
         .post("/api/templates/{id}/revisions", templates::revise)
         .get("/api/vouchers", vouchers::list)
         .post("/api/vouchers", vouchers::create)
-        .post_read_only("/api/vouchers/preview", vouchers::preview)
+        .post("/api/vouchers/preview", vouchers::preview)
         .get("/api/vouchers/{id}", vouchers::get)
         .post("/api/vouchers/{id}/cancel", vouchers::cancel)
         .get("/api/grant-names", get_grant_names)
@@ -658,20 +662,6 @@ pub fn router(service: Arc<Service>) -> Router {
         .method_not_allowed_fallback(method_not_allowed)
         .merge(agent)
         .with_state(service)
-}
-
-/// Compares the page's operator with the session before a changing handler can read the body or act.
-async fn require_page_operator(changing: Changing, mut request: Request, next: Next) -> Result<Response, ApiError> {
-    let mut named = request.headers().get_all("kynes-operator").iter();
-    if named.next().map(HeaderValue::as_bytes) != Some(changing.0.as_bytes()) || named.next().is_some() {
-        return Err(ApiError::new(
-            StatusCode::PRECONDITION_FAILED,
-            "operator-changed",
-            "The page must name the signed-in operator. Reload the page.",
-        ));
-    }
-    request.extensions_mut().insert(changing);
-    Ok(next.run(request).await)
 }
 
 async fn unknown_path() -> ApiError {

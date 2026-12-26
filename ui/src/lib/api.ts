@@ -188,6 +188,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   const headers: Record<string, string> = { Accept: "application/json" };
   const init: RequestInit = { method, credentials: "same-origin", headers };
   if (method !== "GET") {
+    // Signing out has to work whoever is signed in.
     const operator = path.startsWith("/api/") ? await beforeChange() : null;
     if (operator !== null) headers["Kynes-Operator"] = operator;
     // The service accepts a changing request only with a JSON body, even when it takes no input.

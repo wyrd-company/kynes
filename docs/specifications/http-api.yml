@@ -28,7 +28,7 @@ description: >-
 
   Sign-in. `GET /auth/login` starts the OIDC authorization code flow with PKCE, `GET /auth/callback` completes it, and `POST /auth/logout` ends the session. A session is a cookie that is HTTP-only, `SameSite=Lax`, and `Secure` when the public URL is HTTPS. The operator's handle is the value of the configured claim, `operator` by default, read from the ID token or the user-info response. The ID token is read first, and the user-info response only when the ID token lacks the claim. A sign-in without that claim, or with a value that is not a valid handle, is refused with a page that says which of the two it was and names the claim. A sign-in in progress is kept in a short-lived sealed cookie, so the service keeps no state for it either.
 
-  Session endpoints return 401 without a session. An operator sees and changes only their own key and tokens. Requests that change state are accepted only with a JSON content type from the service's own origin. Each such request carries one `Kynes-Operator` header naming the operator the page shows. A missing or repeated header, or a value that differs from the session's operator, answers 412 `operator-changed` before the handler reads the body or makes any change. The page drops its content and loads the view for the current session.
+  Session endpoints return 401 without a session. An operator sees and changes only their own key and tokens. Every session `POST`, `PUT` and `DELETE` under `/api/` comes from the service's own origin, uses a JSON content type, and carries one `Kynes-Operator` header naming the operator the page shows. A missing or repeated header, or a value that differs from the session's operator, answers 412 `operator-changed` before the handler reads the body or makes any change. The page drops its content and loads the view for the current session. Signing out uses the origin and content type checks and works for whichever session the browser holds.
 
   `GET /api/me` returns the operator's handle, whether they have a keypair, and their public key.
 
@@ -104,6 +104,8 @@ validation-criteria: >-
   A test fails when a route the service serves, or the shape of a request or response, differs from `docs/specifications/http-api.openapi.yml`.
 
   Every public endpoint answers without a session or credentials. Every agent endpoint answers 401 without credentials, with an unknown name, with a wrong secret and with only a session, and stores nothing then. A pickup that is waiting when its client's secret changes answers 401 and no token. No credentials of a client open a session endpoint.
+
+  Every session `POST`, `PUT` and `DELETE` under `/api/` answers 412 and changes nothing when the `Kynes-Operator` header is missing, repeated or different from the session's operator.
 
   No response to an agent holds a private key or a personal template, and the response to a submission that names one holds none of its content. Terms copied from it reach the submitter only in what its owner approved. The only response to an agent that holds a token string or the content of a request or voucher is a pickup with the right pickup secret.
 

@@ -12,9 +12,11 @@ pub mod sign_in;
 use std::fmt;
 use std::sync::Arc;
 
-use axum::extract::FromRequestParts;
+use axum::extract::{FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, header};
+use axum::middleware::Next;
+use axum::response::Response;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reqwest::Url;
@@ -206,21 +208,32 @@ impl FromRequestParts<Arc<Service>> for Operator {
     }
 }
 
-/// The signed-in operator's handle, for a request that changes state. Besides the session, the request must come from the service's own origin (403 `cross-origin`) with a JSON body (415 `not-json`).
+/// The session operator that [`require_page_operator`] compared with the page's header. The layer reads the cookie once and the handler takes this identity from the request extensions.
 #[derive(Clone)]
 pub struct Changing(pub String);
 
 impl FromRequestParts<Arc<Service>> for Changing {
     type Rejection = ApiError;
 
-    async fn from_request_parts(parts: &mut Parts, service: &Arc<Service>) -> Result<Self, ApiError> {
-        if let Some(changing) = parts.extensions.get::<Changing>() {
-            return Ok(changing.clone());
-        }
-        let Operator(operator) = Operator::from_request_parts(parts, service).await?;
-        check_change(&parts.method, &parts.headers, service.sessions().origin())?;
-        Ok(Changing(operator))
+    async fn from_request_parts(parts: &mut Parts, _service: &Arc<Service>) -> Result<Self, ApiError> {
+        parts.extensions.get::<Changing>().cloned().ok_or_else(|| ApiError::internal("Missing page operator check."))
     }
+}
+
+/// Checks the origin, content type and page operator before a session handler reads the body.
+pub(super) async fn require_page_operator(
+    State(service): State<Arc<Service>>,
+    Operator(operator): Operator,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    check_change(request.method(), request.headers(), service.sessions().origin())?;
+    let mut named = request.headers().get_all("kynes-operator").iter();
+    if named.next().map(HeaderValue::as_bytes) != Some(operator.as_bytes()) || named.next().is_some() {
+        return Err(ApiError::operator_changed());
+    }
+    request.extensions_mut().insert(Changing(operator));
+    Ok(next.run(request).await)
 }
 
 /// Refuses a request that is not a GET unless it comes from `origin` with a JSON content type.

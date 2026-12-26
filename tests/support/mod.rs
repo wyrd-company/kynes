@@ -49,6 +49,14 @@ impl OpenApi {
         self.paths().keys().cloned().collect()
     }
 
+    /// Whether this operation lists the named shared parameter.
+    pub fn has_parameter(&self, method: &str, path: &str, parameter: &str) -> bool {
+        let reference = format!("#/components/parameters/{parameter}");
+        self.paths()[path][method.to_ascii_lowercase()]["parameters"]
+            .as_array()
+            .is_some_and(|parameters| parameters.iter().any(|parameter| parameter["$ref"] == reference))
+    }
+
     /// The operations marked with the `session` security scheme.
     pub fn session_endpoints(&self) -> BTreeSet<String> {
         self.secured_endpoints("session")

@@ -678,10 +678,11 @@ fn http_api() -> String {
          need no credentials: `kynes verify` and `kynes attenuate` read operators' public keys and the revoked list from them, and any \
          other client may too. The agent endpoints take a [client's credentials](configuration.md#client-credentials), and `kynes request`, \
          `kynes collect` and `kynes templates` use them. The other endpoints serve the web interface for a signed-in operator, whose session is the \
-         `kynes_session` cookie that signing in sets; a request that changes state is accepted only from the service's own origin, with \
-         `Content-Type: application/json`.\n\nEvery error is a JSON object with a `code` that names the kind of error and a `message` a \
-         person can act on. The OpenAPI document, [`http-api.openapi.yml`](schemas/http-api.openapi.yml), defines every request and \
-         response.\n",
+         `kynes_session` cookie that signing in sets. Every session `POST`, `PUT` and `DELETE` under `/api/` comes from the service's own \
+         origin and sends `Content-Type: application/json` and one `Kynes-Operator` header matching the session's operator. Signing out \
+         uses the origin and content type checks and works for whichever session the browser holds.\n\nEvery error is a JSON object \
+         with a `code` that names the kind of error and a `message` a person can act on. The OpenAPI document, \
+         [`http-api.openapi.yml`](schemas/http-api.openapi.yml), defines every request and response.\n",
     );
     let tags = root["tags"].as_array().unwrap();
     for tag in tags {
