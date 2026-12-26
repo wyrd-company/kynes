@@ -113,7 +113,7 @@ function Changed({ difference }: { difference: Difference }) {
 }
 
 function ListChanged<Item>({
-  change: { removed, added, reordered, previousOrder },
+  change: { removed, added, reordered },
   show,
 }: {
   change: ListChange<Item>;
@@ -129,11 +129,6 @@ function ListChanged<Item>({
       {added.length > 0 && (
         <Side change="added" word="Added">
           {show(added)}
-        </Side>
-      )}
-      {previousOrder && (
-        <Side change="other" word="Current order">
-          {show(previousOrder)}
         </Side>
       )}
       {reordered && (
