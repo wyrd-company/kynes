@@ -67,7 +67,7 @@ interface Written {
  * Lets a view hand its token form to the template editor, which takes the form's place until the template is saved or left. The token form is then as
  * it was, with its preview and what Undo restores, and what was written for the template is there again for as long as it comes from the same token.
  */
-export function useSaveAsTemplate(back: string) {
+export function useSaveAsTemplate(back: string, onSaved?: () => void) {
   const [left, setLeft] = useState<{ draft: TokenDraft; open: boolean; written: Written | null } | null>(null);
   return {
     /** What the token form held when it was left. */
@@ -80,7 +80,10 @@ export function useSaveAsTemplate(back: string) {
         form={left.draft.form}
         written={left.written}
         back={back}
-        onDone={(written) => setLeft({ draft: left.draft, open: false, written })}
+        onDone={(written) => {
+          if (written === null) onSaved?.();
+          setLeft({ draft: left.draft, open: false, written });
+        }}
       />
     ) : null,
   };

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { CLIENT, submitRequest } from "./agent";
 import { checkView } from "./check";
 import { CONTENT, call, comeBack, createTemplate, signedIn, signInAs } from "./session";
@@ -8,6 +8,7 @@ const preview = (page: Page) => page.getByRole("button", { name: /^Preview( agai
 const approve = (page: Page) => page.getByRole("button", { name: "Approve voucher", exact: true });
 const maxTokens = (page: Page) => page.getByRole("textbox", { name: /^Most tokens it yields/ });
 const grants = [{ name: "merge", value: "example/release", delegable: false }];
+const templateNameFor = (label: string) => label.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 
 async function proposed(page: Page, terms: object, requester = "release-coordinator") {
   const text = `kynes-voucher.${randomBytes(32).toString("base64url")}`;
@@ -29,18 +30,18 @@ async function requestForDraft(page: Page, kind: "voucher" | "token" | "template
   const body =
     kind === "token"
       ? { kind, label, subject, grants }
-      : { ...CONTENT, kind, label, name: "other-operator-proposal", "requested-by": subject };
+      : { ...CONTENT, kind, label, name: templateNameFor(label), "requested-by": subject };
   const response = await submitRequest(page.request, new URL(page.url()).origin, body);
   expect(response.status()).toBe(201);
   return (await response.json()).id as string;
 }
 
-async function checked(page: Page, name: string) {
+async function checked(page: Page, name: string, mask: Locator[] = []) {
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   if (viewport) await page.setViewportSize(viewport);
-  await checkView(page, name);
+  await checkView(page, name, mask);
 }
 
 test("a voucher request shows the requester and the source of fields, and approves the edited terms", async ({
@@ -121,8 +122,8 @@ test("a voucher request shows the requester and the source of fields, and approv
       .filter({ has: page.getByRole("heading", { name: "Voucher preview" }) })
       .getByText("Usable for 24 hours from approval", { exact: true }),
   ).toBeVisible();
-  await expect(page.getByText(/^Approval lets the requester collect the voucher immediately/)).toContainText(
-    "you can cancel the voucher at any time",
+  await expect(page.getByText(/^Once you approve, the requester can collect the voucher at once/)).toContainText(
+    "You can cancel the voucher at any time.",
   );
   await checked(page, "request-voucher-preview");
   const decision = page.waitForResponse((response) => response.url().endsWith(`/requests/${id}/approve`));
@@ -257,7 +258,7 @@ test("decisions by another operator close old voucher, token and template review
       }
       await decideElsewhere(passive);
       await comeBack(page);
-      await expect(page.getByRole("alert")).toContainText("This request has already been decided.");
+      await expect(page.getByRole("alert")).toContainText("Another operator has decided this request.");
       await expect(page.getByRole("alert")).toContainText(label);
       await expect(page.getByRole("alert").locator("[data-slot=alert-title]")).toHaveCSS("-webkit-line-clamp", "none");
       await expect(page.getByRole("alert")).toBeFocused();
@@ -271,7 +272,7 @@ test("decisions by another operator close old voucher, token and template review
       await expect(confirm).toBeVisible();
       await decideElsewhere(active);
       await confirm.click();
-      await expect(page.getByRole("alert")).toContainText("This request has already been decided.");
+      await expect(page.getByRole("alert")).toContainText("Another operator has decided this request.");
       await expect(page.getByRole("alert")).toContainText(label);
       await expect(page.getByRole("alert")).toBeFocused();
       await expect(page.getByRole("button", { name: /Deny request|Approve|Preview|Check request again/ })).toHaveCount(
@@ -285,66 +286,117 @@ test("decisions by another operator close old voucher, token and template review
   }
 });
 
-for (const otherTab of ["colleague", "same-operator"] as const) {
-  test(`request and template drafts survive a decision in a ${otherTab} tab`, async ({ browser, baseURL }) => {
-    test.setTimeout(150_000);
-    const operator = `request-draft-${otherTab}`;
-    const viewer = await signedIn(browser, baseURL ?? "", operator);
-    const colleague =
-      otherTab === "colleague" ? await signedIn(browser, baseURL ?? "", "request-draft-colleague-decider") : undefined;
-    const other = colleague?.page ?? (await viewer.context.newPage());
-    const page = viewer.page;
-    try {
-      for (const kind of ["voucher", "token", "template"] as const) {
-        const label = `Draft trial ${kind}`;
-        const id = await requestForDraft(page, kind, label);
-        await page.goto(`/requests/${id}`);
-        const draft = `Half-written ${kind}`;
-        const field = page.getByRole("textbox", { name: /^Label/ });
-        await field.fill(draft);
-        const name = `kept-${kind}`;
-        const templateLabel = `Independent ${kind} draft`;
-        if (kind !== "template") {
-          await page.getByRole("button", { name: "Save as template" }).click();
-          await page.getByRole("textbox", { name: "Name", exact: true }).fill(name);
-          await field.fill(templateLabel);
+const draftDecisions = ["approve-here", "deny-here", "same-operator", "colleague"] as const;
+
+for (const decision of draftDecisions) {
+  for (const changed of [false, true]) {
+    const caseName = `${decision}-${changed ? "changed" : "unchanged"}`;
+    test(`draft table: ${caseName} for token, voucher and template requests`, async ({ browser, baseURL }) => {
+      test.setTimeout(150_000);
+      const operator = `matrix-${caseName}`;
+      const viewer = await signedIn(browser, baseURL ?? "", operator);
+      const colleague =
+        decision === "colleague" ? await signedIn(browser, baseURL ?? "", `matrix-peer-${caseName}`) : undefined;
+      const other = colleague?.page ?? (await viewer.context.newPage());
+      const page = viewer.page;
+      const elsewhere = decision === "same-operator" || decision === "colleague";
+      const keepDraft = elsewhere && changed;
+      try {
+        if (decision === "approve-here") await call(page, "POST", "/api/key");
+        for (const kind of ["voucher", "token", "template"] as const) {
+          const label = `Draft table ${caseName} ${kind}`;
+          const id = await requestForDraft(page, kind, label);
+          await page.goto(`/requests/${id}`);
+          const written = `Half-written ${kind}`;
+          const field = page.getByRole("textbox", { name: /^Label/ });
+          await expect(field).toHaveValue(label);
+          if (changed) await field.fill(written);
+          else if (decision === "same-operator") {
+            await field.fill(written);
+            await field.fill(label);
+          }
+          await expect(page.getByText("Unsaved changes", { exact: true })).toHaveCount(0);
+          const independent = keepDraft && kind !== "template";
+          const name = `kept-${kind}`;
+          const templateLabel = `Independent ${kind} draft`;
+          if (independent) {
+            await page.getByRole("button", { name: "Save as template" }).click();
+            await page.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+            await field.fill(templateLabel);
+          }
+          if (elsewhere) {
+            await other.goto(`/requests/${id}`);
+            await call(other, "POST", `/api/requests/${id}/deny`);
+            await comeBack(page);
+          } else if (decision === "deny-here") {
+            await page.getByRole("button", { name: "Deny request" }).click();
+            await page.getByRole("alertdialog").getByRole("button", { name: "Deny request" }).click();
+          } else {
+            if (kind !== "template") await preview(page).click();
+            const approveLabel = {
+              voucher: "Approve voucher",
+              token: "Approve and sign token",
+              template: "Approve and create",
+            }[kind];
+            await page.getByRole("button", { name: approveLabel, exact: true }).click();
+          }
+
+          if (independent) {
+            await expect(page.getByRole("heading", { name: "Save as template" })).toBeVisible();
+            await expect(field).toHaveValue(templateLabel);
+            await expect(page.getByRole("button", { name: "Save template", exact: true })).toBeEnabled();
+            await page.getByRole("button", { name: "Back to the request" }).click();
+          }
+          if (colleague) {
+            await expect(page.getByRole("alert")).toContainText("Another operator has decided this request.");
+            await expect(page.getByRole("alert")).toContainText(label);
+          } else if (decision !== "approve-here") {
+            await expect(page.getByText(new RegExp(`Denied by ${operator}`))).toBeVisible();
+          } else if (kind === "token") {
+            await expect(page.getByRole("heading", { name: "Token signed" })).toBeVisible();
+          } else if (kind === "voucher") {
+            await expect(page.getByRole("heading", { name: "Voucher approved" })).toBeVisible();
+          } else {
+            await expect(page.getByText(/Saved revision 1 of/)).toBeVisible();
+          }
+          await expect(page.getByRole("button", { name: /Approve|Deny request|Preview/ })).toHaveCount(0);
+          await expect(page.getByRole("heading", { name: "Your draft" })).toHaveCount(keepDraft ? 1 : 0);
+          await expect(page.getByText("Unsaved changes", { exact: true })).toHaveCount(keepDraft ? 1 : 0);
+          if (keepDraft) await expect(field).toHaveValue(written);
+          else await expect(page.getByRole("textbox")).toHaveCount(0);
+          await checked(page, `draft-table-${kind}-${caseName}`, [page.getByTestId("signed-token")]);
+
+          if (keepDraft) {
+            await page.getByRole("button", { name: "Save as template" }).click();
+            const nameField = page.getByRole("textbox", { name: "Name", exact: true });
+            if (independent) {
+              await expect(nameField).toHaveValue(name);
+              await expect(field).toHaveValue(templateLabel);
+            } else {
+              await expect(field).toHaveValue(written);
+              await nameField.fill(name);
+            }
+            await page.getByRole("button", { name: "Save template", exact: true }).click();
+            await expect(page.getByRole("heading", { name: "Save as template" })).toHaveCount(0);
+            await expect(page.getByRole("heading", { name: "Your draft" })).toHaveCount(0);
+            const { templates } = await call(page, "GET", "/api/templates");
+            const saved = templates.find((template: { name: string }) => template.name === name);
+            expect(saved?.label).toBe(independent ? templateLabel : written);
+            await call(page, "DELETE", `/api/templates/${saved.id}`);
+          }
+          if (decision === "approve-here" && kind === "template") {
+            const { templates } = await call(page, "GET", "/api/templates");
+            const saved = templates.find((template: { name: string }) => template.name === templateNameFor(label));
+            expect(saved?.label).toBe(changed ? written : label);
+            await call(page, "DELETE", `/api/templates/${saved.id}`);
+          }
         }
-        await other.goto(`/requests/${id}`);
-        await call(other, "POST", `/api/requests/${id}/deny`);
-        await comeBack(page);
-        if (kind !== "template") {
-          await expect(page.getByRole("heading", { name: "Save as template" })).toBeVisible();
-          await expect(field).toHaveValue(templateLabel);
-          await expect(page.getByRole("button", { name: "Save template", exact: true })).toBeEnabled();
-          if (otherTab === "colleague") await checked(page, `request-${kind}-independent-template`);
-          await page.getByRole("button", { name: "Back to the request" }).click();
-        }
-        await expect(field).toHaveValue(draft);
-        await expect(page.getByRole("button", { name: /Approve|Deny request|Preview/ })).toHaveCount(0);
-        if (colleague) {
-          await expect(page.getByRole("alert")).toContainText("This request has already been decided.");
-          await expect(page.getByRole("alert")).toContainText(label);
-        } else {
-          await expect(page.getByText(new RegExp(`Denied by ${operator}`))).toBeVisible();
-        }
-        await checked(page, `request-${kind}-draft-after-${otherTab}-decision`);
-        if (kind !== "template") {
-          await page.getByRole("button", { name: "Save as template" }).click();
-          await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(name);
-          await expect(field).toHaveValue(templateLabel);
-          await page.getByRole("button", { name: "Save template", exact: true }).click();
-          await expect(page.getByRole("heading", { name: "Save as template" })).toHaveCount(0);
-          const { templates } = await call(page, "GET", "/api/templates");
-          const saved = templates.find((template: { name: string }) => template.name === name);
-          expect(saved?.label).toBe(templateLabel);
-          await call(page, "DELETE", `/api/templates/${saved.id}`);
-        }
+      } finally {
+        await viewer.context.close();
+        await colleague?.context.close();
       }
-    } finally {
-      await viewer.context.close();
-      await colleague?.context.close();
-    }
-  });
+    });
+  }
 }
 
 test("another operator signing in clears the drafts from all three request kinds", async ({ browser, baseURL }) => {
@@ -392,9 +444,99 @@ test("a read that finds a pending request clears its earlier conflict and restor
   await expect(page.getByRole("button", { name: "Deny request" })).toHaveCount(0);
   await page.unroute(details);
   await comeBack(page);
-  await expect(page.getByText("This request has already been decided.")).toHaveCount(0);
+  await expect(page.getByRole("alert").filter({ hasText: "Pending again" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Deny request" })).toBeEnabled();
   await expect(field).toHaveValue("Still writing");
+});
+
+test("a lost approval answer leaves no error after the request is read again", async ({ page }) => {
+  test.setTimeout(90_000);
+  await signInAs(page, "request-draft-missing-answer");
+  await call(page, "POST", "/api/key");
+  for (const kind of ["voucher", "token", "template"] as const) {
+    const label = `Lost approval ${kind}`;
+    const id = await requestForDraft(page, kind, label);
+    await page.goto(`/requests/${id}`);
+    await page.getByRole("textbox", { name: /^Label/ }).fill(`Edited ${label}`);
+    if (kind !== "template") await preview(page).click();
+    const path = new RegExp(`/api/requests/${id}$`);
+    const approval = new RegExp(`/api/requests/${id}/approve$`);
+    await page.route(path, (route) => route.fulfill({ status: 503, json: { code: "storage-unavailable" } }));
+    await page.route(approval, async (route) => {
+      expect((await route.fetch()).status()).toBe(201);
+      await route.abort();
+    });
+    const approveLabel = {
+      voucher: "Approve voucher",
+      token: "Approve and sign token",
+      template: "Approve and create",
+    }[kind];
+    await page.getByRole("button", { name: approveLabel, exact: true }).click();
+    const lost = page.getByText(/Kynes could not (be reached|confirm the decision)/);
+    await expect(lost).toBeVisible({ timeout: 12_000 });
+    await page.unroute(path);
+    await page.unroute(approval);
+    await comeBack(page);
+    await expect(page.getByText("Approved", { exact: true })).toBeVisible();
+    await expect(lost).toHaveCount(0);
+    await expect(page.getByText(/The (token was not signed|template was not saved)/)).toHaveCount(0);
+    if (kind === "template") {
+      const { templates } = await call(page, "GET", "/api/templates");
+      const saved = templates.find((template: { name: string }) => template.name === templateNameFor(label));
+      await call(page, "DELETE", `/api/templates/${saved.id}`);
+    }
+  }
+});
+
+test("a signed token remains mentioned through a failed read and leaves no draft after another tab stores it", async ({
+  page,
+  context,
+}) => {
+  await signInAs(page, "request-draft-signed-and-held");
+  await call(page, "POST", "/api/key");
+  const id = await requestForDraft(page, "token", "Held token");
+  await page.goto(`/requests/${id}`);
+  await page.getByRole("textbox", { name: "Label", exact: true }).fill("Edited held token");
+  await page.getByRole("button", { name: "Remove grant 1", exact: true }).click();
+  await preview(page).click();
+  await page.request.get("/dev/storing?works=false");
+  try {
+    const details = new RegExp(`/api/requests/${id}$`);
+    await page.route(details, (route) => route.fulfill({ status: 503, json: { code: "storage-unavailable" } }));
+    await page.getByRole("button", { name: "Approve and sign token" }).click();
+    await expect(page.getByText("The token is signed but not stored")).toBeVisible();
+    await expect(page.getByRole("button", { name: /Preview|Deny request/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Store the token" })).toHaveCount(0);
+    await checked(page, "draft-table-token-signed-request-unreadable");
+    await page.unroute(details);
+    await page.route(details, (route) =>
+      route.fulfill({ status: 404, json: { code: "not-found", message: "There is no request with that id." } }),
+    );
+    const missing = page.waitForResponse(
+      (response) => response.url().endsWith(`/api/requests/${id}`) && response.status() === 404,
+    );
+    await page.getByRole("button", { name: "Try again" }).click();
+    await missing;
+    await expect(page.getByText("The token is signed but not stored")).toBeVisible();
+    await page.unroute(details);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(page.getByRole("button", { name: "Store the token" })).toBeVisible();
+    await expect(page.getByText("The token is signed but not stored")).toBeVisible();
+    const other = await context.newPage();
+    await other.goto(`/requests/${id}`);
+    await other.request.get("/dev/storing?works=true");
+    await other.getByRole("button", { name: "Store the token" }).click();
+    await expect(other.getByRole("heading", { name: "Token signed" })).toBeVisible();
+    await comeBack(page);
+    await expect(page.getByText("Approved", { exact: true })).toBeVisible();
+    await expect(page.getByText("Edited held token", { exact: true })).toBeVisible();
+    await expect(page.getByText("The token is signed but not stored")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Your draft" })).toHaveCount(0);
+    await expect(page.getByRole("textbox")).toHaveCount(0);
+    await other.close();
+  } finally {
+    await page.request.get("/dev/storing?works=true");
+  }
 });
 
 test("checking again after a lost voucher decision closes the review when the request is gone", async ({
@@ -421,7 +563,7 @@ test("checking again after a lost voucher decision closes the review when the re
     await call(colleague.page, "POST", `/api/requests/${id}/deny`);
     await page.unroute(pattern);
     await check.click();
-    await expect(page.getByRole("alert")).toContainText("This request has already been decided.");
+    await expect(page.getByRole("alert")).toContainText("Another operator has decided this request.");
     await expect(page.getByRole("alert")).toContainText("Lost answer");
     await expect(page.getByRole("alert")).toBeFocused();
     await expect(page.getByRole("button", { name: /Deny request|Approve|Preview|Check request again/ })).toHaveCount(0);
