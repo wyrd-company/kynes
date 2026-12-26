@@ -24,7 +24,7 @@ export function VisibleText({
         "mark" in part ? (
           <span key={part.at} title={`${part.name} (${part.mark})`}>
             {part.shown}
-            <span className="bg-mark-muted text-mark mx-px rounded-sm border border-current/40 px-1 font-mono text-[0.8em] whitespace-nowrap">
+            <span className="bg-mark-muted text-mark mx-px rounded-sm border border-current/40 px-1 font-mono text-sm whitespace-nowrap">
               {part.mark}
               <span className="sr-only"> ({part.name})</span>
             </span>
