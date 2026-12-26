@@ -48,6 +48,8 @@ export function DenyButton({
         </AlertDialogTrigger>
         <AlertDialogContent
           onCloseAutoFocus={(event) => {
+            if (!confirmed.current) return;
+            confirmed.current = false;
             // A fast refusal can arrive before the confirmation dialog finishes closing.
             const notice = action.current?.querySelector<HTMLElement>('[role="alert"]');
             if (!notice) return;

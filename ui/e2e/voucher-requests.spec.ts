@@ -532,6 +532,13 @@ for (const kind of kinds) {
         await comeBack(page);
         await expect(failure).toBeVisible();
         if (status === 503) await checked(page, `request-outcome-${kind}-${action}-failed-pending`);
+        if (action === "deny" && status === 422) {
+          const deny = page.getByRole("button", { name: "Deny request", exact: true });
+          await deny.click();
+          await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+          await expect(deny).toBeFocused();
+          await expect(failure).toBeVisible();
+        }
         await page.unroute(endpoint);
       }
     }
@@ -657,6 +664,29 @@ for (const kind of ["token", "voucher"] as const) {
     }
   });
 }
+
+test("request outcomes: a local approval keeps an independently written template", async ({ page }) => {
+  await signInAs(page, "request-approved-with-independent-template");
+  await call(page, "POST", "/api/key");
+  for (const kind of ["token", "voucher"] as const) {
+    const id = await requestForDraft(page, kind, `Approve ${kind} here`);
+    await page.goto(`/requests/${id}`);
+    await page.getByRole("button", { name: "Save as template" }).click();
+    const name = page.getByRole("textbox", { name: "Name", exact: true });
+    await name.fill(`after-local-${kind}`);
+    await page.getByRole("button", { name: "Back to the request" }).click();
+    await pressDecision(page, kind, "approve");
+    await expect(
+      page.getByRole("heading", { name: kind === "token" ? "Token signed" : "Voucher approved" }),
+    ).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Your draft" })).toHaveCount(0);
+    await checked(page, `request-outcome-${kind}-approved-with-independent-template`, [
+      page.getByTestId("signed-token"),
+    ]);
+    await page.getByRole("button", { name: "Save as template" }).click();
+    await expect(name).toHaveValue(`after-local-${kind}`);
+  }
+});
 
 test("request outcomes: returning to the original terms after saving a template leaves no request draft", async ({
   page,
