@@ -1719,6 +1719,41 @@ mod tests {
         assert_eq!(voucher.unwrap().max_tokens, Some(1));
     }
 
+    #[tokio::test]
+    async fn dropping_denial_still_wakes_the_collector_when_the_decision_is_stored() {
+        use std::future::Future;
+        use std::task::{Context, Waker};
+
+        let state_dir = tempfile::tempdir().unwrap();
+        let service = Arc::new(service(state_dir.path()).await);
+        let pickup_hash = PickupHash::of("test pickup secret").0;
+        let body = json!({
+            "kind": "voucher", "pickup-hash": pickup_hash, "voucher-hash": "a".repeat(64),
+            "label": "Release", "requested-by": { "kind": "other", "id": "requester" }
+        });
+        let request =
+            Request::builder().header(header::CONTENT_TYPE, "application/json").body(axum::body::Body::from(body.to_string())).unwrap();
+        let result = submit_request(State(service.clone()), Extension(Client("workspace".to_owned())), request).await.unwrap();
+        assert_eq!(result.status(), StatusCode::CREATED);
+        let reply: Value = serde_json::from_slice(&axum::body::to_bytes(result.into_body(), 4096).await.unwrap()).unwrap();
+        let id = reply["id"].as_str().unwrap().to_owned();
+        let mut progress = service.progress();
+
+        // Poll once to start the decision on the single-threaded runtime, then drop the handler before it can read the result.
+        {
+            let mut denial =
+                std::pin::pin!(deny_request(State(service.clone()), Changing("alice".to_owned()), Segment(id.clone()), NoInput));
+            assert!(denial.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+        }
+        tokio::time::timeout(Duration::from_secs(5), progress.changed())
+            .await
+            .expect("the denied request did not wake the collector")
+            .unwrap();
+        let (request, _, voucher) = service.store().pick_up(&id, &pickup_hash).await.unwrap().unwrap();
+        assert_eq!(request.status, RequestStatus::Denied);
+        assert!(voucher.is_none());
+    }
+
     /// The request was read while its token was being signed, and by the time that is looked at the attempt has ended.
     #[tokio::test]
     async fn a_submission_sent_again_is_answered_by_how_the_request_stands_and_not_by_how_it_was_read() {
