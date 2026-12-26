@@ -416,7 +416,8 @@ export function TokenEditor({
             data-testid="preview"
             className="bg-muted mt-4 rounded-md border p-4 font-mono text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere"
           >
-            <VisibleText text={current.datalog} multiline />
+            {/* The last statement ends its line, which is no part of what it says. */}
+            <VisibleText text={current.datalog.replace(/\n$/, "")} multiline />
           </pre>
           {current.lifetime !== null && (
             <p className="text-muted-foreground mt-2 max-w-prose text-sm">
