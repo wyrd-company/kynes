@@ -1594,6 +1594,10 @@ fn the_time_given_with_timeout_covers_reading_the_voucher() {
         let mut child = start(&[source, &["--wait", "--timeout", "1s"]].concat());
         // The pipe to it stays open until it has ended.
         let stdin = child.stdin.take();
+        while child.try_wait().unwrap().is_none() && started.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = child.kill();
         let output = child.wait_with_output().unwrap();
         drop(stdin);
         assert!((0.9..5.0).contains(&started.elapsed().as_secs_f32()), "{source:?}: {:?}", started.elapsed());
