@@ -222,6 +222,7 @@ export function RequestDetailView({ id }: { id: string }) {
       <VoucherRequestDetail
         key={id}
         entry={entry}
+        conflictMessage={conflictMessage}
         decisionNotice={decisionNotice}
         readNotice={readNotice}
         draft={draft}

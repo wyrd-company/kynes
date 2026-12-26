@@ -245,6 +245,7 @@ test("a decision made elsewhere is read back without acting on the stale preview
   await expect(page.getByRole("alert")).toBeFocused();
   await expect(approve(page)).toHaveCount(0);
   expect((await call(page, "GET", "/api/vouchers?state=all")).vouchers).toEqual([]);
+  await checked(page, "request-outcome-voucher-decided-before-approval");
 });
 
 test("decisions by another operator close old voucher, token and template reviews", async ({ browser, baseURL }) => {

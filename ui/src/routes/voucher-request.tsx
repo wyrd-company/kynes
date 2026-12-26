@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { EyeIcon } from "lucide-react";
+import { CircleAlertIcon, EyeIcon } from "lucide-react";
 import { type FocusEvent, type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { BackLink } from "@/components/back-link";
 import { DenyButton } from "@/components/deny-button";
@@ -15,6 +15,7 @@ import { SourceMark } from "@/components/source-mark";
 import { SteadyLabel } from "@/components/steady-label";
 import { DurationChoice, Hidden, OperatorChoice, rowOrder, TermsRows, useFieldErrors } from "@/components/terms-fields";
 import { DirectiveList, GrantList } from "@/components/token-contents";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { VisibleText } from "@/components/visible-text";
@@ -51,6 +52,7 @@ interface Preview {
 
 export function VoucherRequestDetail({
   entry,
+  conflictMessage,
   decisionNotice,
   readNotice,
   draft,
@@ -60,6 +62,7 @@ export function VoucherRequestDetail({
   clearFailure,
 }: {
   entry: VoucherRequestEntry;
+  conflictMessage: string | null;
   decisionNotice: ReactNode;
   readNotice: ReactNode;
   draft: RequestDraft;
@@ -84,9 +87,11 @@ export function VoucherRequestDetail({
   const inFlight = useRef(false);
   const previewHeading = useRef<HTMLHeadingElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const resultNotice = useRef<HTMLDivElement>(null);
   const { errors, register, show, left, changing } = useFieldErrors();
   const current = preview?.form === form ? preview : undefined;
   const reviewing = entry.status === "pending" && !decisionNotice;
+  const conflict = !decisionNotice && !reviewing ? conflictMessage : null;
   const locked = reviewing && (working !== undefined || Boolean(readNotice));
   const order = [
     "label",
@@ -109,8 +114,10 @@ export function VoucherRequestDetail({
   }, [preview]);
   const editingTemplate = Boolean(asTemplate.editor);
   useEffect(() => {
-    if (!editingTemplate && entry.status !== "pending") heading.current?.focus();
-  }, [entry.status, editingTemplate]);
+    if (editingTemplate || entry.status === "pending") return;
+    const focus = conflict ? resultNotice.current : heading.current;
+    focus?.focus();
+  }, [entry.status, editingTemplate, conflict]);
 
   function update(
     change: Partial<VoucherForm>,
@@ -211,6 +218,13 @@ export function VoucherRequestDetail({
         </PageHeading>
       )}
       {readNotice}
+      {conflict && (
+        <Alert ref={resultNotice} tabIndex={-1} variant="warning" className="mb-6">
+          <CircleAlertIcon aria-hidden />
+          <AlertTitle>Voucher request decision</AlertTitle>
+          <AlertDescription>{conflict}</AlertDescription>
+        </Alert>
+      )}
       <div className="grid min-w-0 gap-6">
         {decisionNotice ? null : reviewing ? (
           <Section title="Proposal">
