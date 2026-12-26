@@ -8,6 +8,7 @@ use std::ops::Range;
 use serde::{Deserialize, Deserializer, Serialize};
 use time::{Duration, OffsetDateTime};
 
+use crate::config::secret::REDACTED;
 use crate::identity::{Identity, Kind};
 use crate::token::{self, Grant, GrantEntry, TokenRequest};
 
@@ -246,13 +247,34 @@ pub const VOUCHER_SECRET_LENGTH: usize = 43;
 const TELLING_LENGTH: usize = 22;
 
 /// Where `text` holds the text of a voucher, or as much of one as could be completed by guessing. Whatever keeps a voucher out of a place asks this.
+///
+/// What a voucher starts with has the characters of a secret but for its last one, so one voucher can run into the next. Such a run is one place, up to the end of the last secret in it.
 pub fn find_voucher(text: &str) -> Option<Range<usize>> {
     let in_a_secret = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
-    text.match_indices(VOUCHER_PREFIX).find_map(|(at, _)| {
+    let mut place: Option<Range<usize>> = None;
+    for (at, _) in text.match_indices(VOUCHER_PREFIX) {
         let secret = at + VOUCHER_PREFIX.len();
-        let length = text.as_bytes()[secret..].iter().take_while(|byte| in_a_secret(byte)).count();
-        (length >= TELLING_LENGTH).then_some(at..secret + length)
-    })
+        let end = secret + text.as_bytes()[secret..].iter().take_while(|byte| in_a_secret(byte)).count();
+        match &mut place {
+            Some(place) if at < place.end => place.end = end,
+            Some(_) => break,
+            None if end - secret >= TELLING_LENGTH => place = Some(at..end),
+            None => {}
+        }
+    }
+    place
+}
+
+/// `text` without the secret of any voucher in it, for whatever is printed or logged.
+pub fn without_vouchers(text: &str) -> String {
+    let (mut shown, mut rest) = (String::new(), text);
+    while let Some(voucher) = find_voucher(rest) {
+        shown.push_str(&rest[..voucher.start]);
+        shown.push_str(VOUCHER_PREFIX);
+        shown.push_str(REDACTED);
+        rest = &rest[voucher.end..];
+    }
+    shown + rest
 }
 
 impl Limits {
@@ -539,6 +561,11 @@ mod tests {
             (format!("use '{voucher}' please"), Some(5..62)),
             (format!("kynes-voucher.kynes-voucher.{secret}"), Some(14..71)),
             (format!("kynes-voucher.{secret}more"), Some(0..61)),
+            // One that runs into another, which may be cut short, is one place with it. One after it is not.
+            (format!("{voucher}{voucher} and {voucher}"), Some(0..114)),
+            (format!("{}{voucher}", &voucher[..14 + 22]), Some(0..93)),
+            (format!("{voucher}{}", &voucher[..14 + 5]), Some(0..76)),
+            (format!("{}{voucher}", &voucher[..14 + 5]), Some(19..76)),
             // Cut short, for as long as the rest could be guessed.
             (voucher[..14 + 42].to_owned(), Some(0..56)),
             (voucher[..14 + 22].to_owned(), Some(0..36)),
@@ -552,6 +579,73 @@ mod tests {
         ] {
             assert_eq!(find_voucher(&text), found, "{text}");
         }
+    }
+
+    #[test]
+    fn a_message_keeps_everything_but_the_secret() {
+        let secret = &"Ab3-_".repeat(9)[..43];
+        for (said, shown) in [
+            ("no voucher here".to_owned(), "no voucher here"),
+            (format!("'kynes-voucher.{secret}' is not it"), "'kynes-voucher.<redacted>' is not it"),
+            (
+                format!("{{\"a\":\"kynes-voucher.{secret}\",\"b\":\"kynes-voucher.{secret}\"}}"),
+                "{\"a\":\"kynes-voucher.<redacted>\",\"b\":\"kynes-voucher.<redacted>\"}",
+            ),
+            (format!("kynes-voucher.{secret}kynes-voucher.{secret}."), "kynes-voucher.<redacted>."),
+            ("cannot read kynes-voucher.txt".to_owned(), "cannot read kynes-voucher.txt"),
+            ("one is `kynes-voucher.` and more".to_owned(), "one is `kynes-voucher.` and more"),
+        ] {
+            assert_eq!(without_vouchers(&said), shown);
+        }
+    }
+
+    /// Every text of up to five parts: what a voucher starts with, whole and in part, secrets whole and cut short, and what can stand between them. Each secret is its own, so whatever is left of one shows which it was.
+    #[test]
+    fn nothing_that_is_left_of_a_text_holds_a_voucher_or_the_secret_of_one() {
+        const PARTS: usize = 8;
+        let part = |kind: usize, place: usize| {
+            let own = ["0Aa_", "1Bb-", "2Cc_", "3Dd-", "4Ee_"][place].repeat(11);
+            match kind {
+                0 => VOUCHER_PREFIX.to_owned(),
+                1 => VOUCHER_PREFIX[..VOUCHER_PREFIX.len() - 1].to_owned(),
+                2 => own[..43].to_owned(),
+                3 => own[..TELLING_LENGTH].to_owned(),
+                4 => own[..TELLING_LENGTH - 1].to_owned(),
+                5 => " ".to_owned(),
+                6 => ".".to_owned(),
+                _ => REDACTED.to_owned(),
+            }
+        };
+        let mut hid = 0;
+        for length in 1..=5 {
+            for number in 0..PARTS.pow(length) {
+                let kinds: Vec<usize> = (0..length).map(|place| number / PARTS.pow(place) % PARTS).collect();
+                let parts: Vec<String> = kinds.iter().enumerate().map(|(place, kind)| part(*kind, place)).collect();
+                let text = parts.concat();
+                let left = without_vouchers(&text);
+                assert_eq!(find_voucher(&left), None, "{text}: {left}");
+                // Whichever secret follows what a voucher starts with, at once or after other characters of a secret, is gone when they are enough together.
+                let mut run: Option<Vec<usize>> = None;
+                for place in 0..=parts.len() {
+                    let goes_on = kinds.get(place).is_some_and(|kind| (1..=4).contains(kind));
+                    if goes_on {
+                        run.iter_mut().for_each(|run| run.push(place));
+                        continue;
+                    }
+                    let ended = run.take().unwrap_or_default();
+                    if ended.iter().map(|place| parts[*place].len()).sum::<usize>() >= TELLING_LENGTH {
+                        for secret in ended.into_iter().filter(|place| kinds[*place] != 1) {
+                            assert!(!left.contains(&parts[secret]), "{text}: {left}");
+                            hid += 1;
+                        }
+                    }
+                    // A part of what a voucher starts with and a dot make a whole one.
+                    let whole = kinds.get(place) == Some(&0) || (kinds.get(place) == Some(&6) && place > 0 && kinds[place - 1] == 1);
+                    run = whole.then(Vec::new);
+                }
+            }
+        }
+        assert!(hid > 5_000, "{hid}");
     }
 
     #[test]

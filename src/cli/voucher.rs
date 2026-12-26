@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::holder::{Stop, usage};
 use super::output::say;
-use crate::config::secret::{REDACTED, SecretString};
+use crate::config::secret::SecretString;
 use crate::server::terms::{VOUCHER_PREFIX, VOUCHER_SECRET_LENGTH, find_voucher};
 
 /// The environment variable that carries a voucher. A flag wins over it.
@@ -85,18 +85,6 @@ pub(super) fn secret_of(text: &str) -> Option<&str> {
     text.strip_prefix(VOUCHER_PREFIX).filter(|secret| whole && secret.len() == VOUCHER_SECRET_LENGTH)
 }
 
-/// `text` without the secret of any voucher in it.
-pub(crate) fn redacted(text: &str) -> String {
-    let (mut shown, mut rest) = (String::new(), text);
-    while let Some(voucher) = find_voucher(rest) {
-        shown.push_str(&rest[..voucher.start]);
-        shown.push_str(VOUCHER_PREFIX);
-        shown.push_str(REDACTED);
-        rest = &rest[voucher.end..];
-    }
-    shown + rest
-}
-
 /// Whether `test` holds for any text in `value`, or for any name in it.
 pub(super) fn any_text(value: &Value, test: &impl Fn(&str) -> bool) -> bool {
     match value {
@@ -144,23 +132,6 @@ mod tests {
             format!("kynes-voucher.{} ", &secret[1..]),
         ] {
             assert_eq!(secret_of(&other), None, "{other:?}");
-        }
-    }
-
-    #[test]
-    fn a_message_keeps_everything_but_the_secret() {
-        let secret = &"Ab3-_".repeat(9)[..43];
-        for (said, shown) in [
-            ("no voucher here".to_owned(), "no voucher here"),
-            (format!("'kynes-voucher.{secret}' is not it"), "'kynes-voucher.<redacted>' is not it"),
-            (
-                format!("{{\"a\":\"kynes-voucher.{secret}\",\"b\":\"kynes-voucher.{secret}\"}}"),
-                "{\"a\":\"kynes-voucher.<redacted>\",\"b\":\"kynes-voucher.<redacted>\"}",
-            ),
-            ("cannot read kynes-voucher.txt".to_owned(), "cannot read kynes-voucher.txt"),
-            ("one is `kynes-voucher.` and more".to_owned(), "one is `kynes-voucher.` and more"),
-        ] {
-            assert_eq!(redacted(&said), shown);
         }
     }
 }

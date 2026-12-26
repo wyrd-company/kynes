@@ -5,17 +5,17 @@
 
 /// Prints a line to standard error.
 macro_rules! say {
-    ($($message:tt)*) => { eprintln!("{}", $crate::cli::voucher::redacted(&format!($($message)*))) };
+    ($($message:tt)*) => { eprintln!("{}", $crate::server::terms::without_vouchers(&format!($($message)*))) };
 }
 
 /// Prints a line to standard output.
 macro_rules! show {
-    ($($message:tt)*) => { println!("{}", $crate::cli::voucher::redacted(&format!($($message)*))) };
+    ($($message:tt)*) => { println!("{}", $crate::server::terms::without_vouchers(&format!($($message)*))) };
 }
 
 /// Prints to standard output, without a line break of its own.
 macro_rules! show_text {
-    ($($message:tt)*) => { print!("{}", $crate::cli::voucher::redacted(&format!($($message)*))) };
+    ($($message:tt)*) => { print!("{}", $crate::server::terms::without_vouchers(&format!($($message)*))) };
 }
 
 pub(super) use {say, show, show_text};
