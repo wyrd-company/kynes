@@ -9,6 +9,7 @@ import { DenyButton } from "@/components/deny-button";
 import { PageHeading, Section } from "@/components/page";
 import { RequestClient } from "@/components/request-client";
 import { RequestDraftHeading } from "@/components/request-draft-heading";
+import { type RequestFailure, RequestFailureNotice } from "@/components/request-failure";
 import { decisionWord, RequestStatusBadge } from "@/components/request-status";
 import { useSaveAsTemplate } from "@/components/save-as-template";
 import { SteadyLabel } from "@/components/steady-label";
@@ -16,9 +17,18 @@ import { PreviewSummary, Signed, TokenEditor } from "@/components/token-editor";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { VisibleText } from "@/components/visible-text";
-import { ApiError, api, describeError, type TokenEntry, type TokenRequest, type TokenRequestEntry } from "@/lib/api";
+import {
+  ApiError,
+  api,
+  describeError,
+  type RequestEntry,
+  type TokenEntry,
+  type TokenRequest,
+  type TokenRequestEntry,
+  UNREACHABLE,
+} from "@/lib/api";
 import { requestQuery, tokenQuery, tokensQuery, useMe } from "@/lib/queries";
-import { useRequestDraft } from "@/lib/request-draft";
+import { matchesToken, useRequestDraft } from "@/lib/request-draft";
 import { useStillHere } from "@/lib/still-here";
 import { formatDateTime } from "@/lib/time";
 import { formFromRequest } from "@/lib/token-form";
@@ -32,7 +42,8 @@ export function RequestDetailView({ id }: { id: string }) {
   const queryClient = useQueryClient();
   const query = useQuery(requestQuery(id));
   const entry = query.data;
-  const draft = useRequestDraft();
+  const draft = useRequestDraft(entry, me.data?.operator, query.dataUpdatedAt);
+  const [failure, setFailure] = useState<RequestFailure>();
   const [signed, setSigned] = useState<TokenEntry | null>(null);
   const [signedHereButUnstored, setSignedHereButUnstored] = useState(false);
   const [conflictMessage, setConflictMessage] = useState<string | null>(null);
@@ -41,18 +52,48 @@ export function RequestDetailView({ id }: { id: string }) {
   const notFound = query.error instanceof ApiError && query.error.status === 404;
   const reviewing = entry?.status === "pending";
   const checkingStorage = signedHereButUnstored && reviewing;
-  const showTokenDraft = (reviewing && !checkingStorage && !notFound) || draft.hasDraft;
   const decisionNotice =
     entry && ((notFound && reviewing) || (conflictMessage && (query.isError || reviewing))) ? (
       <RequestDecisionNotice
         label={entry.requested.label}
         decision={notFound && conflictMessage === "This request has already been decided." ? null : conflictMessage}
+        retry={query.isError && !notFound ? () => query.refetch() : undefined}
       />
     ) : null;
+
+  const readNotice =
+    !decisionNotice && !checkingStorage && reviewing && query.isError ? (
+      failure?.unconfirmed ? (
+        <RequestFailureNotice
+          failure={{
+            ...failure,
+            title: failure.action === "deny" ? "Denial could not be confirmed" : "Approval could not be confirmed",
+            message: "Kynes could not confirm the decision. Check the request again before acting.",
+          }}
+        >
+          <Button variant="outline" onClick={() => query.refetch()}>
+            Check request again
+          </Button>
+        </RequestFailureNotice>
+      ) : (
+        <RequestReadFailure message={describeError(query.error)} retry={() => query.refetch()} />
+      )
+    ) : null;
+  const showTokenDraft = (reviewing && !checkingStorage && !decisionNotice) || draft.hasDraft;
+  const approvalFailure =
+    !decisionNotice && !readNotice && reviewing && failure?.action === "approve" ? (
+      <RequestFailureNotice failure={failure} />
+    ) : null;
+  const denialFailure =
+    !decisionNotice && !readNotice && reviewing && failure?.action === "deny" ? (
+      <RequestFailureNotice failure={failure} />
+    ) : null;
+  const clearFailure = () => setFailure(undefined);
 
   useEffect(() => {
     if (query.isSuccess && query.dataUpdatedAt > 0 && reviewing) {
       setConflictMessage(null);
+      setFailure((previous) => (previous?.unconfirmed ? { ...previous, unconfirmed: false } : previous));
     }
     if (query.isSuccess && entry && !["pending", "issuing"].includes(entry.status)) {
       setSignedHereButUnstored(false);
@@ -60,17 +101,17 @@ export function RequestDetailView({ id }: { id: string }) {
   }, [query.isSuccess, query.dataUpdatedAt, reviewing, entry]);
 
   const deny = useMutation({
-    mutationFn: () => api.denyRequest(id),
+    mutationFn: () => {
+      clearFailure();
+      return api.denyRequest(id);
+    },
     onSuccess: async (updated) => {
       draft.decided();
       setJustDenied(true);
       queryClient.setQueryData(requestQuery(id).queryKey, updated);
       await queryClient.invalidateQueries({ queryKey: ["requests"] });
     },
-    onError: async (error) => {
-      if (error instanceof ApiError && error.code === "request-already-decided") return onDecided(error);
-      toast.error(`The request was not denied. ${describeError(error)}`, { duration: Infinity });
-    },
+    onError: (error) => reportFailure(error, "deny", (found) => found.status === "denied"),
   });
 
   const initialForm = useMemo(
@@ -80,6 +121,7 @@ export function RequestDetailView({ id }: { id: string }) {
 
   /** Approves the request. The same approval sent again stores a token that was signed and could not be stored. */
   async function approve(content: TokenRequest): Promise<TokenEntry> {
+    clearFailure();
     const result = await api.approveRequest(id, content);
     draft.decided();
     queryClient.setQueryData(requestQuery(id).queryKey, result.request);
@@ -95,17 +137,83 @@ export function RequestDetailView({ id }: { id: string }) {
     );
   }
 
-  /** Shows the request as it is now, and says so when someone else decided it. */
-  async function onDecided(error: ApiError) {
-    if (error.code === "request-already-decided") setConflictMessage(error.message);
-    if (error.code === "token-not-stored") {
+  async function reportFailure(
+    error: unknown,
+    action: RequestFailure["action"],
+    matches?: (found: RequestEntry) => boolean,
+  ) {
+    const title =
+      action === "deny"
+        ? "The request was not denied"
+        : entry?.kind === "token"
+          ? "The token was not signed"
+          : entry?.kind === "template"
+            ? "The template was not saved"
+            : "The voucher was not approved";
+    const message = describeError(error);
+    if (!here.current) {
+      toast.error(
+        error instanceof ApiError && error.code === "request-already-decided" ? message : `${title}. ${message}`,
+        {
+          duration: Infinity,
+        },
+      );
+      return;
+    }
+    if (error instanceof ApiError && error.code === "token-not-stored") {
       draft.decided();
       setSignedHereButUnstored(true);
+      void queryClient.invalidateQueries({ queryKey: ["requests", "pending"] });
+      await query.refetch();
+      return;
     }
-    await queryClient.invalidateQueries({ queryKey: ["requests"] });
-    const refreshed = await query.refetch();
-    if (refreshed.isSuccess && refreshed.data.status === "pending") setConflictMessage(null);
-    return here.current;
+    if (error instanceof ApiError && error.code === "request-already-decided") {
+      setConflictMessage(error.message);
+      setFailure({ action, title, message: "The decision was not accepted. The request is still pending." });
+      void queryClient.invalidateQueries({ queryKey: ["requests", "pending"] });
+      const refreshed = await query.refetch();
+      if (refreshed.isSuccess && refreshed.data.status === "pending") {
+        setConflictMessage(null);
+      }
+      return;
+    }
+    const uncertain =
+      !(error instanceof ApiError) ||
+      error.status === UNREACHABLE ||
+      error.status >= 500 ||
+      (entry?.kind === "voucher" && [404, 409].includes(error.status));
+    if (uncertain) {
+      if (matches) draft.expect(matches);
+      const refreshed = await query.refetch();
+      if (refreshed.isSuccess && refreshed.data.status !== "pending") {
+        void queryClient.invalidateQueries({ queryKey: ["requests", "pending"] });
+        void queryClient.invalidateQueries({ queryKey: ["requests", "all"] });
+        void queryClient.invalidateQueries({ queryKey: ["vouchers"] });
+        void queryClient.invalidateQueries({ queryKey: ["templates"] });
+        return;
+      }
+      if (refreshed.error instanceof ApiError && refreshed.error.status === 404) return;
+      setFailure({
+        action,
+        title,
+        message: `${message} The request is still pending.`,
+        unconfirmed: refreshed.isError,
+      });
+      return;
+    }
+    setFailure({ action, title, message: `${message} The request is still pending.` });
+  }
+
+  function tokenFailure(error: unknown, sent: TokenRequest) {
+    return reportFailure(
+      error,
+      "approve",
+      (found) =>
+        found.kind === "token" &&
+        found.approved !== null &&
+        ["approved", "issuing", "interrupted"].includes(found.status) &&
+        matchesToken(found.approved, sent),
+    );
   }
 
   if (asTemplate.editor) return asTemplate.editor;
@@ -114,11 +222,13 @@ export function RequestDetailView({ id }: { id: string }) {
       <VoucherRequestDetail
         key={id}
         entry={entry}
-        conflictMessage={conflictMessage}
         decisionNotice={decisionNotice}
+        readNotice={readNotice}
         draft={draft}
-        pendingReadAt={query.isSuccess && reviewing ? query.dataUpdatedAt : 0}
-        onDecided={onDecided}
+        approvalFailure={approvalFailure}
+        denialFailure={denialFailure}
+        onFailure={reportFailure}
+        clearFailure={clearFailure}
       />
     );
 
@@ -130,9 +240,16 @@ export function RequestDetailView({ id }: { id: string }) {
         collected={collected}
         operator={me.data?.operator ?? ""}
         secondaryAction={
-          <Button asChild variant={collected ? "default" : "ghost"} size="sm">
-            <Link to="/requests">Back to requests</Link>
-          </Button>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button asChild variant={collected ? "default" : "ghost"} size="sm">
+              <Link to="/requests">Back to requests</Link>
+            </Button>
+            {asTemplate.hasWritten && (
+              <Button variant="outline" size="sm" onClick={asTemplate.resume}>
+                Save as template
+              </Button>
+            )}
+          </div>
         }
       />
     );
@@ -167,15 +284,19 @@ export function RequestDetailView({ id }: { id: string }) {
           entry={entry}
           conflictMessage={conflictMessage}
           decisionNotice={decisionNotice}
+          readNotice={readNotice}
           draft={draft}
-          requestReadAt={query.dataUpdatedAt}
-          onDecided={onDecided}
+          approvalFailure={approvalFailure}
+          onFailure={reportFailure}
+          clearFailure={clearFailure}
           denyPending={deny.isPending}
           denyButton={
             <DenyButton
               label={"revises" in entry.requested ? entry.requested["source-name"] : entry.requested.name}
               kind="template"
               isPending={deny.isPending}
+              disabled={Boolean(readNotice)}
+              failure={denialFailure}
               onConfirm={() => deny.mutate()}
             />
           }
@@ -210,7 +331,7 @@ export function RequestDetailView({ id }: { id: string }) {
               operator={me.data?.operator ?? ""}
               store={approve}
               onStored={onSigned}
-              onDecided={onDecided}
+              onDecided={(error) => void reportFailure(error, "approve")}
             />
           ) : (
             <DecidedRequest
@@ -220,6 +341,12 @@ export function RequestDetailView({ id }: { id: string }) {
               justDenied={justDenied}
             />
           )}
+          {readNotice}
+          {!showTokenDraft && asTemplate.hasWritten && (
+            <Button variant="outline" onClick={asTemplate.resume}>
+              Save as template
+            </Button>
+          )}
           {initialForm && showTokenDraft && !checkingStorage && (
             <TokenEditor
               key={entry.id}
@@ -227,8 +354,9 @@ export function RequestDetailView({ id }: { id: string }) {
               draft={asTemplate.draft}
               onSaveAsTemplate={asTemplate.onSaveAsTemplate}
               onDraftChange={draft.observe}
-              requestReadAt={query.dataUpdatedAt}
               requestClosed={Boolean(decisionNotice) || !reviewing}
+              approvalFailure={approvalFailure}
+              onPreviewRequest={clearFailure}
               intro={
                 decisionNotice || !reviewing ? (
                   <RequestDraftHeading />
@@ -257,10 +385,16 @@ export function RequestDetailView({ id }: { id: string }) {
               signLabel="Approve and sign token"
               signFn={approve}
               onSigned={onSigned}
-              onDecided={onDecided}
-              locked={deny.isPending}
+              onDecisionFailure={tokenFailure}
+              locked={deny.isPending || Boolean(readNotice)}
               secondaryActions={
-                <DenyButton label={entry.requested.label} isPending={deny.isPending} onConfirm={() => deny.mutate()} />
+                <DenyButton
+                  label={entry.requested.label}
+                  isPending={deny.isPending}
+                  disabled={Boolean(readNotice)}
+                  failure={denialFailure}
+                  onConfirm={() => deny.mutate()}
+                />
               }
             />
           )}
@@ -270,7 +404,32 @@ export function RequestDetailView({ id }: { id: string }) {
   );
 }
 
-function RequestDecisionNotice({ label, decision }: { label: string; decision: string | null }) {
+function RequestReadFailure({ message, retry }: { message: string; retry: () => void }) {
+  const notice = useRef<HTMLDivElement>(null);
+  useEffect(() => notice.current?.focus(), []);
+  return (
+    <Alert ref={notice} tabIndex={-1} variant="destructive" className="mb-6">
+      <CircleAlertIcon aria-hidden />
+      <AlertTitle>The request could not be loaded</AlertTitle>
+      <AlertDescription>
+        <p>{message}</p>
+        <Button variant="outline" onClick={retry}>
+          Try again
+        </Button>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+function RequestDecisionNotice({
+  label,
+  decision,
+  retry,
+}: {
+  label: string;
+  decision: string | null;
+  retry?: () => void;
+}) {
   const notice = useRef<HTMLDivElement>(null);
   useEffect(() => {
     notice.current?.focus();
@@ -285,6 +444,11 @@ function RequestDecisionNotice({ label, decision }: { label: string; decision: s
         </AlertTitle>
         <AlertDescription className="min-w-0 wrap-anywhere">
           <VisibleText text={label} />
+          {retry && (
+            <Button variant="outline" className="mt-2" onClick={retry}>
+              Try again
+            </Button>
+          )}
         </AlertDescription>
       </Alert>
     </>

@@ -1,26 +1,32 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { CircleAlertIcon, EyeIcon } from "lucide-react";
+import { EyeIcon } from "lucide-react";
 import { type FocusEvent, type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { BackLink, FormBackButton } from "@/components/back-link";
+import { BackLink } from "@/components/back-link";
 import { DenyButton } from "@/components/deny-button";
 import { Field } from "@/components/field";
 import { PageHeading, Section } from "@/components/page";
 import { RequestClient } from "@/components/request-client";
 import { RequestDraftHeading } from "@/components/request-draft-heading";
 import { RequestStatusBadge } from "@/components/request-status";
-import { NewTemplateEditor } from "@/components/save-as-template";
+import { useRequestTemplate } from "@/components/save-as-template";
 import { SetApart } from "@/components/set-apart";
 import { SourceMark } from "@/components/source-mark";
 import { SteadyLabel } from "@/components/steady-label";
 import { DurationChoice, Hidden, OperatorChoice, rowOrder, TermsRows, useFieldErrors } from "@/components/terms-fields";
 import { DirectiveList, GrantList } from "@/components/token-contents";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { VisibleText } from "@/components/visible-text";
 import { VoucherLimitsSummary } from "@/components/voucher-contents";
-import { ApiError, api, describeError, type VoucherRequestEntry, type VoucherTerms } from "@/lib/api";
+import {
+  ApiError,
+  api,
+  describeError,
+  type RequestEntry,
+  type VoucherRequestEntry,
+  type VoucherTerms,
+} from "@/lib/api";
 import { requestQuery, useMe } from "@/lib/queries";
 import type { RequestDraft } from "@/lib/request-draft";
 import { sessionEnded } from "@/lib/session";
@@ -28,6 +34,7 @@ import { lifetimeText } from "@/lib/template-form";
 import { subjectKindLabel } from "@/lib/terms";
 import { formatDateTime } from "@/lib/time";
 import {
+  matchesVoucher,
   toVoucher,
   type VoucherForm,
   voucherErrorKey,
@@ -42,22 +49,24 @@ interface Preview {
   datalog: string;
 }
 
-const DECISION_UNKNOWN = "Kynes could not confirm the decision. Check the request again before acting.";
-
 export function VoucherRequestDetail({
   entry,
-  conflictMessage,
   decisionNotice,
+  readNotice,
   draft,
-  pendingReadAt,
-  onDecided,
+  approvalFailure,
+  denialFailure,
+  onFailure,
+  clearFailure,
 }: {
   entry: VoucherRequestEntry;
-  conflictMessage: string | null;
   decisionNotice: ReactNode;
+  readNotice: ReactNode;
   draft: RequestDraft;
-  pendingReadAt: number;
-  onDecided: (error: ApiError) => Promise<boolean>;
+  approvalFailure: ReactNode;
+  denialFailure: ReactNode;
+  onFailure: (error: unknown, action: "approve" | "deny", matches: (found: RequestEntry) => boolean) => Promise<void>;
+  clearFailure: () => void;
 }) {
   const { id, requested } = entry;
   const queryClient = useQueryClient();
@@ -68,19 +77,17 @@ export function VoucherRequestDetail({
   const [source, setSource] = useState(initial.source);
   const [preview, setPreview] = useState<Preview>();
   const [working, setWorking] = useState<"preview" | "approve" | "deny">();
-  const [message, setMessage] = useState<string>();
-  const [checkAgain, setCheckAgain] = useState(false);
-  const [editingTemplate, setEditingTemplate] = useState(false);
-  const templateDraft = useRef(voucherTemplate(form));
-  const templateSource = useRef<VoucherForm | undefined>(undefined);
+  const asTemplate = useRequestTemplate(
+    <p>Save these terms and limits for reuse. Empty the grant values that vary.</p>,
+    draft.saved,
+  );
   const inFlight = useRef(false);
   const previewHeading = useRef<HTMLHeadingElement>(null);
-  const notice = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const { errors, register, show, left, changing } = useFieldErrors();
   const current = preview?.form === form ? preview : undefined;
   const reviewing = entry.status === "pending" && !decisionNotice;
-  const locked = reviewing && (working !== undefined || checkAgain);
+  const locked = reviewing && (working !== undefined || Boolean(readNotice));
   const order = [
     "label",
     "operator-choice",
@@ -94,23 +101,16 @@ export function VoucherRequestDetail({
   const requester = requested["requested-by"];
   const template = requested.template;
   const missingLimit = form.validFor === "none" && !form.maxTokens.trim();
-  const decisionMessage = conflictMessage ?? (reviewing ? message : undefined);
   const observeDraft = draft.observe;
 
   useEffect(() => observeDraft(initial.form, form), [observeDraft, initial.form, form]);
   useEffect(() => {
     if (preview) previewHeading.current?.focus();
   }, [preview]);
+  const editingTemplate = Boolean(asTemplate.editor);
   useEffect(() => {
-    if (editingTemplate) return;
-    if (decisionMessage) notice.current?.focus();
-    else if (entry.status !== "pending") heading.current?.focus();
-  }, [decisionMessage, entry.status, editingTemplate]);
-  useEffect(() => {
-    if (!pendingReadAt) return;
-    setCheckAgain(false);
-    setMessage((previous) => (previous === DECISION_UNKNOWN ? undefined : previous));
-  }, [pendingReadAt]);
+    if (!editingTemplate && entry.status !== "pending") heading.current?.focus();
+  }, [entry.status, editingTemplate]);
 
   function update(
     change: Partial<VoucherForm>,
@@ -131,11 +131,11 @@ export function VoucherRequestDetail({
 
   async function previewVoucher(event: FormEvent) {
     event.preventDefault();
-    if (!reviewing || inFlight.current || checkAgain) return;
+    if (!reviewing || locked || inFlight.current) return;
+    clearFailure();
     if (show(voucherErrors(form, new Date()), order)) return;
     inFlight.current = true;
     setWorking("preview");
-    setMessage(undefined);
     try {
       const terms = toVoucher(form);
       const { datalog } = await api.previewVoucher(terms);
@@ -162,27 +162,12 @@ export function VoucherRequestDetail({
     void queryClient.invalidateQueries({ queryKey: ["vouchers"] });
   }
 
-  async function reloadDecision() {
-    try {
-      await queryClient.cancelQueries({ queryKey: requestQuery(id).queryKey, exact: true });
-      const found = await queryClient.fetchQuery({ ...requestQuery(id), staleTime: 0 });
-      if (found.kind !== "voucher") throw new Error("The request kind changed");
-      await remember(found);
-      setCheckAgain(false);
-      return found.status;
-    } catch (error) {
-      if (error instanceof ApiError && error.signedOut) return sessionEnded();
-      setCheckAgain(true);
-      return undefined;
-    }
-  }
-
   async function decide(action: "approve" | "deny") {
-    if (!reviewing || inFlight.current || checkAgain) return;
+    if (!reviewing || locked || inFlight.current) return;
     if (action === "approve" && (!current || !me.data?.["has-keypair"])) return;
     inFlight.current = true;
     setWorking(action);
-    setMessage(undefined);
+    clearFailure();
     try {
       const result =
         action === "approve" && current
@@ -196,40 +181,26 @@ export function VoucherRequestDetail({
     } catch (error) {
       if (error instanceof ApiError && error.signedOut) return sessionEnded();
       setPreview(undefined);
-      if (error instanceof ApiError && error.code === "request-already-decided") return await onDecided(error);
-      if (error instanceof ApiError && error.status === 422) {
+      if (action === "approve" && error instanceof ApiError && error.status === 422 && error.field) {
         show({ [voucherErrorKey(error.field, form)]: describeError(error) }, order);
         return;
       }
-      if (error instanceof ApiError && error.status < 500 && ![0, 404, 409].includes(error.status)) {
-        setMessage(describeError(error));
-        return;
-      }
-      const status = await reloadDecision();
-      setMessage(status === undefined ? DECISION_UNKNOWN : undefined);
+      await onFailure(error, action, (found) =>
+        action === "deny"
+          ? found.status === "denied"
+          : found.kind === "voucher" &&
+            found.status === "approved" &&
+            found.approved !== null &&
+            current !== undefined &&
+            matchesVoucher(found.approved, current.terms),
+      );
     } finally {
       inFlight.current = false;
       setWorking(undefined);
     }
   }
 
-  if (editingTemplate)
-    return (
-      <>
-        <FormBackButton onClick={() => setEditingTemplate(false)}>Back to the request</FormBackButton>
-        <PageHeading title="Save as template" />
-        <NewTemplateEditor
-          initialForm={templateDraft.current}
-          keep={templateDraft}
-          intro={<p>Save these terms and limits for reuse. Empty the grant values that vary.</p>}
-          onSaved={() => {
-            draft.saved();
-            templateSource.current = undefined;
-            setEditingTemplate(false);
-          }}
-        />
-      </>
-    );
+  if (asTemplate.editor) return asTemplate.editor;
 
   return (
     <>
@@ -239,27 +210,7 @@ export function VoucherRequestDetail({
           <RequestStatusBadge status={entry.status} />
         </PageHeading>
       )}
-      {!decisionNotice && decisionMessage && (
-        <Alert ref={notice} tabIndex={-1} variant="warning" className="mb-6">
-          <CircleAlertIcon aria-hidden />
-          <AlertTitle>Voucher request decision</AlertTitle>
-          <AlertDescription className="text-base">
-            <p>{decisionMessage}</p>
-            {checkAgain && (
-              <Button
-                variant="outline"
-                onClick={async () => {
-                  const status = await reloadDecision();
-                  if (status) setMessage(undefined);
-                  else notice.current?.focus();
-                }}
-              >
-                Check request again
-              </Button>
-            )}
-          </AlertDescription>
-        </Alert>
-      )}
+      {readNotice}
       <div className="grid min-w-0 gap-6">
         {decisionNotice ? null : reviewing ? (
           <Section title="Proposal">
@@ -330,6 +281,11 @@ export function VoucherRequestDetail({
               )}
             </div>
           </Section>
+        )}
+        {!reviewing && !draft.hasDraft && asTemplate.hasWritten && (
+          <Button variant="outline" className="justify-self-start" onClick={asTemplate.resume}>
+            Save as template
+          </Button>
         )}
         {(reviewing || draft.hasDraft) && (
           <form noValidate onSubmit={previewVoucher}>
@@ -411,7 +367,7 @@ export function VoucherRequestDetail({
                       { value: "date", label: "Until a date" },
                       { value: "none", label: "No time limit" },
                     ]}
-                    onChange={(validFor) => update({ validFor, exactExpiresAt: undefined }, "validFor", "date")}
+                    onChange={(validFor) => update({ validFor }, "validFor", "date")}
                     error={errors.validFor}
                     errorRef={register("validFor")}
                     hint="A duration starts when you approve."
@@ -428,7 +384,8 @@ export function VoucherRequestDetail({
                               update(
                                 {
                                   date: event.target.value,
-                                  exactExpiresAt: undefined,
+                                  exactExpiresAt:
+                                    event.target.value === initial.form.date ? initial.form.exactExpiresAt : undefined,
                                 },
                                 "date",
                               )
@@ -468,6 +425,7 @@ export function VoucherRequestDetail({
                   {errors.form}
                 </p>
               )}
+              {approvalFailure}
               <div className="flex flex-wrap items-center gap-3">
                 {reviewing && (
                   <Button type="submit" variant={current ? "outline" : "default"}>
@@ -478,20 +436,13 @@ export function VoucherRequestDetail({
                     />
                   </Button>
                 )}
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    if (templateSource.current !== form) templateDraft.current = voucherTemplate(form);
-                    templateSource.current = form;
-                    setEditingTemplate(true);
-                  }}
-                >
+                <Button type="button" variant="outline" onClick={() => asTemplate.start(voucherTemplate(form))}>
                   Save as template
                 </Button>
                 {reviewing && (
                   <SetApart>
                     <DenyButton
+                      failure={denialFailure}
                       kind="voucher"
                       label={requested.label}
                       isPending={working === "deny"}

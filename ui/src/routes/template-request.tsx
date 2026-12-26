@@ -3,14 +3,13 @@ import { Link } from "@tanstack/react-router";
 import { CircleAlertIcon } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { ApprovalLosses } from "@/components/approval-losses";
-import { FormBackButton } from "@/components/back-link";
 import { Field } from "@/components/field";
 import { LoadedNow } from "@/components/loaded-now";
 import { PageHeading, Section } from "@/components/page";
 import { RequestClient } from "@/components/request-client";
 import { RequestDraftHeading } from "@/components/request-draft-heading";
 import { decisionWord, RequestStatusBadge } from "@/components/request-status";
-import { NewTemplateEditor } from "@/components/save-as-template";
+import { useRequestTemplate } from "@/components/save-as-template";
 import { SetApart } from "@/components/set-apart";
 import { RevisedBy, TermsDifference, TermsSummary } from "@/components/template-contents";
 import { TemplateEditor } from "@/components/template-editor";
@@ -18,7 +17,14 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { VisibleText } from "@/components/visible-text";
-import { ApiError, api, type Template, type TemplateRequestEntry, type TemplateRevision } from "@/lib/api";
+import {
+  ApiError,
+  api,
+  type RequestEntry,
+  type Template,
+  type TemplateRequestEntry,
+  type TemplateRevision,
+} from "@/lib/api";
 import { requestQuery, useMe } from "@/lib/queries";
 import type { RequestDraft } from "@/lib/request-draft";
 import { revisionLosses } from "@/lib/revision-losses";
@@ -30,9 +36,11 @@ interface DetailProps {
   entry: TemplateRequestEntry;
   conflictMessage: string | null;
   decisionNotice: ReactNode;
+  readNotice: ReactNode;
   draft: RequestDraft;
-  requestReadAt: number;
-  onDecided: (error: ApiError) => Promise<boolean>;
+  approvalFailure: ReactNode;
+  onFailure: (error: unknown, action: "approve", matches: (found: RequestEntry) => boolean) => Promise<void>;
+  clearFailure: () => void;
   denyPending: boolean;
   denyButton: ReactNode;
 }
@@ -72,12 +80,23 @@ function proposalTitle(proposal: TemplateRequestEntry["requested"]) {
 
 export function TemplateRequestDetail(props: DetailProps) {
   const { entry, decisionNotice, draft } = props;
+  const asTemplate = useRequestTemplate(<p>Save your draft as a separate template.</p>, draft.saved);
   const title = proposalTitle(entry.requested);
   const source = "revises" in entry.requested ? entry.requested : null;
   const closed = Boolean(decisionNotice) || entry.status !== "pending";
   const decision =
     decisionNotice ?? (closed && <TemplateDecision entry={entry} conflictMessage={props.conflictMessage} />);
-  if (closed && !draft.hasDraft) return decision;
+  if (closed && !draft.hasDraft && !asTemplate.editor)
+    return (
+      <>
+        {decision}
+        {asTemplate.hasWritten && (
+          <Button variant="outline" className="mt-4" onClick={asTemplate.resume}>
+            Save as template
+          </Button>
+        )}
+      </>
+    );
   return (
     <LoadedNow
       query={reviewQuery(source)}
@@ -93,6 +112,7 @@ export function TemplateRequestDetail(props: DetailProps) {
           {...props}
           closed={closed}
           decision={decision}
+          asTemplate={asTemplate}
           templates={templates}
           originalHistory={history}
         />
@@ -174,14 +194,23 @@ function ReviewProposal({
   entry,
   closed,
   decision,
+  readNotice,
   draft,
-  requestReadAt,
-  onDecided,
+  approvalFailure,
+  onFailure,
+  clearFailure,
+  asTemplate,
   denyPending,
   denyButton,
   templates,
   originalHistory,
-}: DetailProps & { closed: boolean; decision: ReactNode; templates: Template[]; originalHistory: TemplateRevision[] }) {
+}: DetailProps & {
+  closed: boolean;
+  decision: ReactNode;
+  asTemplate: ReturnType<typeof useRequestTemplate>;
+  templates: Template[];
+  originalHistory: TemplateRevision[];
+}) {
   const queryClient = useQueryClient();
   const operator = useMe().data?.operator ?? "";
   const proposal = entry.requested;
@@ -207,9 +236,6 @@ function ReviewProposal({
   const scope = "scope" in proposal ? proposal.scope : "team";
   const [initial] = useState(() => formFromTerms(proposal, { name, scope }));
   const proposalDraft = useRef(initial);
-  const templateDraft = useRef(initial);
-  const templateSource = useRef<TemplateForm | undefined>(undefined);
-  const [editingTemplate, setEditingTemplate] = useState(false);
   const observeDraft = draft.observe;
   const onDraftChange = useCallback(
     (before: TemplateForm, after: TemplateForm) => observeDraft(before, after, initialTargetId, targetId),
@@ -237,6 +263,7 @@ function ReviewProposal({
   }
 
   async function save(form: TemplateForm): Promise<Template> {
+    clearFailure();
     const destination = selected
       ? { id: selected.id, replaces: selected.revision }
       : { name: form.name, scope: form.scope };
@@ -255,15 +282,31 @@ function ReviewProposal({
     );
   }
 
-  async function refused(error: ApiError) {
-    if (error.code === "request-already-decided") {
-      return (await onDecided(error)) ? ("reported" as const) : false;
+  async function refused(error: unknown, sent: TemplateForm) {
+    const selectedTemplate = selected;
+    const matches = (found: RequestEntry) => {
+      if (found.kind !== "template" || found.status !== "approved" || !found.approved) return false;
+      const approved = found.approved;
+      return (
+        (selectedTemplate
+          ? approved.id === selectedTemplate.id && approved.revision === selectedTemplate.revision + 1
+          : approved.name === sent.name && approved.scope === sent.scope && approved.revision === 1) &&
+        differences(approved, toTerms(sent)).length === 0
+      );
+    };
+    if (!(error instanceof ApiError) || error.code === "request-already-decided") {
+      await onFailure(error, "approve", matches);
+      return "reported" as const;
     }
     if (creating && error.code === "template-name-in-use") {
       refreshTargets(await api.templates());
       return false;
     }
-    if (!selected || (error.status !== 404 && error.code !== "template-changed")) return false;
+    if (error.code === "invalid-request" && error.field) return false;
+    if (!selectedTemplate || (error.status !== 404 && error.code !== "template-changed")) {
+      await onFailure(error, "approve", matches);
+      return "reported" as const;
+    }
     const current = await api.templates();
     const latest = current.find(({ id }) => id === selected.id);
     if (latest && latest.revision <= selected.revision) return false;
@@ -296,22 +339,7 @@ function ReviewProposal({
     return null;
   }
 
-  if (editingTemplate)
-    return (
-      <>
-        <FormBackButton onClick={() => setEditingTemplate(false)}>Back to the request</FormBackButton>
-        <PageHeading title="Save as template" />
-        <NewTemplateEditor
-          initialForm={templateDraft.current}
-          keep={templateDraft}
-          intro={<p>Save your draft as a separate template.</p>}
-          onSaved={() => {
-            draft.saved();
-            setEditingTemplate(false);
-          }}
-        />
-      </>
-    );
+  if (asTemplate.editor) return asTemplate.editor;
 
   return (
     <>
@@ -325,6 +353,7 @@ function ReviewProposal({
           <RequestStatusBadge status="pending" />
         </PageHeading>
       )}
+      {readNotice}
       <TemplateEditor
         initialForm={initial}
         written={proposalDraft.current}
@@ -332,11 +361,10 @@ function ReviewProposal({
         intro={closed ? null : <Proposer entry={entry} />}
         isNew={creating}
         revisionScope={selected?.scope ?? null}
-        locked={denyPending}
+        locked={denyPending || Boolean(readNotice)}
         save={save}
-        onRefused={refused}
+        onRequestError={refused}
         onDraftChange={onDraftChange}
-        requestReadAt={requestReadAt}
         showUnsavedChanges={false}
         saveLabel={closed ? undefined : creating ? "Approve and create" : "Approve revision"}
         blocked={closed ? undefined : blocked}
@@ -345,13 +373,7 @@ function ReviewProposal({
             <Button
               type="button"
               variant="outline"
-              onClick={() => {
-                if (templateSource.current !== proposalDraft.current) {
-                  templateDraft.current = { ...proposalDraft.current, name: "", scope: "personal" };
-                  templateSource.current = proposalDraft.current;
-                }
-                setEditingTemplate(true);
-              }}
+              onClick={() => asTemplate.start({ ...proposalDraft.current, name: "", scope: "personal" })}
             >
               Save as template
             </Button>
@@ -363,6 +385,7 @@ function ReviewProposal({
           if (acceptedLoss && acceptedLoss !== lossKey(losses(form))) setAcceptedLoss(null);
         }}
         notice={(form, replace) => {
+          if (approvalFailure) return approvalFailure;
           if (refusal?.type === "deleted") {
             return (
               <Alert ref={reviewNotice} tabIndex={-1} variant="warning" className="scroll-mb-36">

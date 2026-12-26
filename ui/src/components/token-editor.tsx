@@ -36,7 +36,6 @@ import {
   type Template,
   type TokenEntry,
   type TokenRequest,
-  UNREACHABLE,
 } from "@/lib/api";
 import { useMe } from "@/lib/queries";
 import { useStillHere } from "@/lib/still-here";
@@ -98,15 +97,15 @@ export interface TokenEditorProps {
   intro: ReactNode;
   signFn: (request: TokenRequest) => Promise<TokenEntry>;
   onSigned: (entry: TokenEntry) => void;
-  /** The request is no longer pending: someone decided it, or its token was signed now and could not be stored. */
-  onDecided?: (error: ApiError) => void;
+  onDecisionFailure?: (error: unknown, request: TokenRequest) => Promise<void>;
+  approvalFailure?: ReactNode;
+  onPreviewRequest?: () => void;
   /** What else can be done with what the form is about, such as denying the request, apart from the everyday actions. */
   secondaryActions?: ReactNode;
   /** Something else is being done with what the form is about, such as denying the request. */
   locked?: boolean;
   /** The request was decided while the operator had this draft open. */
   requestClosed?: boolean;
-  requestReadAt?: number;
   onDraftChange?: (initial: TokenForm, current: TokenForm) => void;
   signLabel?: string;
   /** Takes what the form holds to the template editor. */
@@ -148,11 +147,12 @@ export function TokenEditor({
   intro,
   signFn,
   onSigned,
-  onDecided,
+  onDecisionFailure,
+  approvalFailure,
+  onPreviewRequest,
   secondaryActions,
   locked = false,
   requestClosed = false,
-  requestReadAt,
   onDraftChange,
   signLabel = "Sign token",
   onSaveAsTemplate,
@@ -163,7 +163,6 @@ export function TokenEditor({
   const { errors, register, ...fieldErrors } = useFieldErrors(start.errors);
   const [previewed, setPreviewed] = useState<Previewed | null>(start.previewed);
   const [failed, setFailed] = useState(start.failed);
-  const [lostAnswerAt, setLostAnswerAt] = useState<number>();
   const [notFilledIn, setNotFilledIn] = useState(start.notFilledIn);
   const previewHeading = useRef<HTMLHeadingElement>(null);
   const focusPreview = useRef<Previewed | null>(null);
@@ -209,19 +208,6 @@ export function TokenEditor({
 
   function serviceError(error: unknown, what: Failed) {
     setFailed(what);
-    setLostAnswerAt(
-      what === "signed" && error instanceof ApiError && (error.status === UNREACHABLE || error.status >= 500)
-        ? requestReadAt
-        : undefined,
-    );
-    if (
-      error instanceof ApiError &&
-      ["request-already-decided", "token-not-stored"].includes(error.code) &&
-      onDecided
-    ) {
-      onDecided(error);
-      return;
-    }
     if (error instanceof ApiError && error.code === "invalid-request") {
       show({ [errorKeyFor(error.field, form)]: sentence(error.message) });
     } else {
@@ -248,7 +234,7 @@ export function TokenEditor({
       if (!here.current) toast.success("The token you left is signed. It is in your tokens.");
       onSigned(entry);
     },
-    onError: (error) => {
+    onError: async (error, sent) => {
       if (!here.current) {
         // An approval can also have been decided, or its token signed and not stored, which its own message says.
         const said = error instanceof ApiError && ["request-already-decided", "token-not-stored"].includes(error.code);
@@ -258,13 +244,18 @@ export function TokenEditor({
         return;
       }
       setPreviewed(null);
-      serviceError(error, "signed");
+      if (onDecisionFailure && !(error instanceof ApiError && error.code === "invalid-request" && error.field)) {
+        await onDecisionFailure(error, sent);
+      } else {
+        serviceError(error, "signed");
+      }
     },
   });
 
   function onPreview(event: React.FormEvent) {
     event.preventDefault();
     if (requestClosed || locked) return;
+    onPreviewRequest?.();
     if (show(localErrors(form, new Date()))) return;
     preview.mutate({ request: toRequest(form), form: formText });
   }
@@ -429,6 +420,7 @@ export function TokenEditor({
           <Section title="How long it lasts">
             <TimeToLive
               form={form}
+              original={initialForm}
               update={(change) => {
                 update(change, "lifetime");
                 fieldErrors.changing("expires-at");
@@ -440,7 +432,8 @@ export function TokenEditor({
           </Section>
 
           <div className="flex flex-col gap-3">
-            {!requestClosed && errors.form && (lostAnswerAt === undefined || lostAnswerAt === requestReadAt) && (
+            {approvalFailure}
+            {!requestClosed && errors.form && (
               <div ref={register("form")} tabIndex={-1} className="outline-none">
                 <Alert variant="destructive">
                   <CircleAlertIcon aria-hidden />
@@ -533,12 +526,14 @@ export function TokenEditor({
 
 function TimeToLive({
   form,
+  original,
   update,
   now,
   error,
   register,
 }: {
   form: TokenForm;
+  original: TokenForm;
   update: (change: Partial<TokenForm>) => void;
   now: Date;
   error?: string;
@@ -562,7 +557,7 @@ function TimeToLive({
         { value: "none", label: "No expiry" },
       ]}
       onChange={(ttl) => {
-        const change: Partial<TokenForm> = { ttl, exactExpiresAt: undefined };
+        const change: Partial<TokenForm> = { ttl };
         if (ttl === "date" && !form.date) change.date = toLocalInput(new Date(Date.now() + DEFAULT_DURATION * 1000));
         update(change);
       }}
@@ -597,7 +592,12 @@ function TimeToLive({
             value={form.date}
             min={toLocalInput(new Date())}
             aria-invalid={error ? true : undefined}
-            onChange={(event) => update({ date: event.target.value, exactExpiresAt: undefined })}
+            onChange={(event) =>
+              update({
+                date: event.target.value,
+                exactExpiresAt: event.target.value === original.date ? original.exactExpiresAt : undefined,
+              })
+            }
           />
         </div>
       )}
