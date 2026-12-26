@@ -59,7 +59,15 @@ function useNow(): Date {
   return now;
 }
 
-interface Previewed {
+/** All that the editor holds, to go on from when it is left for another form. */
+export interface TokenDraft {
+  form: TokenForm;
+  filledIn: FilledIn | null;
+  previewed: Previewed | null;
+  errors: Errors;
+}
+
+export interface Previewed {
   request: TokenRequest;
   datalog: string;
   /** The lifetime the operator approves, in seconds, when the request has one. */
@@ -70,6 +78,8 @@ interface Previewed {
 
 export interface TokenEditorProps {
   initialForm: TokenForm;
+  /** What an earlier editor for the same token or request held, in place of the initial form. */
+  draft?: TokenDraft;
   /** The template that fills the form in at first. */
   initialTemplate?: Template;
   /** Whether the operator can fill the form in from a template. */
@@ -85,25 +95,32 @@ export interface TokenEditorProps {
   locked?: boolean;
   signLabel?: string;
   /** Takes what the form holds to the template editor. */
-  onSaveAsTemplate: (form: TokenForm) => void;
+  onSaveAsTemplate: (draft: TokenDraft) => void;
 }
 
 /** Where a form's content came from, until the operator changes it. */
-interface FilledIn {
+export interface FilledIn {
   template: Template;
-  /** The form as it was filled in, and as it was before that. */
+  /** The form as it was filled in. */
   after: string;
-  before: TokenForm;
+  /** What it was before that, which may have come from another template. */
+  before: { form: TokenForm; filledIn: FilledIn | null };
 }
 
-function fillIn(template: Template, before: TokenForm): { form: TokenForm; filledIn: FilledIn } {
-  const form = formFromTemplate(template, before);
+function fillIn(template: Template, before: FilledIn["before"]): { form: TokenForm; filledIn: FilledIn } {
+  const form = formFromTemplate(template, before.form);
   return { form, filledIn: { template, before, after: JSON.stringify(form) } };
+}
+
+function begin(initialForm: TokenForm, initialTemplate?: Template): TokenDraft {
+  const blank = { form: initialForm, filledIn: null };
+  return { ...blank, ...(initialTemplate && fillIn(initialTemplate, blank)), previewed: null, errors: {} };
 }
 
 /** Shared token editor, Datalog preview, and signing flow used by New Token and Review Token Request. */
 export function TokenEditor({
   initialForm,
+  draft,
   initialTemplate,
   offersTemplates = false,
   intro,
@@ -115,21 +132,19 @@ export function TokenEditor({
   signLabel = "Sign token",
   onSaveAsTemplate,
 }: TokenEditorProps) {
-  const [start] = useState(() =>
-    initialTemplate ? fillIn(initialTemplate, initialForm) : { form: initialForm, filledIn: null },
-  );
+  const [start] = useState(() => draft ?? begin(initialForm, initialTemplate));
   const [form, setForm] = useState<TokenForm>(start.form);
   const [filledIn, setFilledIn] = useState<FilledIn | null>(start.filledIn);
-  const { errors, register, ...fieldErrors } = useFieldErrors();
-  const [previewed, setPreviewed] = useState<Previewed | null>(null);
+  const { errors, register, ...fieldErrors } = useFieldErrors(start.errors);
+  const [previewed, setPreviewed] = useState<Previewed | null>(start.previewed);
   const previewHeading = useRef<HTMLHeadingElement>(null);
   const me = useMe();
   const now = useNow();
   const here = useStillHere();
   const formText = JSON.stringify(form);
-  // The form as it is once a template has been fetched, which the operator may have changed meanwhile.
-  const latest = useRef(form);
-  latest.current = form;
+  // As it is once a template has been fetched, which the operator may have changed meanwhile.
+  const latest = useRef({ form, filledIn });
+  latest.current = { form, filledIn };
   const current = previewed?.form === formText ? previewed : null;
 
   function show(found: Errors) {
@@ -237,14 +252,14 @@ export function TokenEditor({
               unchanged={filledIn?.after === formText}
               operator={me.data?.operator ?? ""}
               onPick={(template) => {
-                const { form: filled, filledIn } = fillIn(template, latest.current);
-                setForm(filled);
-                setFilledIn(filledIn);
+                const filled = fillIn(template, latest.current);
+                setForm(filled.form);
+                setFilledIn(filled.filledIn);
                 fieldErrors.clear();
               }}
               onUndo={(before) => {
-                setForm(before);
-                setFilledIn(null);
+                setForm(before.form);
+                setFilledIn(before.filledIn);
                 fieldErrors.clear();
               }}
             />
@@ -383,7 +398,11 @@ export function TokenEditor({
                 {preview.isPending ? "Previewing…" : current ? "Preview again" : "Preview"}
               </Button>
               {secondaryActions}
-              <Button type="button" variant="ghost" onClick={() => onSaveAsTemplate(form)}>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => onSaveAsTemplate({ form, filledIn, previewed, errors })}
+              >
                 <BookmarkPlusIcon aria-hidden />
                 Save as template
               </Button>

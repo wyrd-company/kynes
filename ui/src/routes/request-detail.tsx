@@ -8,7 +8,7 @@ import { CopyButton } from "@/components/copy-button";
 import { PageHeading, Section } from "@/components/page";
 import { RequestClient } from "@/components/request-client";
 import { decisionWord, RequestStatusBadge } from "@/components/request-status";
-import { SaveAsTemplate } from "@/components/save-as-template";
+import { useSaveAsTemplate } from "@/components/save-as-template";
 import { PreviewSummary, Signed, TokenEditor } from "@/components/token-editor";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -27,7 +27,7 @@ import { VisibleText } from "@/components/visible-text";
 import { ApiError, api, describeError, type RequestEntry, type TokenEntry, type TokenRequest } from "@/lib/api";
 import { requestQuery, tokenQuery, tokensQuery, useMe } from "@/lib/queries";
 import { formatDateTime } from "@/lib/time";
-import { formFromRequest, type TokenForm } from "@/lib/token-form";
+import { formFromRequest } from "@/lib/token-form";
 
 /** Review, edit, preview and sign, or deny one agent-submitted token request. */
 export function RequestDetailView({ id }: { id: string }) {
@@ -37,8 +37,7 @@ export function RequestDetailView({ id }: { id: string }) {
   const [signed, setSigned] = useState<TokenEntry | null>(null);
   const [conflictMessage, setConflictMessage] = useState<string | null>(null);
   const [justDenied, setJustDenied] = useState(false);
-  // What the operator has made of the request so far, while they save it as a template and once they are back.
-  const [draft, setDraft] = useState<{ form: TokenForm; saving: boolean } | null>(null);
+  const asTemplate = useSaveAsTemplate("Back to the request");
 
   const deny = useMutation({
     mutationFn: () => api.denyRequest(id),
@@ -78,14 +77,7 @@ export function RequestDetailView({ id }: { id: string }) {
     await query.refetch();
   }
 
-  if (draft?.saving)
-    return (
-      <SaveAsTemplate
-        form={draft.form}
-        back="Back to the request"
-        onDone={() => setDraft({ form: draft.form, saving: false })}
-      />
-    );
+  if (asTemplate.editor) return asTemplate.editor;
 
   if (signed) {
     const collected = query.data?.client != null;
@@ -164,8 +156,9 @@ export function RequestDetailView({ id }: { id: string }) {
           )}
           <TokenEditor
             key={query.data.id}
-            initialForm={draft?.form ?? initialForm}
-            onSaveAsTemplate={(form) => setDraft({ form, saving: true })}
+            initialForm={initialForm}
+            draft={asTemplate.draft}
+            onSaveAsTemplate={asTemplate.onSaveAsTemplate}
             intro={
               <>
                 <p className="mb-2">

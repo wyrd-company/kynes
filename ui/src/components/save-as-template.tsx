@@ -1,9 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, type RefObject, useRef, useState } from "react";
 import { toast } from "sonner";
 import { PageHeading } from "@/components/page";
 import { TemplateEditor } from "@/components/template-editor";
+import type { TokenDraft } from "@/components/token-editor";
 import { Button } from "@/components/ui/button";
 import { api, type Template } from "@/lib/api";
 import { templateQuery, templatesQuery, useMe } from "@/lib/queries";
@@ -13,10 +14,14 @@ import type { TokenForm } from "@/lib/token-form";
 /** The editor for a new template, wherever its content comes from. */
 export function NewTemplateEditor({
   initialForm,
+  written,
+  keep,
   intro,
   onSaved,
 }: {
   initialForm: TemplateForm;
+  written?: TemplateForm;
+  keep?: RefObject<TemplateForm>;
   intro: ReactNode;
   onSaved: (template: Template) => void;
 }) {
@@ -27,6 +32,8 @@ export function NewTemplateEditor({
     <TemplateEditor
       isNew
       initialForm={initialForm}
+      written={written}
+      keep={keep}
       intro={intro}
       saveLabel="Save template"
       save={async (form) => {
@@ -51,26 +58,74 @@ export function NewTemplateEditor({
   );
 }
 
-/** What a token form holds, as a new template. It takes the form's place until it is saved or left, and the form is as it was afterwards. */
-export function SaveAsTemplate({ form, back, onDone }: { form: TokenForm; back: string; onDone: () => void }) {
+/** What was written for a template, and the token form it was made from. */
+interface Written {
+  of: string;
+  form: TemplateForm;
+}
+
+/**
+ * Lets a view hand its token form to the template editor, which takes the form's place until the template is saved or left. The token form is then as
+ * it was, with its preview and what Undo restores, and what was written for the template is there again for as long as it comes from the same token.
+ */
+export function useSaveAsTemplate(back: string) {
+  const [left, setLeft] = useState<{ draft: TokenDraft; open: boolean; written: Written | null } | null>(null);
+  return {
+    /** What the token form held when it was left. */
+    draft: left?.draft,
+    onSaveAsTemplate: (draft: TokenDraft) => setLeft({ draft, open: true, written: left?.written ?? null }),
+    reset: () => setLeft(null),
+    /** The template editor, while it is open. */
+    editor: left?.open ? (
+      <SaveAsTemplate
+        form={left.draft.form}
+        written={left.written}
+        back={back}
+        onDone={(written) => setLeft({ draft: left.draft, open: false, written })}
+      />
+    ) : null,
+  };
+}
+
+function SaveAsTemplate({
+  form,
+  written,
+  back,
+  onDone,
+}: {
+  form: TokenForm;
+  written: Written | null;
+  back: string;
+  onDone: (written: Written | null) => void;
+}) {
+  const of = JSON.stringify(form);
+  const [initialForm] = useState(() => formFromTokenForm(form));
+  const now = useRef(initialForm);
   return (
     <>
       <p className="mb-4">
-        <Button variant="ghost" size="sm" className="text-muted-foreground -ml-2.5" onClick={onDone}>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="text-muted-foreground -ml-2.5"
+          onClick={() => onDone({ of, form: now.current })}
+        >
           <ArrowLeftIcon aria-hidden />
           {back}
         </Button>
       </p>
       <PageHeading title="Save as template" />
       <NewTemplateEditor
-        initialForm={formFromTokenForm(form)}
+        initialForm={initialForm}
+        written={written?.of === of ? written.form : undefined}
+        keep={now}
         intro={
           <p>
             The template keeps what you filled in, except who the token is for. Empty the values that vary. Nothing is
             signed, and the token is as you left it when you go back.
           </p>
         }
-        onSaved={onDone}
+        onSaved={() => onDone(null)}
       />
     </>
   );
