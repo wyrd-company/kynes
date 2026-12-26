@@ -469,7 +469,7 @@ export function TokenEditor({
             id="preview-heading"
             ref={previewHeading}
             tabIndex={-1}
-            className="focus-visible:outline-ring mb-1 text-lg font-semibold outline-none focus-visible:outline-2 focus-visible:outline-offset-2"
+            className="focus-visible:outline-ring mb-1 text-lg font-semibold focus-visible:outline-2 focus-visible:outline-offset-2"
           >
             Preview
           </h2>

@@ -548,6 +548,7 @@ test("keyboard preview focuses the mounted heading under sixfold CPU slowdown", 
       await expect(heading).toHaveCount(0);
       await preview.press("Enter");
       await expect(heading, `Keyboard preview ${attempt}`).toBeFocused();
+      await expect(heading).toHaveCSS("outline-style", "solid");
     }
   } finally {
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
