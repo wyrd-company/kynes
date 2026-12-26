@@ -27,12 +27,14 @@ import { Button } from "@/components/ui/button";
 import { VisibleText } from "@/components/visible-text";
 import { ApiError, api, describeError, type TokenEntry, type TokenRequest, type TokenRequestEntry } from "@/lib/api";
 import { requestQuery, tokenQuery, tokensQuery, useMe } from "@/lib/queries";
+import { useStillHere } from "@/lib/still-here";
 import { formatDateTime } from "@/lib/time";
 import { formFromRequest } from "@/lib/token-form";
 import { TemplateRequestDetail } from "@/routes/template-request";
 
 /** Review, edit, preview and sign, or deny one agent-submitted token request. */
 export function RequestDetailView({ id }: { id: string }) {
+  const here = useStillHere();
   const me = useMe();
   const queryClient = useQueryClient();
   const query = useQuery(requestQuery(id));
@@ -80,6 +82,7 @@ export function RequestDetailView({ id }: { id: string }) {
     if (error.code === "request-already-decided") setConflictMessage(error.message);
     await queryClient.invalidateQueries({ queryKey: ["requests"] });
     await query.refetch();
+    return here.current;
   }
 
   if (asTemplate.editor) return asTemplate.editor;

@@ -60,8 +60,8 @@ export function TemplateEditor({
   save: (form: TemplateForm) => Promise<Template>;
   /** What follows a save, unless the operator has gone elsewhere by then. */
   onSaved?: (template: Template) => void;
-  /** Handles an answer that is about more than one field, and says whether it did, or gives the template when it holds what was written already. */
-  onRefused?: (error: ApiError, form: TemplateForm) => Promise<Template | boolean>;
+  /** Returns true for a message in the editor, "reported" for one outside it, or the template if it already holds these terms. */
+  onRefused?: (error: ApiError, form: TemplateForm) => Promise<Template | boolean | "reported">;
   saveLabel: string;
   /** Why there is nothing to save, or null when there is. */
   blocked?: (form: TemplateForm) => string | null;
@@ -116,10 +116,8 @@ export function TemplateEditor({
           if (here.current) onSaved?.(settled);
           return;
         }
-        if (settled) {
-          if (here.current) fieldErrors.clear();
-          return;
-        }
+        if (settled === "reported") return;
+        if (settled && here.current) return fieldErrors.clear();
       } catch (further) {
         // What the answer was about could not be loaded. Saving again asks for it again.
         const why = `It was changed by someone else meanwhile, and that change could not be loaded. ${describeError(further)}`;
