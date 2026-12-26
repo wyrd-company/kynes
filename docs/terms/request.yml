@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Request
+description: >-
+  What an agent submits for an operator to approve: a token, a voucher or a template. An operator reviews it, may edit it, and approves or denies it. A voucher approves a request for a token at once, and never one for a voucher or a template. A request carries no authority of its own.

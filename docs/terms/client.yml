@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Client
+description: >-
+  A place where agents run, such as one workspace, that the service accepts requests from. It has a name and a secret, which the agents there share, so it shows where a request came from and not which thread sent it.

@@ -19,15 +19,17 @@ features:
   issue-tokens: >-
     Lets an operator sign in, create a keypair and sign a token for one subject, with grants, directives and an optional time to live.
   request-and-collect: >-
-    Lets an agent prepare a token for itself or another thread, or a voucher, so the operator reviews and approves instead of filling in a form. The agent waits for the decision and collects the result.
+    Lets an agent prepare a token for itself or another thread, a voucher or a template, so the operator reviews and approves instead of filling in a form. The agent waits for the decision and collects the result.
   reuse-templates: >-
-    Saves the terms of a token, and optionally the limits of a voucher, for one operator or for the team, to start tokens, vouchers and requests from. An operator saves what they approved as a template, and agents read the team's, so both learn the common patterns.
+    Saves the terms of a token, and optionally the limits of a voucher, for one operator or for the team, to start tokens, vouchers and requests from. Each change is a new revision. An operator saves what they approved as a template, and agents read the team's and propose new ones and revisions, so both learn the common patterns.
   approve-in-advance: >-
     Lets an operator hand out a voucher that has tokens signed on fixed terms, within a time limit, a number of tokens, or both.
   list-and-revoke: >-
     Shows an operator their live tokens and vouchers. Revokes a token together with every token delegated from it, and cancels a voucher, optionally revoking every token it produced.
   delegate: >-
     Appends a block that names the delegating holder and the recipient and keeps a subset of the delegable grants.
+  admit-known-clients: >-
+    Accepts requests only from the places an operator of the service configured, each with its own secret. Verifying a token stays open to anyone.
   verify: >-
     Checks a token and reports the chain of authority, the grants the holder holds and the directives that bind it.
   instruct-agents: >-
@@ -36,7 +38,7 @@ exclusions:
   - >-
       Enforcement inside Kynes itself. Kynes issues, delegates, verifies and revokes tokens; any decision to block or allow an action based on a token belongs to the external agent or tool (such as a workspace's Git shim) that checks it.
   - >-
-      Dishonest agents. A holder states its own identity, and nothing proves it.
+      Dishonest agents. A holder states its own identity, and nothing proves it. A client's secret shows which workspace a request came from, not which thread.
   - >-
       Passing on part of a voucher. A holder passes on the tokens a voucher produces.
   - >-

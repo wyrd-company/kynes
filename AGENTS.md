@@ -17,19 +17,19 @@ Kynes is a delegated security system. An operator signs a token that states what
 
 ## Glossary
 
+- [Client](docs/terms/client.yml): a place where agents run, such as a workspace, that the service accepts requests from.
 - [Delegable](docs/terms/delegable.yml): said of a grant that a holder may pass on to another holder.
 - [Delegation](docs/terms/delegation.yml): a block a holder appends to a token to pass it on, keeping a subset of the delegable grants.
 - [Directive](docs/terms/directive.yml): a rule of engagement in prose that binds every holder of a token.
 - [Grant](docs/terms/grant.yml): a named authority with a value, to which Kynes gives no meaning of its own.
 - [Holder](docs/terms/holder.yml): the thread, workflow or run that is using a token now.
 - [Operator](docs/terms/operator.yml): a person who works through agents and whose authority a token carries.
+- [Request](docs/terms/request.yml): a token, a voucher or a template that an agent submits for an operator to approve.
 - [Subject](docs/terms/subject.yml): the one thread, workflow or run that an operator issues a token to.
-- [Template](docs/terms/template.yml): saved terms, and optionally voucher limits, personal to an operator or shared with the team.
+- [Template](docs/terms/template.yml): saved terms, and optionally voucher limits, personal to an operator or shared with the team, and changed only by a new revision.
 - [Terms](docs/terms/terms.yml): what a token states apart from its subject, with a lifetime in place of an expiry.
 - [Token](docs/terms/token.yml): a Biscuit token signed with an operator's key, whose later blocks record delegations.
-- [Token request](docs/terms/token-request.yml): the proposed content of a token, which an operator or a voucher approves.
 - [Voucher](docs/terms/voucher.yml): an operator's approval, given in advance, for tokens on fixed terms within limits.
-- [Voucher request](docs/terms/voucher-request.yml): a request, prepared by an agent, for an operator to approve a voucher.
 
 ## Orient
 

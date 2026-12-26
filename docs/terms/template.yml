@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Template
 description: >-
-  Saved terms with a name, and optionally the limits of a voucher. A grant's value may be left blank. A template is personal to one operator or shared with the team, which is every operator of the service. It can be edited, and it carries no authority: a token or a voucher made from it takes a copy, which an operator approves.
+  Saved terms with a name, and optionally the limits of a voucher. A grant's value may be left blank. A template is personal to one operator or shared with the team, which is every operator of the service. It changes only by a new revision, which an operator creates or approves, and earlier revisions are kept. It carries no authority: a token or a voucher made from it takes a copy, which an operator approves.

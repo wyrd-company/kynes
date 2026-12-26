@@ -1,4 +1,0 @@
-$schema: https://refinery.systems/ontology/term
-title: Voucher request
-description: >-
-  A token request that asks for a voucher: it holds terms and limits in place of a subject. An operator reviews, edits and approves or denies it. A voucher never approves one, and it carries no authority of its own.
