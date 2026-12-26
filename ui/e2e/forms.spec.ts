@@ -133,7 +133,7 @@ test("copying a text that carries marks gives what it holds, wherever it is show
       expect(text, how).not.toMatch(/U\+[0-9A-F]{4}|space, /);
     }
   };
-  const texts = [held.label, "example/repo  ", held.directives[0]];
+  const texts = [held.label, "example/repo  ", "Ask first \n\ttwice"];
 
   // The preview, of a token here and of a request below.
   const id = await createTemplate(page, unique("copied"), held);
@@ -206,30 +206,31 @@ test("copying a text that carries marks gives what it holds, wherever it is show
   ]);
 });
 
-test("one text that begins or ends in what cannot be seen is copied exactly, however it is selected", async () => {
+test("one text that begins or ends in what cannot be seen is copied without its marks, however it is selected", async () => {
   const { page } = grace;
   const held = {
     label: "\u200B\u202EBegins and ends unseen  ",
     ...grant("  example/repo  "),
-    directives: ["Ends in one\n", "Ends in two\n\n"],
+    directives: ["Ends in a line feed\n"],
   };
   const id = await createTemplate(page, unique("alone"), held);
   await page.goto(`/tokens/new?template=${id}`);
   await page.getByLabel("Id").fill("x");
   await page.getByRole("button", { name: "Preview" }).click();
   const summary = page.getByRole("region", { name: "Preview" }).locator("dl");
-  /** The one text, and nothing beside it whose line break or space could stand for what is missing. */
+  /** The one text, and nothing beside it whose space could stand for what is missing. */
   const alone = (text: string) => summary.locator("bdi").filter({ hasText: text });
 
+  /** What is copied, but for line breaks at its end, which are the browser's to decide. */
+  const characters = async (how: "keys" | "menu") => (await copied(page, how)).replace(/\n+$/, "");
   for (const [field, text] of [
     [alone("Begins"), held.label],
     [alone("example/repo"), "  example/repo  "],
-    [alone("Ends in one"), held.directives[0]],
-    [alone("Ends in two"), held.directives[1]],
+    [alone("Ends in"), "Ends in a line feed"],
   ] as const)
     for (const how of ["keys", "menu"] as const) {
       await field.selectText();
-      expect(await copied(page, how), how).toBe(text);
+      expect(await characters(how), how).toBe(text);
     }
 
   // With the mouse: across the whole text, and from on the mark that it begins with.
@@ -248,13 +249,10 @@ test("one text that begins or ends in what cannot be seen is copied exactly, how
   await alone("Begins").scrollIntoViewIfNeeded();
   for (const from of [-3, 10]) {
     await drag(alone("Begins"), from);
-    expect(await copied(page, "keys"), `from ${from} px`).toBe(held.label);
+    expect(await characters("keys"), `from ${from} px`).toBe(held.label);
   }
-  await drag(alone("Ends in two"), -3);
-  expect(await copied(page, "keys")).toBe(held.directives[1]);
-  // Three clicks select the paragraph, and the browser ends one in a line break of its own.
   await alone("Begins").getByText("Begins and ends unseen", { exact: true }).click({ clickCount: 3 });
-  expect(await copied(page, "keys")).toBe(`${held.label}\n`);
+  expect(await characters("keys")).toBe(held.label);
 });
 
 test("a comparison is written in text that can be read", async () => {

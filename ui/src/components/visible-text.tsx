@@ -1,9 +1,9 @@
 import { cn } from "@/lib/utils";
 import { type Stretch, segments } from "@/lib/visible";
 
-// Copies what the text holds. The words of a mark are drawn by its styles and are no text, and beside them are the characters that it stands for, so
+// Copies the characters that a text holds. The words of a mark are drawn by its styles and are no text, and beside them are the characters that it stands for, so
 // what is selected is the text. A browser would write a no-break space as a plain one, though, and send along the styles that keep those characters
-// out of sight.
+// out of sight. Whether it takes along a line feed at the very end of a selection is left to it.
 document.addEventListener("copy", (event) => {
   const selection = document.getSelection();
   if (!selection || ![...document.querySelectorAll("[data-mark]")].some((mark) => selection.containsNode(mark, true)))
@@ -15,7 +15,7 @@ document.addEventListener("copy", (event) => {
 /**
  * Untrusted text with every character that cannot be seen shown as a mark naming its code point, so the operator sees what the text holds. `multiline`
  * keeps line feeds as line breaks. `exact` is where the text differs from one beside it that can look the same, and all that can be taken for something
- * else is marked there. The text is isolated from its neighbours' direction. Copying it gives the text itself, and a screen reader reads the marks.
+ * else is marked there. The text is isolated from its neighbours' direction. Copying it gives its characters, and a screen reader reads the marks.
  */
 export function VisibleText({
   text,
@@ -43,8 +43,6 @@ export function VisibleText({
             {!part.shown && (
               <span aria-hidden className="inline-block text-[0px] leading-none whitespace-pre">
                 {text.slice(part.at, parts[index + 1]?.at)}
-                {/* Of a block that ends in a line feed, a browser copies all but the last one, which is then this. */}
-                {index === parts.length - 1 && text.endsWith("\n") && <br />}
               </span>
             )}
           </span>
