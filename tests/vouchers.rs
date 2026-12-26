@@ -1112,19 +1112,25 @@ async fn a_token_that_is_being_signed_when_its_voucher_is_cancelled_is_discarded
             let pickup = Pickup::new();
             let submission = pickup.submission(&presents(&voucher.text, json!({})));
             bench.keys.then([Meets::Wait { signed }]);
+            let reserved = Notify::new();
+            let pickup_found = Notify::new();
             let (answer, waited, ()) = tokio::join!(
                 bench.harness.submit_body(&submission),
                 async {
-                    // Whoever waits for it hears of it too.
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    // Look up the pickup only once the voucher use is reserved.
+                    reserved.notified().await;
+                    let pending = bench.harness.collect(&pickup, 0).await;
+                    assert_eq!(pending.body, json!({ "status": "pending" }));
+                    pickup_found.notify_one();
                     bench.harness.collect(&pickup, 10).await
                 },
                 async {
                     bench.keys.waiting().await;
+                    reserved.notify_one();
+                    pickup_found.notified().await;
                     let cancelled = bench.cancel(&voucher, body.clone()).await;
                     assert_eq!((&cancelled.body["state"], &cancelled.body["tokens-used"]), (&json!("cancelled"), &json!(2)));
                     bench.harness.advance(time::Duration::minutes(1));
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     bench.keys.go.notify_one();
                 }
             );
