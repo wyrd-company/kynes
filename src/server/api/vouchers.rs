@@ -15,16 +15,17 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use super::{
-    ApiError, Claim, GrantRow, Issued, JsonBody, MAX_REQUEST_ROWS, PickupHash, Segment, SubjectBody, TokenEntry, TokenRequestBody,
-    deserialize, entry, finish, in_utc, issue_token, no_keypair, parse_json, random_bytes, random_id, read_body, receipt, refused, rfc3339,
-    sha256, stated_expiry, store_held, submitted_again, wants_all,
+    ApiError, Claim, GrantRow, Issued, JsonBody, MAX_REQUEST_ROWS, PickupHash, Segment, SubjectBody, TemplateSource, TokenEntry,
+    TokenRequestBody, already_decided, deserialize, entry, finish, in_utc, issue_token, no_keypair, no_request, optional_text, parse_json,
+    random_bytes, random_id, read_body, receipt, refused, request_entry, rfc3339, sha256, stated_expiry, store_held, submitted_again,
+    templates, wants_all,
 };
 use crate::identity::{Identity, Kind};
 use crate::server::Service;
 use crate::server::auth::{Changing, Operator};
-use crate::server::store::vouchers::{CreateOutcome, Ended, PresentOutcome, VoucherRecord};
+use crate::server::store::vouchers::{ApproveOutcome, CreateOutcome, Ended, PresentOutcome, VoucherRecord};
 use crate::server::store::{RequestKind, RequestRecord, RequestStatus, TokenRecord};
-use crate::server::terms::{End, Held, NO_LIMIT, Narrowing, OperatorChoice, Terms, TermsGrant, VOUCHER_PREFIX};
+use crate::server::terms::{End, Held, Limits, NO_LIMIT, Narrowing, OperatorChoice, Terms, TermsGrant, VOUCHER_PREFIX};
 use crate::token;
 
 /// A voucher as the HTTP interface returns it.
@@ -43,6 +44,8 @@ struct VoucherEntry {
     state: &'static str,
     tokens_used: i64,
     tokens: Vec<ProducedToken>,
+    request_id: Option<String>,
+    requested_by: Option<SubjectBody>,
 }
 
 /// A voucher's limits, with the time it can last be used whichever way that was given.
@@ -79,6 +82,12 @@ fn terms_of(record: &VoucherRecord) -> Result<Terms, ApiError> {
 
 fn voucher_entry((record, tokens): (VoucherRecord, Vec<TokenRecord>), now: OffsetDateTime) -> Result<VoucherEntry, ApiError> {
     let Terms { label, operator_choice, grants, directives, lifetime_seconds, limits } = terms_of(&record)?;
+    let requested_by = record
+        .requested_by
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| ApiError::internal(format!("The requester of voucher {} could not be read.", record.id)))?;
     let produced = |token: TokenRecord| entry(token, now).map(|TokenEntry { id, subject, state, .. }| ProducedToken { id, subject, state });
     Ok(VoucherEntry {
         state: state_at(&record, now),
@@ -97,6 +106,8 @@ fn voucher_entry((record, tokens): (VoucherRecord, Vec<TokenRecord>), now: Offse
         cancelled_at: record.cancelled.map(rfc3339),
         tokens_used: record.used,
         tokens: tokens.into_iter().map(produced).collect::<Result<_, _>>()?,
+        request_id: record.request_id,
+        requested_by,
     })
 }
 
@@ -158,37 +169,202 @@ pub(super) async fn preview(
 pub(super) async fn create(
     State(service): State<Arc<Service>>,
     Changing(operator): Changing,
-    JsonBody(mut terms): JsonBody<Terms>,
+    JsonBody(terms): JsonBody<Terms>,
 ) -> Result<Response, ApiError> {
     let secret: [u8; 32] = random_bytes().map_err(ApiError::internal)?;
     let text = format!("{VOUCHER_PREFIX}{}", URL_SAFE_NO_PAD.encode(secret));
     let (id, secret_hash) = (random_id().map_err(ApiError::internal)?, sha256(text.as_bytes()));
     let make = {
         let operator = operator.clone();
-        move |now: OffsetDateTime| {
-            let Checked { expires, .. } = checked(&mut terms, &operator, now)?;
-            Ok(VoucherRecord {
-                id,
-                operator,
-                secret_hash,
-                content: serde_json::to_string(&terms)
-                    .map_err(|error| ApiError::internal(format!("The voucher could not be stored: {error}.")))?,
-                created: now.unix_timestamp(),
-                expires: expires.map(OffsetDateTime::unix_timestamp),
-                max_tokens: terms.limits.and_then(|limits| limits.max_tokens),
-                cancelled: None,
-                used: 0,
-            })
-        }
+        move |now| make_voucher(id, operator, secret_hash, terms, now)
     };
     let record = match service.store().create_voucher(&operator, service.clock(), make).await? {
-        CreateOutcome::Created(record) => record,
+        CreateOutcome::Created(record) => *record,
         CreateOutcome::NoKeypair => return Err(no_keypair()),
+        CreateOutcome::HashInUse => return Err(hash_in_use()),
         CreateOutcome::Refused(refused) => return Err(refused),
     };
     let body = json!({ "voucher": voucher_entry((record, Vec::new()), service.now())?, "text": text });
     let no_store = [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))];
     Ok((StatusCode::CREATED, no_store, Json(body)).into_response())
+}
+
+fn make_voucher(
+    id: String,
+    operator: String,
+    secret_hash: String,
+    mut terms: Terms,
+    now: OffsetDateTime,
+) -> Result<VoucherRecord, ApiError> {
+    let Checked { expires, .. } = checked(&mut terms, &operator, now)?;
+    Ok(VoucherRecord {
+        id,
+        operator,
+        secret_hash,
+        content: serde_json::to_string(&terms).map_err(|error| ApiError::internal(format!("The voucher could not be stored: {error}.")))?,
+        created: now.unix_timestamp(),
+        expires: expires.map(OffsetDateTime::unix_timestamp),
+        max_tokens: terms.limits.and_then(|limits| limits.max_tokens),
+        cancelled: None,
+        used: 0,
+        request_id: None,
+        requested_by: None,
+    })
+}
+
+pub(super) fn hash_in_use() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "voucher-hash-in-use",
+        "Another request or voucher has this voucher hash. Generate new voucher text and submit again.",
+    )
+}
+
+pub(super) async fn approve(service: &Service, operator: &str, id: &str, bytes: &[u8]) -> Result<Response, ApiError> {
+    let terms: Terms = parse_json(bytes)?;
+    let voucher_id = random_id().map_err(ApiError::internal)?;
+    let signer = operator.to_owned();
+    let make = move |now, hash| make_voucher(voucher_id, signer, hash, terms, now);
+    let (record, voucher) = match service.store().approve_voucher(operator, id, service.clock(), make).await? {
+        ApproveOutcome::Approved(result) => *result,
+        ApproveOutcome::AlreadyDecided(record) => return Err(already_decided(record.status, record.decided_by.as_deref(), operator)),
+        ApproveOutcome::NotFound => return Err(no_request()),
+        ApproveOutcome::NoKeypair => return Err(no_keypair()),
+        ApproveOutcome::HashInUse => return Err(hash_in_use()),
+        ApproveOutcome::Refused(refused) => return Err(refused),
+    };
+    service.progressed();
+    let body = json!({ "request": request_entry(record)?, "voucher": voucher_entry((voucher, Vec::new()), service.now())? });
+    Ok((StatusCode::CREATED, Json(body)).into_response())
+}
+
+pub(super) fn picked_up(record: VoucherRecord, now: OffsetDateTime) -> Result<Value, ApiError> {
+    if record.cancelled.is_some() {
+        return Ok(json!({ "status": "cancelled" }));
+    }
+    if record.expires.is_some_and(|at| at < now.unix_timestamp()) {
+        return Ok(json!({ "status": "expired" }));
+    }
+    let Terms { label, operator_choice, grants, directives, lifetime_seconds, limits } = terms_of(&record)?;
+    let limits = EntryLimits {
+        expires_at: record.expires.map(rfc3339),
+        valid_for_seconds: limits.and_then(|limits| limits.valid_for_seconds),
+        max_tokens: record.max_tokens,
+    };
+    Ok(json!({
+        "status": "approved",
+        "voucher": {
+            "operator": record.operator, "label": label, "operator-choice": operator_choice,
+            "grants": grants, "directives": directives, "lifetime-seconds": lifetime_seconds,
+            "limits": limits, "tokens-used": record.used
+        }
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub(super) struct SubmittedVoucher {
+    #[serde(rename = "kind")]
+    _kind: RequestKind,
+    #[serde(rename = "pickup-hash")]
+    _pickup_hash: PickupHash,
+    voucher_hash: String,
+    requested_by: SubjectBody,
+    #[serde(default, deserialize_with = "optional_text")]
+    label: Option<String>,
+    #[serde(default, deserialize_with = "optional_text")]
+    template: Option<String>,
+    #[serde(default)]
+    operator_choice: Option<OperatorChoice>,
+    #[serde(default)]
+    grants: Vec<GrantRow>,
+    #[serde(default)]
+    directives: Vec<String>,
+    #[serde(default)]
+    lifetime_seconds: Option<i64>,
+    #[serde(default)]
+    limits: Option<Limits>,
+}
+
+impl SubmittedVoucher {
+    pub(super) async fn proposal(self, service: &Service, now: OffsetDateTime) -> Result<(Value, String), ApiError> {
+        let Self {
+            _kind,
+            _pickup_hash,
+            voucher_hash,
+            requested_by,
+            label,
+            template,
+            operator_choice,
+            grants,
+            directives,
+            lifetime_seconds,
+            mut limits,
+        } = self;
+        if !super::is_hex_hash(&voucher_hash) {
+            return Err(ApiError::invalid("voucher-hash", "give the SHA-256 of the voucher text as 64 lower-case hexadecimal digits"));
+        }
+        let kind = requested_by.kind.parse::<Kind>().map_err(|error| ApiError::invalid("requested-by.kind", error.to_string()))?;
+        let requester = Identity::new(kind, &requested_by.id).map_err(|error| ApiError::invalid("requested-by.id", error.to_string()))?;
+        if grants.len() > MAX_REQUEST_ROWS {
+            return Err(ApiError::invalid("grants", format!("at most {MAX_REQUEST_ROWS} grants may be requested at once")));
+        }
+        if directives.len() > MAX_REQUEST_ROWS {
+            return Err(ApiError::invalid("directives", format!("at most {MAX_REQUEST_ROWS} directives may be requested at once")));
+        }
+        let initial_label = match (&label, &template) {
+            (Some(label), _) => label.clone(),
+            (None, Some(_)) => "Voucher request".to_owned(),
+            (None, None) => return Err(ApiError::invalid("label", "give a label or name a template")),
+        };
+        if let Some(given) = &mut limits {
+            if let Some(at) = &mut given.expires_at {
+                *at = in_utc(*at).ok_or_else(|| ApiError::invalid("limits.expires-at", "the time is after the year 9999"))?;
+            }
+            if given.expires_at.is_some() || given.valid_for_seconds.is_some() || given.max_tokens.is_some() {
+                given.check_voucher(now)?;
+            }
+        }
+        let mut terms = Terms {
+            label: initial_label,
+            operator_choice,
+            grants: grants
+                .into_iter()
+                .map(|GrantRow { name, value, delegable }| TermsGrant { name, value: Some(value), delegable })
+                .collect(),
+            directives,
+            lifetime_seconds,
+            limits,
+        };
+        let example = Identity::new(Kind::Other, "example").expect("the identity is valid");
+        token::preview(&terms.to_request(example, now)?, "kynes", now).map_err(refused)?;
+        let mut source = None;
+        if let Some(name) = template {
+            let (owner, revision, base) = templates::named(service, &name).await?;
+            let (mut merged, mut supplied) =
+                base.fill(label, terms.operator_choice, terms.grants, terms.directives, terms.lifetime_seconds, false);
+            if let Some(given) = terms.limits {
+                let limits = merged.limits.get_or_insert(Limits { expires_at: None, valid_for_seconds: None, max_tokens: None });
+                if let Some(max) = given.max_tokens {
+                    limits.max_tokens = Some(max);
+                    supplied.push("limits.max-tokens".to_owned());
+                }
+                if given.expires_at.is_some() || given.valid_for_seconds.is_some() {
+                    limits.expires_at = given.expires_at;
+                    limits.valid_for_seconds = given.valid_for_seconds;
+                    supplied.push(if given.expires_at.is_some() { "limits.expires-at" } else { "limits.valid-for-seconds" }.to_owned());
+                }
+            }
+            terms = merged;
+            source = Some(TemplateSource { name, owner, revision, supplied });
+        }
+        let mut proposed = json!(terms);
+        proposed["requested-by"] = json!({ "kind": requester.kind().as_str(), "id": requester.id() });
+        if let Some(source) = source {
+            proposed["template"] = json!(source);
+        }
+        Ok((proposed, voucher_hash))
+    }
 }
 
 /// What cancelling a voucher takes. An empty body is one without fields.
@@ -395,6 +571,8 @@ fn claim(
         token_id: None,
         final_request: Some(approved),
         presented_voucher_id: Some(voucher.id.clone()),
+        voucher_hash: None,
+        voucher_id: None,
     };
     Ok((record, claim))
 }

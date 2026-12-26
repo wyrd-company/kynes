@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use super::agent::{AgentArgs, AgentService};
 use super::holder::{Stop, usage};
 use super::pickup::{self, RequestId, WaitArgs};
-use super::request::requested_by;
+use super::request::request_identity;
 use super::templates::team_templates;
 use super::voucher;
 use crate::identity::Identity;
@@ -43,8 +43,8 @@ pub struct RequestTemplateArgs {
 }
 
 pub async fn run(args: RequestTemplateArgs) -> u8 {
-    pickup::submit_prepared("template", &args.agent, &args.wait, args.json, async |service| {
-        let author = requested_by(args.author)?;
+    pickup::submit_prepared(pickup::RequestKind::Template, &args.agent, &args.wait, args.json, async |service| {
+        let author = request_identity(args.author.as_ref(), "subject")?;
         prepare(service, args.file, args.scope, author).await
     })
     .await

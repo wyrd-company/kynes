@@ -132,17 +132,7 @@ pub(super) struct Pickup {
     /// There when the request is approved.
     pub token: Option<String>,
     pub template: Option<Value>,
-}
-
-impl Pickup {
-    /// An approved result must match the kind kept with the submission.
-    pub fn matches_kind(&self, template: bool) -> bool {
-        match self.status {
-            Status::Approved => self.token.is_none() == template,
-            Status::Interrupted | Status::Expired | Status::Revoked => !template,
-            _ => true,
-        }
-    }
+    pub voucher: Option<Value>,
 }
 
 impl Defined for Pickup {
@@ -163,6 +153,7 @@ pub(super) enum Status {
     Interrupted,
     Expired,
     Revoked,
+    Cancelled,
 }
 
 impl Status {
@@ -175,6 +166,7 @@ impl Status {
             Status::Interrupted => Some("the service stopped while it was signing the token, so there is none: submit a new request"),
             Status::Expired => Some("the token has expired: submit a new request if it is still needed"),
             Status::Revoked => Some("the operator revoked the token"),
+            Status::Cancelled => Some("the operator cancelled the voucher"),
         }
     }
 }

@@ -410,3 +410,148 @@ fn a_command_that_resumes_after_the_answer_still_says_what_became_of_the_voucher
         }
     });
 }
+
+const REQUEST_VOUCHER: &[&str] =
+    &["request-voucher", "--template", "release", "--grant", "merge=wyrd-company/kynes", "--max-tokens", "5", "--valid-for", "8h"];
+
+fn release_template(world: &World) {
+    let mut proposed = release(5);
+    proposed["grants"][0]["value"] = Value::Null;
+    proposed["scope"] = json!("team");
+    proposed["name"] = json!("release");
+    let (status, entry) = world.operate(Method::POST, "/api/templates", Some(&proposed));
+    assert_eq!(status, 201, "{entry}");
+}
+
+#[test]
+fn request_voucher_collects_an_edited_voucher_and_can_restore_it_and_use_it_for_another_thread() {
+    let world = World::new();
+    release_template(&world);
+    let agent = world.agent();
+    let mut waiting = agent.start(&with(REQUEST_VOUCHER, &["--wait"]));
+    waiting.await_line("An operator reviews it");
+    let id = waiting.id.clone();
+    let original = agent.file(&id, "voucher-original");
+    let secret = original.strip_prefix("kynes-voucher.").unwrap();
+    agent.vouchers.lock().unwrap().insert(secret.to_owned());
+    assert_eq!(agent.files(&id), ["pickup-secret", "receipt.json", "service-url", "voucher-original"]);
+    let body: Value = serde_json::from_str(&world.gate.submissions()[0]).unwrap();
+    let hash = ring::digest::digest(&ring::digest::SHA256, original.as_bytes());
+    assert_eq!(body["voucher-hash"], hash.as_ref().iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+    assert_eq!(body["requested-by"], json!({ "kind": "t3-thread", "id": LEAD }));
+    assert_eq!(body["limits"], json!({ "max-tokens": 5, "valid-for-seconds": 28800 }));
+    let mut approved = release(4);
+    approved["lifetime-seconds"] = json!(3600);
+    let (status, response) = world.operate(Method::POST, &format!("/api/requests/{id}/approve"), Some(&approved));
+    assert_eq!(status, 201, "{response}");
+    let collected = agent.check(waiting.wait(), 0);
+    assert!(collected.stdout.contains("Tokens used: 0 of 4"));
+    assert!(collected.stdout.contains("--ttl 1h"));
+    let file = agent.dir(&id).join("voucher");
+    assert!(collected.stdout.contains(file.to_str().unwrap()));
+    assert_eq!(agent.file(&id, "voucher"), format!("{original}\n"));
+    for name in agent.files(&id) {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(agent.dir(&id).join(&name)).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    for (path, body) in world.gate.arrived.lock().unwrap().iter() {
+        assert!(!body.contains(secret), "{path} received the voucher text");
+    }
+    world.assert_kept_out(&original);
+    std::fs::remove_file(&file).unwrap();
+    let again = agent.run(&["collect", &id, "--json"], 0).json();
+    assert_eq!(again["voucher-file"], json!(file));
+    assert_eq!(again["voucher"]["limits"]["max-tokens"], 4);
+    assert_eq!(again["voucher"]["lifetime-seconds"], 3600);
+    assert_eq!(agent.file(&id, "voucher").trim(), original);
+
+    let issued = agent.run(&["request", "--voucher-file", file.to_str().unwrap(), "--as", "t3-thread:helper", "--json"], 0).json();
+    let mut helper = world.agent();
+    helper.env.insert("T3CODE_THREAD_ID".to_owned(), "helper".to_owned());
+    let token = helper.run(&["verify", "--token-file", issued["token-file"].as_str().unwrap(), "--json"], 0).json();
+    assert_eq!(
+        token["grants"],
+        json!([
+            { "name": "operator", "value": "alice", "delegable": true },
+            approved["grants"][0]
+        ])
+    );
+    let time = |field: &str| OffsetDateTime::parse(token[field].as_str().unwrap(), &Rfc3339).unwrap();
+    assert_eq!(time("expires") - time("issued"), time::Duration::hours(1));
+    let voucher_id = response["voucher"]["id"].as_str().unwrap();
+    assert_eq!(world.standing(voucher_id), one("live"));
+
+    world.cancel(voucher_id);
+    assert!(agent.run(&["collect", &id], 1).stderr.contains("cancelled the voucher"));
+    assert!(!agent.dir(&id).exists());
+}
+
+#[test]
+fn voucher_request_resends_only_its_hash_after_a_lost_reply_and_denial_removes_the_original() {
+    let world = World::new();
+    let agent = world.agent();
+    world.gate.then([At::HoldAnswer]);
+    let running = agent.start(&["request-voucher", "--label", "Small request"]);
+    world.gate.await_arrival("/api/agent/requests");
+    world.await_status(&["pending"]);
+    let id = running.kill();
+    let text = agent.file(&id, "voucher-original");
+    agent.vouchers.lock().unwrap().insert(text.strip_prefix("kynes-voucher.").unwrap().to_owned());
+    assert_eq!(agent.files(&id), ["pickup-secret", "service-url", "submission.json", "voucher-original"]);
+    assert!(!agent.file(&id, "submission.json").contains(&text));
+    let pending = agent.run(&["collect", &id, "--json"], 5).json();
+    assert_eq!(pending, json!({"id": id, "status": "pending"}));
+    assert_eq!(agent.files(&id), ["pickup-secret", "receipt.json", "service-url", "voucher-original"]);
+    let requests = world.gate.submissions();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1]);
+    world.deny(&id);
+    let denied = agent.run(&["collect", &id, "--json"], 1);
+    assert_eq!(denied.json()["status"], "denied");
+    assert!(denied.stderr.contains("there is no voucher"));
+    assert!(!agent.dir(&id).exists());
+    world.assert_kept_out(&text);
+}
+
+#[test]
+fn a_voucher_pickup_does_not_write_a_file_for_the_wrong_kind_or_an_incomplete_answer() {
+    let world = World::new();
+    let agent = world.agent();
+    let accepted = agent.run(&["request-voucher", "--label", "Small request", "--json"], 0).json();
+    let id = accepted["id"].as_str().unwrap();
+    let original = agent.file(id, "voucher-original");
+    let mut incomplete = release(2);
+    incomplete["operator"] = json!("alice");
+    incomplete["tokens-used"] = json!(0);
+    for answer in [
+        json!({"status": "approved", "token": "kynes.alice.AAAA"}),
+        json!({"status": "approved", "voucher": incomplete}),
+        json!({"status": "denied", "voucher": incomplete}),
+        json!({"status": "revoked"}),
+    ] {
+        world.gate.then([At::Answer(200, answer.to_string())]);
+        let ended = agent.run(&["collect", id, "--json"], 3);
+        assert!(ended.stdout.is_empty());
+        assert_eq!(agent.files(id), ["pickup-secret", "receipt.json", "service-url", "voucher-original"]);
+        assert_eq!(agent.file(id, "voucher-original"), original);
+    }
+}
+
+#[test]
+fn the_request_writes_only_the_hash_to_the_submission_and_sends_no_voucher_text() {
+    let world = World::new();
+    let agent = world.agent();
+    world.gate.then([At::HoldRequest]);
+    let running = agent.start(&["request-voucher", "--label", "Small request"]);
+    world.gate.await_arrival("/api/agent/requests");
+    let id = running.kill();
+    let original = agent.file(&id, "voucher-original");
+    let wire = &world.gate.submissions()[0];
+    let secret = original.strip_prefix("kynes-voucher.").unwrap();
+    assert!(!wire.contains(secret), "voucher material reached the service before presentation");
+    assert_eq!(*wire, agent.file(&id, "submission.json"), "a retry sends this exact body");
+    let digest = ring::digest::digest(&ring::digest::SHA256, original.as_bytes());
+    let hash: String = digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(serde_json::from_str::<Value>(wire).unwrap()["voucher-hash"], hash);
+    assert_eq!(world.requests().len(), 0);
+}

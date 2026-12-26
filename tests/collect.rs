@@ -1497,7 +1497,7 @@ fn an_answer_that_the_endpoint_does_not_give_changes_nothing() {
                     let fields: &[&str] = match (endpoint, status) {
                         (_, 400..) => &["code", "message", "field"],
                         (endpoint, _) if endpoint == submission => &["id", "status", "created-at", "review-url"],
-                        _ => &["status", "token"],
+                        _ => &["status", "token", "template", "voucher"],
                     };
                     let mut known = answer.clone();
                     if let Value::Object(object) = &mut known {
@@ -1506,7 +1506,8 @@ fn an_answer_that_the_endpoint_does_not_give_changes_nothing() {
                     let defined = openapi.check("POST", &uri, None, status, Some("application/json"), known.to_string().as_bytes()).is_ok()
                         && known.get("id").is_none_or(|answered| *answered == json!(id))
                         && known.get("token").is_none_or(|answered| *answered == json!(token))
-                        && !(endpoint == pickup && known["status"] == "approved" && known.get("token").is_none());
+                        && !(endpoint == pickup && known["status"] == "approved" && known.get("token").is_none())
+                        && (endpoint != pickup || (known.get("voucher").is_none() && known["status"] != "cancelled"));
                     let ended = act(status, &answer);
                     let what = format!("{endpoint} answered {status} {answer}: {ended:?}");
                     let (code, stdout, stderr, left) = &ended;

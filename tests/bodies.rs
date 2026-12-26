@@ -73,10 +73,25 @@ impl Bench {
             let id = if endpoint.contains("requests") { pending.id() } else { "0".repeat(32) };
             Row { endpoint, uri: endpoint.split_once(' ').unwrap().1.replace("{id}", &id), body }
         };
+        let requested = json!({
+            "kind": "voucher", "pickup-hash": Pickup::new().hash(), "voucher-hash": "1".repeat(64),
+            "template": "named", "requested-by": { "kind": "other", "id": "requester" },
+            "label": "Voucher request", "operator-choice": { "delegable": true }, "grants": grants, "directives": ["A directive"],
+            "lifetime-seconds": 60, "limits": { "max-tokens": 2, "valid-for-seconds": 60 },
+        });
+        let submitted = harness.submit_body(&requested).await;
+        assert_eq!(submitted.status, StatusCode::CREATED);
+        let voucher_approval = Row {
+            endpoint: "POST /api/requests/{id}/approve",
+            uri: format!("/api/requests/{}/approve", submitted.body["id"].as_str().unwrap()),
+            body: terms(json!({ "valid-for-seconds": 60, "max-tokens": 2 })),
+        };
+        let requested = with(with(requested, "pickup-hash", json!(Pickup::new().hash())), "voucher-hash", json!("2".repeat(64)));
         let mut rows = vec![
             row("POST /api/agent/requests", Pickup::new().submission(&token)),
             row("POST /api/agent/requests", with(Pickup::new().submission(&token), "template", json!("named"))),
             row("POST /api/agent/requests", presented),
+            row("POST /api/agent/requests", requested),
             row("POST /api/agent/requests/{id}/pickup", json!({ "pickup-secret": "not it", "wait-seconds": 0 })),
             row("POST /auth/logout", json!({})),
             row("POST /api/key", json!({})),
@@ -84,6 +99,7 @@ impl Bench {
             row("POST /api/tokens/preview", token.clone()),
             row("POST /api/tokens/{id}/revoke", json!({})),
             row("POST /api/requests/{id}/approve", token.clone()),
+            voucher_approval,
             row("POST /api/requests/{id}/deny", json!({})),
             row("POST /api/templates", with(with(terms(json!({ "max-tokens": 1 })), "scope", json!("team")), "name", json!("release"))),
             row("DELETE /api/templates/{id}", json!({})),
