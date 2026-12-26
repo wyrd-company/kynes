@@ -532,3 +532,25 @@ test("what cannot be undone stands apart from the everyday actions", async () =>
   }
   await call(page, "POST", `/api/requests/${id}/deny`);
 });
+
+test("keyboard preview focuses the mounted heading under sixfold CPU slowdown", async ({ page, context }) => {
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 6 });
+  try {
+    await page.goto("/dev/sign-in?operator=slow-preview");
+    await page.goto("/tokens/new");
+    await page.getByLabel("Id", { exact: true }).fill("slow-preview-thread");
+    const label = page.getByLabel("Label", { exact: true });
+    const preview = page.getByRole("button", { name: "Preview", exact: true });
+    const heading = page.getByRole("heading", { name: "Preview", exact: true });
+    for (let attempt = 1; attempt <= 12; attempt++) {
+      await label.fill(`Keyboard preview ${attempt}`);
+      await expect(heading).toHaveCount(0);
+      await preview.press("Enter");
+      await expect(heading, `Keyboard preview ${attempt}`).toBeFocused();
+    }
+  } finally {
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+    await cdp.detach();
+  }
+});
