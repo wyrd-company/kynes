@@ -419,10 +419,10 @@ fn no_command_accepts_a_token_as_an_argument_or_a_flag_value() {
     let spec: Value = serde_json::from_str(&std::fs::read_to_string(repository().join(CLI_JSON)).unwrap()).unwrap();
     fn walk(command: &Value, found: &mut Vec<String>) {
         let name = command["name"].as_str().unwrap();
-        // The one argument of `collect` is a request's id, whose form no token has.
+        // A request id and a team template name both have a grammar that excludes a token.
         let arguments: Vec<&str> =
             command["positional-arguments"].as_array().into_iter().flatten().map(|argument| argument["name"].as_str().unwrap()).collect();
-        if !arguments.is_empty() && (name, arguments.as_slice()) != ("collect", &["id"]) {
+        if !arguments.is_empty() && !matches!((name, arguments.as_slice()), ("collect", ["id"]) | ("templates", ["name"])) {
             found.push(format!("{name} takes the arguments {arguments:?}"));
         }
         for option in command["options"].as_array().into_iter().flatten() {
@@ -457,6 +457,8 @@ fn no_command_accepts_a_token_as_an_argument_or_a_flag_value() {
         vec!["skill", token.as_str()],
         vec!["collect", token.as_str()],
         vec!["request", "--label", "x", token.as_str()],
+        vec!["request", "--template", token.as_str()],
+        vec!["templates", token.as_str()],
     ] {
         let output = client.command(&args).output().unwrap();
         assert_exit(&output, 2);
@@ -1416,6 +1418,13 @@ fn templates_uses_agent_credentials_and_rejects_non_answers_without_printing_sec
     assert!(service.requests().is_empty());
 
     let client = bare.credentials(&service.url, &literal());
+    let token = release_night(&PrivateKey::new(), SUBJECT, now(), None);
+    for args in [vec!["templates", token.as_str()], vec!["request", "--template", token.as_str()]] {
+        let output = client.run("", &args);
+        assert_exit(&output, 2);
+        assert!(!text(&output.stderr).contains(token.as_str()));
+    }
+    assert!(service.requests().is_empty());
     service.route(path, 401, json!({ "code": "client-unauthorized", "message": "Check the client's credentials." }));
     assert_exit(&client.run("", &["templates"]), 2);
     assert_eq!(service.authorizations(), vec![[client_authorization()]]);

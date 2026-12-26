@@ -7,7 +7,8 @@ use serde_json::Value;
 
 use super::agent::{AgentArgs, AgentService, Answer};
 use super::answers::Defined;
-use super::holder::Stop;
+use super::holder::{Stop, usage};
+use crate::token;
 
 #[derive(Debug, Args)]
 pub struct TemplatesArgs {
@@ -39,6 +40,11 @@ pub async fn run(args: TemplatesArgs) -> u8 {
 }
 
 async fn list(args: TemplatesArgs) -> Result<(), Stop> {
+    if args.name.as_deref().is_some_and(|name| !token::is_grant_name(name)) {
+        return Err(usage(
+            "a team template name starts with a lower-case letter or digit and uses only lower-case letters, digits and hyphens",
+        ));
+    }
     let service = AgentService::open(&args.agent, None).await?;
     let Templates(templates) = match service.get().await? {
         Answer::Done(templates) => templates,
