@@ -4,7 +4,7 @@ product: kynes
 order: 6
 ---
 
-Propose a token from the command line so an operator can review, edit, sign or deny it in the Kynes web interface. You need `kynes` installed and pointed at your service, as [Install Kynes](install.md) describes.
+Propose a token from the command line so an operator can review, edit, sign or deny it in the Kynes web interface. You need `kynes` installed and pointed at your service, with a client's credentials, as [Install Kynes](install.md#let-its-agents-submit-requests) describes.
 
 A submitted request carries no authority of its own. The agent waits until an operator signs a token in the web interface and hands the signed token back.
 
@@ -38,18 +38,18 @@ In the recording, a T3 Code thread submits a token request with `kynes request`,
 - Use `--grant <name>=<value>` for a grant that counts only for the subject, and `--delegable-grant <name>=<value>` for one the holder may pass on.
 - Use `--operator-choice` or `--operator-choice-delegable` to ask for the `operator=<handle>` grant; `--grant operator=...` is refused.
 - Use `--ttl <duration>` (such as `90m`, `2h` or `1d`) or `--expires-at <RFC 3339 timestamp>` to propose an expiry, or omit both to propose no expiry.
-- `kynes request` exits `1` when the service rejects the proposal, `2` for invalid flags, missing identity or `--offline`, and `3` when the service cannot be reached. The [command-line reference](command-line.md) lists every flag.
+- `kynes request` exits `1` when the service rejects the proposal, `2` for invalid flags, a missing identity, offline mode, or credentials that are missing or refused, and `3` when the service cannot be reached. The [command-line reference](command-line.md) lists every flag.
 
 ## Review, edit and sign or deny a request
 
 1. Open the review URL from the agent, or sign in to Kynes and open **Requests**. The navigation badge shows how many requests are pending.
 
-![The Requests view listing a pending agent-submitted token request with its subject, proposed grants, directive, submission time and Review action.](assets/requests-pending.png)
+![The Requests view listing a pending agent-submitted token request with its subject, the client it came from, proposed grants, directive, submission time and Review action.](assets/requests-pending.png)
 
-2. Open a pending request to inspect its label, subject, operator choice, grants, directives and expiry. Anyone who can reach the service's public endpoint can submit a request naming any `--as` subject without signing in, and agent-submitted text is untrusted: characters that would otherwise be invisible appear as Unicode marks. Confirm the subject and requested authority with the intended recipient over a trusted channel before signing.
+2. Open a pending request to inspect its label, subject, operator choice, grants, directives and expiry. The request names the client it came from, such as a workspace. Every agent there shares that client's secret and can name any subject with `--as`, so the client's name does not show which thread sent the request. Agent-submitted text is untrusted: characters that would otherwise be invisible appear as Unicode marks. Confirm the subject and requested authority with the intended recipient over a trusted channel before signing.
 3. Edit any field to narrow or adjust what you are willing to grant, then click **Preview** to review the subject, grants, directives and expiry that Kynes will write into the token (Kynes sets the `issued` timestamp at the moment you sign).
 
-![The Review token request view prefilled from an agent proposal, showing the editable fields, Deny request button, Datalog preview and Approve and sign token button.](assets/request-review.png)
+![The Review token request view prefilled from an agent proposal, showing the client it came from, the editable fields, Deny request button, Datalog preview and Approve and sign token button.](assets/request-review.png)
 
 4. Click **Approve and sign token** to sign with your keypair, then copy the signed token and give it to the agent. You need a keypair to sign; [Create and revoke a token](create-a-token.md#sign-in-and-create-your-keypair) covers creating one.
 

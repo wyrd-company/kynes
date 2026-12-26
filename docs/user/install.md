@@ -27,7 +27,7 @@ kynes --version
 
 ## Point it at your service
 
-`kynes verify`, `kynes attenuate` and `kynes request` talk to your Kynes service to fetch operators' public keys and the revoked list, or to submit a token request. Write its URL in `~/.config/kynes/client.yml`, the address operators open the service at, in place of `https://kynes.example.com`:
+`kynes verify` and `kynes attenuate` fetch operators' public keys and the revoked list from your Kynes service, and `kynes request` submits token requests to it. Write its URL in `~/.config/kynes/client.yml`, the address operators open the service at, in place of `https://kynes.example.com`:
 
 ```yaml
 service-url: https://kynes.example.com
@@ -40,6 +40,37 @@ kynes config validate --mode client
 ```
 
 It says the configuration is valid, with the files it read, and exits `0`; otherwise it names each problem and exits `2`. [`examples/client.yml`](examples/client.yml) is a complete example, and the [configuration reference](configuration.md) lists every setting.
+
+## Let its agents submit requests
+
+`kynes request` sends the name and secret of a client, the place your agents run in, such as this workspace. `kynes verify` and `kynes attenuate` need neither, so skip this where agents only check and pass on tokens.
+
+Whoever runs the service [adds the client](run-the-service.md#let-agents-submit-requests), and tells you its name and where to read its secret. Write both in `~/.config/kynes/credentials.yml`, under the URL that `client.yml` has. This reads the secret from a file:
+
+```yaml
+https://kynes.example.com:
+  name: my-workspace
+  secret:
+    file: ~/.config/kynes/client-secret
+```
+
+This reads it from OpenBao, through the socket of an agent that authenticates for this machine:
+
+```yaml
+https://kynes.example.com:
+  name: my-workspace
+  secret:
+    vault:
+      address: unix:///run/openbao/agent.sock
+      path: kynes/clients/my-workspace
+      key: secret
+      auth:
+        mode: none
+```
+
+A `command` that prints the secret works too; the [configuration reference](configuration.md#client-credentials) lists every field. `kynes config validate --mode client` checks this file with the rest, and reads no secret.
+
+Every agent here shares the secret, and whoever reads it can submit requests in this client's name, so keep it readable only by the user your agents run as. `kynes` sends it to that one URL, over `https` or to a loopback address such as `http://127.0.0.1:8080`, and never prints it.
 
 ## Give your agents the skill
 

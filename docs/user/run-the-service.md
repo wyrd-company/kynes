@@ -11,7 +11,7 @@ You need:
 - Docker, or another container runtime, on the host that runs the service.
 - An OpenBao server with a KV version 2 store, where the service keeps operators' private keys: see [Keep operators' keys in OpenBao](keep-keys-in-openbao.md).
 - An OpenID Connect provider that puts each operator's handle in a claim: see [Sign operators in with Pocket ID](sign-in-with-pocket-id.md) for the worked example.
-- The URL operators will open the service at. Serve it over HTTPS, through your reverse proxy, so session cookies are marked `Secure`. Set `public-url` to exactly that URL: the service accepts authenticated requests that change state only from that origin (public agent token-request submissions require no session or `Origin` header).
+- The URL operators will open the service at. Serve it over HTTPS, through your reverse proxy, so session cookies are marked `Secure`. Set `public-url` to exactly that URL: the service accepts authenticated requests that change state only from that origin. Agents' requests need no such origin; they carry [a client's credentials](#let-agents-submit-requests).
 
 ## Write the configuration
 
@@ -98,6 +98,33 @@ The container image also defines a Docker `HEALTHCHECK` that runs `kynes health`
 
 Then open the public URL in a browser and sign in, as [Create and revoke a token](create-a-token.md) describes. The command line on agents' machines points at the same URL, as [Install Kynes](install.md#point-it-at-your-service) describes.
 
+## Let agents submit requests
+
+The service accepts requests only from the clients it is configured with. A client is a place where agents run, such as one workspace. It has a name and a secret, which its agents share, and the web interface shows the name on each request, so you see where it came from. A service with no `clients` accepts no request, and agents can still verify and delegate tokens.
+
+1. Choose a name for the client in lower-case letters, digits and hyphens, such as `my-workspace`, and create a secret of at least 32 characters. Keep it where both the service and that client's agents can read it, such as [OpenBao](keep-keys-in-openbao.md#store-the-secret-of-each-client):
+
+   ```sh
+   openssl rand -base64 48
+   ```
+
+2. Add the client to `server.yml`, with the source the service reads the secret from:
+
+   ```yaml
+   clients:
+     my-workspace:
+       vault:
+         path: kynes/clients/my-workspace
+         key: secret
+     build-server:
+       file: /run/secrets/kynes-client-build-server
+   ```
+
+3. Restart the service, which reads the list of clients when it starts.
+4. Give the client its name and secret, as [Install Kynes](install.md#let-its-agents-submit-requests) describes, and run `kynes request` there: the request appears under **Requests** with the client's name.
+
+The service reads a client's secret for each request, so a changed secret takes effect at once, without a restart, and affects no other client. To stop a client, remove it from `clients` and restart the service.
+
 ## Upgrade
 
 Each release publishes three image tags to GitHub Container Registry: the exact version (`ghcr.io/wyrd-company/kynes:X.Y.Z`), the minor line (`ghcr.io/wyrd-company/kynes:X.Y`), and `ghcr.io/wyrd-company/kynes:latest`. Pin to `:X.Y.Z` for controlled rollouts or `:X.Y` to follow patch releases.
@@ -116,7 +143,7 @@ docker run -d --name kynes \
   ghcr.io/wyrd-company/kynes:0.2.0
 ```
 
-Replace `0.2.0` with the version you are upgrading to. Operators' private keys live in OpenBao, and the tokens, requests and grant names live in `/data/kynes.db` (upgraded automatically on start-up), so both survive the container replacement. Check `/healthz` or `docker inspect --format '{{.State.Health.Status}}' kynes` once it starts.
+Replace `0.2.0` with the version you are upgrading to. Operators' private keys live in OpenBao, and the tokens, requests and grant names live in `/data/kynes.db` (upgraded automatically on start-up), so both survive the container replacement. An earlier version does not read a database that a later one has upgraded, so keep a copy of `kynes.db`, taken while the service is stopped, if you may want to go back. Check `/healthz` or `docker inspect --format '{{.State.Health.Status}}' kynes` once it starts.
 
 Upgrade the command line on agent machines with Homebrew, and re-export the bundled skill if your agents keep a copy:
 
