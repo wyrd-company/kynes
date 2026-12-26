@@ -115,6 +115,8 @@ export interface RequestEntry {
   "decided-by": string | null;
   "decided-at": string | null;
   "token-id": string | null;
+  /** The voucher that approved the request, or null when an operator decides it. */
+  "presented-voucher-id": string | null;
   requested: ProposedToken;
   approved: TokenRequest | null;
 }
