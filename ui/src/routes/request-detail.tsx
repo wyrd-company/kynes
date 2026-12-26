@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { BanIcon, CircleAlertIcon, DatabaseIcon, RotateCwIcon } from "lucide-react";
+import { CircleAlertIcon, DatabaseIcon, RotateCwIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { BackLink } from "@/components/back-link";
 import { CopyButton } from "@/components/copy-button";
+import { DenyButton } from "@/components/deny-button";
 import { PageHeading, Section } from "@/components/page";
 import { RequestClient } from "@/components/request-client";
 import { decisionWord, RequestStatusBadge } from "@/components/request-status";
@@ -12,17 +13,6 @@ import { useSaveAsTemplate } from "@/components/save-as-template";
 import { SteadyLabel } from "@/components/steady-label";
 import { PreviewSummary, Signed, TokenEditor } from "@/components/token-editor";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { VisibleText } from "@/components/visible-text";
 import { ApiError, api, describeError, type TokenEntry, type TokenRequest, type TokenRequestEntry } from "@/lib/api";
@@ -31,6 +21,7 @@ import { useStillHere } from "@/lib/still-here";
 import { formatDateTime } from "@/lib/time";
 import { formFromRequest } from "@/lib/token-form";
 import { TemplateRequestDetail } from "@/routes/template-request";
+import { VoucherRequestDetail } from "@/routes/voucher-request";
 
 /** Review, edit, preview and sign, or deny one agent-submitted token request. */
 export function RequestDetailView({ id }: { id: string }) {
@@ -85,6 +76,7 @@ export function RequestDetailView({ id }: { id: string }) {
     return here.current;
   }
 
+  if (query.data?.kind === "voucher") return <VoucherRequestDetail key={id} entry={query.data} />;
   if (asTemplate.editor) return asTemplate.editor;
 
   if (signed) {
@@ -110,7 +102,7 @@ export function RequestDetailView({ id }: { id: string }) {
       {query.isPending ? (
         <div role="status" aria-busy="true" aria-label="Loading request" className="bg-card rounded-lg border p-6">
           <div className="bg-muted mb-3 h-6 w-64 animate-pulse rounded" />
-          <div className="bg-muted h-4 w-96 animate-pulse rounded" />
+          <div className="bg-muted h-4 w-96 max-w-full animate-pulse rounded" />
         </div>
       ) : query.isError ? (
         conflictMessage && query.error instanceof ApiError && query.error.status === 404 ? (
@@ -233,49 +225,6 @@ export function RequestDetailView({ id }: { id: string }) {
         />
       )}
     </>
-  );
-}
-
-function DenyButton({
-  label,
-  kind = "token",
-  isPending,
-  onConfirm,
-}: {
-  label: string;
-  kind?: "token" | "template";
-  isPending: boolean;
-  onConfirm: () => void;
-}) {
-  return (
-    <AlertDialog>
-      <AlertDialogTrigger asChild>
-        <Button type="button" variant="outline" className="text-destructive" disabled={isPending}>
-          <SteadyLabel
-            icon={<BanIcon aria-hidden />}
-            labels={["Deny request", "Denying…"]}
-            shown={isPending ? "Denying…" : "Deny request"}
-          />
-        </Button>
-      </AlertDialogTrigger>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>
-            {kind === "template" ? "Deny the proposal for " : "Deny "}
-            <VisibleText text={label} />?
-          </AlertDialogTitle>
-          <AlertDialogDescription>
-            {kind === "template"
-              ? "Denying cannot be undone. Nothing will be saved."
-              : "Denying cannot be undone. No token will be signed for this request, and the agent will need to submit a new request if it still needs authority."}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction onClick={onConfirm}>Deny request</AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
   );
 }
 

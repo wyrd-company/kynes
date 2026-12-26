@@ -79,7 +79,10 @@ export function VoucherDetailView({ id }: { id: string }) {
       resultNotice.current.scrollIntoView({ block: "start" });
     }
   }, [result]);
-  const query = useQuery({ ...voucherQuery(id), refetchInterval: asking ? 2_000 : 15_000 });
+  const query = useQuery({
+    ...voucherQuery(id),
+    refetchInterval: asking ? 2_000 : 15_000,
+  });
   const me = useMe();
   const entry = query.data;
   const hasUnstored = entry && entry["tokens-used"] > entry.tokens.length;
@@ -163,6 +166,23 @@ export function VoucherDetailView({ id }: { id: string }) {
                 <SummaryRow term="Voucher limits">
                   <VoucherLimitsSummary limits={entry.limits} />
                 </SummaryRow>
+                {entry["request-id"] && (
+                  <SummaryRow term="Request">
+                    <Link
+                      to="/requests/$id"
+                      params={{ id: entry["request-id"] }}
+                      className="underline underline-offset-4"
+                    >
+                      View voucher request
+                    </Link>
+                    {entry["requested-by"] && (
+                      <p className="wrap-anywhere">
+                        Requested by {subjectKindLabel(entry["requested-by"].kind)}{" "}
+                        <VisibleText text={entry["requested-by"].id} className="font-mono" /> (as stated)
+                      </p>
+                    )}
+                  </SummaryRow>
+                )}
                 <SummaryRow term="Created">{formatDateTime(entry["created-at"])}</SummaryRow>
                 {entry["cancelled-at"] && (
                   <SummaryRow term="Cancelled">{formatDateTime(entry["cancelled-at"])}</SummaryRow>
@@ -266,7 +286,10 @@ function CancelVoucher({
     // The poll may still be waiting on a reading taken before the change.
     await queries.cancelQueries({ queryKey: key });
     queries.setQueryData(key, voucher);
-    void queries.invalidateQueries({ queryKey: ["vouchers"], refetchType: "inactive" });
+    void queries.invalidateQueries({
+      queryKey: ["vouchers"],
+      refetchType: "inactive",
+    });
     void queries.invalidateQueries({ queryKey: ["tokens"] });
     void queries.invalidateQueries({ queryKey: ["requests"] });
   }

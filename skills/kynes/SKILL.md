@@ -1,7 +1,7 @@
 ---
 name: kynes
 description: >-
-  Use when you are given a Kynes token (text starting `kynes.`) or a voucher (text starting `kynes-voucher.`), when you are asked to act on authority an operator granted, when you need authority from an operator and request a token, or when you pass part of that authority to another thread or workflow. Covers what a valid token means, verifying one, grants and directives, what to do when a grant is not held or a token is invalid, requesting a token and collecting it, proposing a new template or a revision, getting tokens with a voucher, and delegating to a T3 Code thread or a Dagu workflow. Not for running the Kynes service or signing tokens, which an operator does in its web interface.
+  Use when you are given a Kynes token (text starting `kynes.`) or a voucher (text starting `kynes-voucher.`), when you are asked to act on authority an operator granted, when you need authority from an operator and request a token or voucher, or when you pass part of that authority to another thread or workflow. Covers what a valid token means, verifying one, grants and directives, what to do when a grant is not held or a token is invalid, requesting and collecting tokens and vouchers, proposing a new template or a revision, getting tokens with a voucher, and delegating to a T3 Code thread or a Dagu workflow. Not for running the Kynes service or signing tokens, which an operator does in its web interface.
 ---
 
 A Kynes token is an operator's signed statement of what one thread or workflow may do on their behalf. It names the operator, the holder it was issued to, each grant (an authority such as `merge` for `wyrd-company/kynes`), and each directive (a rule in prose). Any holder can pass on a narrower copy. `kynes verify` checks the signature against the operator's public key and tells you, in plain sentences, what the token says.
@@ -151,6 +151,18 @@ A request command prints the id before it sends anything, so when it is stopped 
 ## Agent credentials
 
 `kynes request`, `kynes request-template`, `kynes collect` and `kynes templates` send the name and secret of the client you run in, such as this workspace, which whoever set the workspace up keeps in `~/.config/kynes/credentials.yml`. Do not look for a secret elsewhere, and do not read or print the one they use. `kynes verify` and `kynes attenuate` need no credentials.
+
+## Request a voucher
+
+Ask for a voucher when you expect to issue several tokens on the same terms, such as for workers you are about to start. Ask for an individual token if one thread needs authority for one job.
+
+```sh
+kynes request-voucher --template release --grant merge=wyrd-company/kynes --max-tokens 5 --valid-for 8h --wait
+```
+
+Read `kynes templates` and pick one whose grants and directives fit, or propose your own terms with `--label`. Fill the known blanks, ask for only the grants the job needs, and set the lowest count, shortest issuance window and shortest token lifetime that fit. `--valid-for` counts from approval, and `--ttl` counts separately from when each token is signed. Add `--as <kind>:<id>` when the detected identity is missing or ambiguous.
+
+Send the operator the review URL. The operator can edit your proposal, and the command prints the approved terms and limits with the path of the private voucher file. Read those terms before using it. Use `kynes collect <request-id> --wait` from the same state directory to resume or recover a lost file. To get a token for another thread, use `kynes request --voucher-file <path> --as t3-thread:<thread-id>`, then pass the token privately to that thread.
 
 ## Get tokens with a voucher
 
