@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Voucher
 description: >-
-  An operator's approval, given in advance, for the service to sign tokens on fixed terms, or narrower ones, for whoever presents it, up to a time limit, a number of tokens, or both. An operator creates it, or approves one that an agent prepared. It is a secret text. It is not a token: it holds no grant itself, and `kynes verify` does not accept it.
+  An operator's approval, given in advance, for the service to sign tokens on fixed terms, or narrower ones, for whoever presents it through a configured client, up to a time limit, a number of tokens, or both. An operator creates it, or approves one that an agent prepared. It is a secret text. It is not a token: it holds no grant itself, and `kynes verify` does not accept it.
