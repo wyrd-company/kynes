@@ -141,7 +141,8 @@ fn command_line() -> String {
     page.push_str(
         "`kynes` is one binary: the command line that verifies and delegates tokens, and the service. Every command prints the same options, \
          examples and exit codes with `--help`.\n\nNo command takes a token as an argument: `kynes verify` and `kynes attenuate` read it from \
-         the `KYNES_TOKEN` environment variable, `--token-file` or `--token-stdin`, and a flag wins over the variable. Each setting of the \
+         the `KYNES_TOKEN` environment variable, `--token-file` or `--token-stdin`, and a flag wins over the variable. Nor does one take a voucher: `kynes \
+         request` reads it from `KYNES_VOUCHER`, `--voucher-file` or `--voucher-stdin` in the same way. Each setting of the \
          [configuration](configuration.md) also has a flag, listed under the commands that read it.\n\n",
     );
     page.push_str("## Global options\n\n| Flag | Description |\n|---|---|\n");

@@ -1,7 +1,7 @@
 ---
 name: kynes
 description: >-
-  Use when you are given a Kynes token (text starting `kynes.`), when you are asked to act on authority an operator granted, when you need authority from an operator and request a token, or when you pass part of that authority to another thread or workflow. Covers what a valid token means, verifying one, grants and directives, what to do when a grant is not held or a token is invalid, requesting a token and collecting it, and delegating to a T3 Code thread or a Dagu workflow. Not for running the Kynes service or signing tokens, which an operator does in its web interface.
+  Use when you are given a Kynes token (text starting `kynes.`) or a voucher (text starting `kynes-voucher.`), when you are asked to act on authority an operator granted, when you need authority from an operator and request a token, or when you pass part of that authority to another thread or workflow. Covers what a valid token means, verifying one, grants and directives, what to do when a grant is not held or a token is invalid, requesting a token and collecting it, getting tokens with a voucher, and delegating to a T3 Code thread or a Dagu workflow. Not for running the Kynes service or signing tokens, which an operator does in its web interface.
 ---
 
 A Kynes token is an operator's signed statement of what one thread or workflow may do on their behalf. It names the operator, the holder it was issued to, each grant (an authority such as `merge` for `wyrd-company/kynes`), and each directive (a rule in prose). Any holder can pass on a narrower copy. `kynes verify` checks the signature against the operator's public key and tells you, in plain sentences, what the token says.
@@ -139,3 +139,21 @@ Act on the exit code of `kynes collect`, and of `kynes request`:
 **For another thread.** Name it with `--as t3-thread:<its thread id>` when you submit, and collect the token yourself. It is made out to that thread, so you pass it on as it is: do not run `kynes attenuate`, and expect your own `kynes verify` to say `not-holder`. Read the token file and send its content to the thread in a message, with what the work is and the service's address. Tell it to verify the token before it acts, because the operator may have changed what you asked for, and that `kynes skill` explains how.
 
 **Credentials.** `kynes request`, `kynes collect` and `kynes templates` send the name and secret of the client you run in, such as this workspace, which whoever set the workspace up keeps in `~/.config/kynes/credentials.yml`. Do not look for a secret elsewhere, and do not read or print the one they use. `kynes verify` and `kynes attenuate` need no credentials.
+
+## Get tokens with a voucher
+
+A voucher is an operator's approval, given in advance, for tokens on fixed terms, up to a time, a number of tokens or both. It starts with `kynes-voucher.`. It is not a token: `kynes verify` does not accept it, and holding it lets you do nothing yet. Get a token with it, and act on that:
+
+```sh
+KYNES_VOUCHER='<voucher>' kynes request
+```
+
+No operator reviews this request, so the command collects the token at once and prints the path of its file. Verify the file and act on it as on any other token, and act on the exit code by the table under [Request a token](#request-a-token): `0` always means that the token is in the file.
+
+The voucher states the label, the directives and how long a token lasts, so leave out `--label` and `--directive`. The token holds every grant of the voucher, until you name the ones that the work needs. `--grant`, `--delegable-grant` and the operator choice flags then name all that it holds, `--no-grants` asks for none, and `--ttl` ends it earlier.
+
+**For another thread.** When you start a thread that needs this authority, get it a token of its own with `--as t3-thread:<its thread id>` and pass that on, as you do with a token you requested for it. The voucher stays with you: whoever has its text can use all that is left of it, for any thread. Pass on the voucher itself only when the operator said that the other thread is to have it. Do not print it, or write it to a file that others read.
+
+**Each token is one use.** When you have lost a token, run `kynes collect <request id>` instead of presenting the voucher again. The same command goes on after one that was stopped or exited `3` or `5`, without a second use.
+
+**When it is refused.** Exit `1` leaves nothing for an operator to review. When standard error names a voucher (`voucher-used-up`, `voucher-expired`, `voucher-cancelled` or `voucher-unknown`), it gives no more tokens: `voucher-cancelled` is the operator's answer, and for the others ask them for a new one, or request the token without it. When it names a grant or a time instead, the voucher does not cover what you asked for. Request that without the voucher, so that an operator decides. A request without a voucher needs `KYNES_VOUCHER` to be unset.

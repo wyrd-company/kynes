@@ -8,7 +8,7 @@ order: 20
 
 `kynes` is one binary: the command line that verifies and delegates tokens, and the service. Every command prints the same options, examples and exit codes with `--help`.
 
-No command takes a token as an argument: `kynes verify` and `kynes attenuate` read it from the `KYNES_TOKEN` environment variable, `--token-file` or `--token-stdin`, and a flag wins over the variable. Each setting of the [configuration](configuration.md) also has a flag, listed under the commands that read it.
+No command takes a token as an argument: `kynes verify` and `kynes attenuate` read it from the `KYNES_TOKEN` environment variable, `--token-file` or `--token-stdin`, and a flag wins over the variable. Nor does one take a voucher: `kynes request` reads it from `KYNES_VOUCHER`, `--voucher-file` or `--voucher-stdin` in the same way. Each setting of the [configuration](configuration.md) also has a flag, listed under the commands that read it.
 
 ## Global options
 
@@ -101,22 +101,25 @@ new_token=$(KYNES_TOKEN="$token" kynes attenuate --to t3-thread:9a2e --keep merg
 
 ## `kynes request`
 
-Submit a token request to the Kynes service for an operator to review, and with --wait collect the token.
+Submit a token request to the Kynes service for an operator to review, and with --wait collect the token. With a voucher it is approved at once, and the token is collected.
 
 ### Options
 
 | Flag | Value | Description | Environment |
 |---|---|---|---|
-| `--label` | string | Short name explaining what the token is for (at most 200 characters). Required unless a template is named. |  |
+| `--voucher-file` | path | Present the voucher in this file, which approves the request at once. Without this flag or --voucher-stdin, the one in KYNES_VOUCHER is presented, if any. Not with `--voucher-stdin`. | `KYNES_VOUCHER` |
+| `--voucher-stdin` |  | Present the voucher on standard input, which approves the request at once. Without this flag or --voucher-file, the one in KYNES_VOUCHER is presented, if any. | `KYNES_VOUCHER` |
+| `--label` | string | Short name for the requested token explaining what it is for (at most 200 characters). Required without a template or a voucher, and an error with a voucher, which states it. |  |
 | `--template` | string | Start from a team template (NAME) or a personal template (OPERATOR/NAME) |  |
 | `--as` | string | Subject identity to request the token for, written &lt;kind&gt;:&lt;id&gt;, in place of the one detected from the environment. | `T3CODE_THREAD_ID`, `DAG_NAME`, `DAG_RUN_ID` |
 | `--operator-choice` |  | Ask for the operator choice grant (`operator=<handle>`) |  |
 | `--operator-choice-delegable` |  | Ask for the operator choice grant (`operator=<handle>`) as delegable; implies --operator-choice. |  |
-| `--grant` | string | Ask for a non-delegable grant, written &lt;name&gt;=&lt;value&gt;. May repeat. |  |
+| `--grant` | string | Ask for a non-delegable grant, written &lt;name&gt;=&lt;value&gt;. May repeat. With a voucher, the token holds what the grant and operator choice flags name and nothing else, or without any of them all that the voucher does. |  |
 | `--delegable-grant` | string | Ask for a delegable grant, written &lt;name&gt;=&lt;value&gt;. May repeat. |  |
-| `--directive` | string | Suggest a directive that binds every holder. May repeat. |  |
-| `--ttl` | duration | Request a token that lasts this long, counted from when it is signed, such as 90m, 2h or 1d. Not with `--expires-at`. |  |
-| `--expires-at` | string | Request an expiry at this RFC 3339 timestamp, such as 2026-12-25T08:00:00Z. Not with `--ttl`. |  |
+| `--no-grants` |  | Ask for a token with none of the voucher's grants. Needs a voucher. Not with `--grant` or `--delegable-grant` or `--operator-choice` or `--operator-choice-delegable`. |  |
+| `--directive` | string | Suggest a directive that binds every holder. May repeat. An error with a voucher, which states its own. |  |
+| `--ttl` | duration | Request a token that lasts this long, counted from when it is signed, such as 90m, 2h or 1d. With a voucher, no longer than its tokens last. Not with `--expires-at`. |  |
+| `--expires-at` | string | Request an expiry at this RFC 3339 timestamp, such as 2026-12-25T08:00:00Z. With a voucher, no later than its tokens expire. Not with `--ttl`. |  |
 | `--wait` |  | Wait until the request is decided, then collect the token. |  |
 | `--timeout` | duration | Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait. |  |
 | `--json` |  | Print the outcome as one JSON object. |  |
@@ -134,9 +137,9 @@ Text by default; json with `--json`.
 
 | Code | Meaning |
 |---|---|
-| `0` | The request is stored; with --wait, the token was collected and its file is named in the output. |
-| `1` | The service refused the request, an operator denied it, or the service stopped while it was signing the token; with --wait also when the token has already expired or been revoked, or the service no longer knows the request. Standard error says which. |
-| `2` | The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the state directory cannot be used, or the client's credentials are missing, cannot be read or were refused. When they were refused, kynes collect resumes. |
+| `0` | The request is stored; with --wait or a voucher, the token was collected and its file is named in the output. |
+| `1` | The service refused the request or its voucher, an operator denied the request or cancelled the voucher, or the service stopped while it was signing the token; with --wait or a voucher also when the token has already expired or been revoked, or the service no longer knows the request. Standard error says which. |
+| `2` | The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the voucher cannot be read or is given with a flag it rules out, the state directory cannot be used, or the client's credentials are missing, cannot be read or were refused. When they were refused, kynes collect resumes. |
 | `3` | The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown. Once the request id is printed, kynes collect resumes. |
 | `5` | With --wait: --timeout ended the command before the token was collected; kynes collect resumes. |
 
@@ -147,6 +150,8 @@ kynes request --template release --grant merge=wyrd-company/kynes --wait
 kynes request --label "Kynes 0.2.0 release" --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h
 kynes request --label "Review PR" --as t3-thread:4f1c --grant merge=wyrd-company/kynes --json
 kynes request --label "Review PR" --grant merge=wyrd-company/kynes --ttl 2h --wait --timeout 10m
+KYNES_VOUCHER="$voucher" kynes request
+kynes request --voucher-file voucher.txt --as t3-thread:4f1c --grant merge=wyrd-company/kynes --ttl 2h
 ```
 
 ## `kynes collect`
@@ -180,7 +185,7 @@ Text by default; json with `--json`.
 | Code | Meaning |
 |---|---|
 | `0` | The token was collected; its file is named in the output. |
-| `1` | There is no token to collect: an operator denied the request, the service stopped while it was signing the token, the token has expired or been revoked, or the service refused or does not know the request. Standard error says which. |
+| `1` | There is no token to collect: an operator denied the request or cancelled its voucher, the service stopped while it was signing the token, the token has expired or been revoked, or the service refused or does not know the request. Standard error says which. |
 | `2` | The command line or the configuration is wrong, offline mode is in effect, the state directory does not hold the request or cannot be used, or the client's credentials are missing, cannot be read or were refused. |
 | `3` | The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown; run the command again. |
 | `5` | The request is not decided yet, or --timeout ended the command before the token was collected; run the command again. |
