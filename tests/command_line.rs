@@ -1203,15 +1203,22 @@ fn a_service_that_repeats_the_secret_cannot_make_the_command_print_it() {
     let echo = format!("got {CLIENT_SECRET} from Authorization: {}, which is refused", client_authorization());
     let shown = "got <redacted> from Authorization: Basic <redacted>, which is refused";
     std::thread::scope(|scope| {
-        for (status, code) in [(422, 1), (409, 1), (500, 3), (503, 3)] {
+        for (status, name, code) in [
+            (422, "invalid-request", 1),
+            (409, "pickup-hash-in-use", 1),
+            (409, "another-code", 3),
+            (500, "internal", 3),
+            (503, "internal", 3),
+        ] {
             let echo = &echo;
-            // As the message; in the field or the code; and where JSON escapes a part of it.
+            // As the message; in the field; in the code, which is then none that Kynes has; and where JSON escapes a part of it.
             let answers = [
-                (json!({ "code": "an-error", "message": echo }).to_string(), true),
-                (json!({ "code": echo, "message": "Refused.", "field": echo }).to_string(), false),
-                (format!("{{\"code\":\"an-error\",\"message\":\"{}\"}}", echo.replace('h', "\\u0068")), true),
+                (json!({ "code": name, "message": echo }).to_string(), code, true),
+                (json!({ "code": name, "message": "Refused.", "field": echo }).to_string(), code, false),
+                (json!({ "code": echo, "message": "Refused." }).to_string(), 3, false),
+                (format!("{{\"code\":\"{name}\",\"message\":\"{}\"}}", echo.replace('h', "\\u0068")), code, true),
             ];
-            for (answer, is_shown) in answers {
+            for (answer, code, is_shown) in answers {
                 scope.spawn(move || {
                     let service = StandIn::start();
                     let client = Client::new(&service.url).credentials(&service.url, &literal());

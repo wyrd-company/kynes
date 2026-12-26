@@ -64,6 +64,21 @@ impl OpenApi {
             .collect()
     }
 
+    /// The statuses and codes with which an operation refuses a request, apart from the 401 of every agent endpoint: each documented 4xx response starts with its code.
+    pub fn refusals(&self, method: &str, path: &str) -> BTreeSet<(u16, String)> {
+        let responses = self.paths()[path][method]["responses"].as_object().expect("the operation has responses");
+        responses
+            .iter()
+            .filter(|(status, _)| status.starts_with('4') && *status != "401")
+            .map(|(status, response)| {
+                let description = self.resolve(response)["description"].as_str().unwrap();
+                let code =
+                    description.strip_prefix('`').and_then(|rest| rest.split_once('`')).expect("the description starts with a code").0;
+                (status.parse().unwrap(), code.to_owned())
+            })
+            .collect()
+    }
+
     /// The documented path that `path` is an instance of, preferring the one with the most literal segments, as the router does whatever the method.
     fn template(&self, path: &str) -> Option<String> {
         let segments: Vec<&str> = path.split('/').collect();
