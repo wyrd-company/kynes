@@ -12,7 +12,7 @@ Give the voucher a **Label** you can recognize in the list. In **What each token
 
 - **Time to live** runs from when each token is signed. Pick **1 hour**, **8 hours**, **24 hours** or **7 days** to cover the work, or review the duration a template gives you. A token signed just before the voucher ends can still work for its full lifetime. With **No expiry**, each token keeps working until it is revoked, even after the voucher ends. Prefer the shortest duration that covers the work.
 - **The voucher can be used for** controls when it can issue tokens. Choose **1 hour**, **8 hours**, **24 hours** or **7 days** from creation, or set **Until a date** to a deadline in your local time. **No time limit** leaves it usable until the count is spent or you cancel it. Prefer a deadline that matches the issuance window.
-- **Most tokens it yields** caps issuance. Each new token counts, including renewals after a token expires. A holder can [collect a token it already received](request-a-token.md#collect-the-token) without spending another use. Leave the field empty only if an unlimited number of tokens is acceptable within the time limit. At least one limit is required.
+- **Most tokens it yields** caps issuance. Each new token counts, including renewals after a token expires. Holders can pass along delegable grants or the delegable operator choice without spending another use, so the count does not limit how many holders can receive that authority. A holder can [collect a token it already received](request-a-token.md#collect-the-token) without spending another use. Leave the field empty only if an unlimited number of tokens is acceptable within the time limit. At least one limit is required.
 
 Set both voucher limits when you know the schedule and the number of tokens. Issuance stops when either limit is reached. A blank form starts with **24 hours** and **1** token. For a coordinator and two workers who each need one token for a 45-minute release, you might allow three tokens until 08:00 and set **Time to live** to **1 hour**. If the work needs renewals, allow for them in the count or choose a lifetime that covers the work. Review all terms and both limits when a template fills them in, especially delegable grants, operator choice and anything left unlimited.
 
@@ -32,9 +32,9 @@ Kynes shows the text only on creation. Leaving the page by **View voucher**, any
 
 Anyone with the text can use the remaining voucher from any configured client to get tokens on your authority, for any subject they name. If it leaks, open **Vouchers** and turn on **Show all vouchers**. A used-up or expired voucher may already have produced tokens that still work.
 
-1. Open the voucher. If it is live, choose **Cancel voucher**, then **Cancel and revoke**. This stops issuance and revokes every token it produced, including any issued while the confirmation was open. If the voucher has already ended and still has live tokens, choose **Revoke tokens** instead.
+1. Open the voucher. If it is live, choose **Cancel voucher**, then **Cancel and revoke**. This stops issuance and revokes every token it produced, including any issued while the confirmation was open. On an ended voucher, choose **Revoke tokens** when it still has live tokens, or when it shows more uses than stored tokens and has yet to be cancelled. Cancelling also discards any token still being issued.
 2. Read the result and the token subjects. Revocation also stops tokens delegated from the revoked tokens when the verifier checks revocation. [Offline verification skips that check](verify-a-token.md#verify-without-the-service) and can still report a revoked token as valid.
-3. Check what the listed threads did. Revocation cannot undo work that already happened.
+3. Check what work happened using your usual activity records. The subjects here are the names supplied by whoever used the voucher, and the list does not include anyone who received delegated authority. Revocation cannot undo work that already happened.
 
 Use **Cancel voucher only** when you want to stop future issuance and leave existing tokens working until their expiry or revocation.
 
