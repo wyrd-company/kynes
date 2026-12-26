@@ -21,8 +21,8 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { VisibleText } from "@/components/visible-text";
-import { ApiError, api, describeError, type TokenEntry, type TokenRequestEntry } from "@/lib/api";
-import { tokenQuery, tokenRequestQuery, tokensQuery, useMe } from "@/lib/queries";
+import { ApiError, api, describeError, type RequestEntry, type TokenEntry } from "@/lib/api";
+import { requestQuery, tokenQuery, tokensQuery, useMe } from "@/lib/queries";
 import { formatDateTime } from "@/lib/time";
 import { formFromRequest } from "@/lib/token-form";
 
@@ -36,22 +36,22 @@ const STATUS_BADGE = {
 export function RequestDetailView({ id }: { id: string }) {
   const me = useMe();
   const queryClient = useQueryClient();
-  const query = useQuery(tokenRequestQuery(id));
+  const query = useQuery(requestQuery(id));
   const [signed, setSigned] = useState<TokenEntry | null>(null);
   const [conflictMessage, setConflictMessage] = useState<string | null>(null);
   const [justDenied, setJustDenied] = useState(false);
 
   const deny = useMutation({
-    mutationFn: () => api.denyTokenRequest(id),
+    mutationFn: () => api.denyRequest(id),
     onSuccess: async (updated) => {
       setJustDenied(true);
-      queryClient.setQueryData(tokenRequestQuery(id).queryKey, updated);
-      await queryClient.invalidateQueries({ queryKey: ["token-requests"] });
+      queryClient.setQueryData(requestQuery(id).queryKey, updated);
+      await queryClient.invalidateQueries({ queryKey: ["requests"] });
     },
     onError: async (error) => {
       if (error instanceof ApiError && error.code === "request-already-decided") {
         setConflictMessage(error.message);
-        await queryClient.invalidateQueries({ queryKey: ["token-requests"] });
+        await queryClient.invalidateQueries({ queryKey: ["requests"] });
         await query.refetch();
         return;
       }
@@ -153,13 +153,13 @@ export function RequestDetailView({ id }: { id: string }) {
             }
             signLabel="Approve and sign token"
             signFn={async (request) => {
-              const result = await api.approveTokenRequest(query.data.id, request);
-              queryClient.setQueryData(tokenRequestQuery(query.data.id).queryKey, result.request);
+              const result = await api.approveRequest(query.data.id, request);
+              queryClient.setQueryData(requestQuery(query.data.id).queryKey, result.request);
               return result.token;
             }}
             onSigned={(tokenEntry) => {
               setSigned(tokenEntry);
-              void queryClient.invalidateQueries({ queryKey: ["token-requests"] });
+              void queryClient.invalidateQueries({ queryKey: ["requests"] });
               void queryClient.invalidateQueries({ queryKey: ["tokens"] });
               queryClient.setQueryData(tokensQuery("live").queryKey, (old: TokenEntry[] | undefined) =>
                 old ? [tokenEntry, ...old] : old,
@@ -167,7 +167,7 @@ export function RequestDetailView({ id }: { id: string }) {
             }}
             onConflict={async (error) => {
               setConflictMessage(error.message);
-              await queryClient.invalidateQueries({ queryKey: ["token-requests"] });
+              await queryClient.invalidateQueries({ queryKey: ["requests"] });
               await query.refetch();
             }}
             secondaryActions={
@@ -225,7 +225,7 @@ function DecidedRequest({
   conflictMessage,
   justDenied,
 }: {
-  entry: TokenRequestEntry;
+  entry: RequestEntry;
   operator: string;
   conflictMessage: string | null;
   justDenied: boolean;

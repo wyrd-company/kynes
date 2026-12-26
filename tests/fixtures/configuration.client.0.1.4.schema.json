@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wyrd-company/kynes/blob/main/docs/specifications/configuration.client.schema.json",
+  "title": "Kynes client configuration",
+  "description": "The settings of `kynes verify` and `kynes attenuate`, read from `~/.config/kynes/client.yml`. Every layer (a file, the environment, the command line) validates against this schema on its own. Once the layers are merged, `service-url` must be set unless `offline` is true.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "service-url": {
+      "description": "The URL of the Kynes service that publishes operators' public keys and the revoked list.",
+      "type": "string",
+      "pattern": "^https?://[^\\s/?#]+([/?#]\\S*)?$",
+      "examples": ["https://kynes.example.com"]
+    },
+    "offline": {
+      "description": "Make no network call: use only pinned keys, and do not check revocation.",
+      "type": "boolean",
+      "default": false
+    },
+    "pinned-keys": {
+      "description": "Operators' public keys, by handle, used before the service is asked. Layers merge key by key.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z0-9][a-z0-9-]*$" },
+      "additionalProperties": {
+        "description": "A Biscuit public key in the `ed25519/<hex>` form.",
+        "type": "string",
+        "pattern": "^ed25519/[0-9a-f]{64}$"
+      },
+      "default": {}
+    }
+  }
+}

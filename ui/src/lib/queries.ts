@@ -11,11 +11,11 @@ export const tokensQuery = (state: "live" | "all") =>
 export const tokenQuery = (id: string) =>
   queryOptions({ queryKey: ["tokens", "item", id], queryFn: () => api.token(id) });
 
-export const tokenRequestsQuery = (state: "pending" | "all") =>
-  queryOptions({ queryKey: ["token-requests", state], queryFn: () => api.tokenRequests(state) });
+export const requestsQuery = (state: "pending" | "all") =>
+  queryOptions({ queryKey: ["requests", state], queryFn: () => api.requests(state) });
 
-export const tokenRequestQuery = (id: string) =>
-  queryOptions({ queryKey: ["token-requests", "item", id], queryFn: () => api.tokenRequest(id) });
+export const requestQuery = (id: string) =>
+  queryOptions({ queryKey: ["requests", "item", id], queryFn: () => api.request(id) });
 
 export const grantNamesQuery = queryOptions({ queryKey: ["grant-names"], queryFn: api.grantNames });
 

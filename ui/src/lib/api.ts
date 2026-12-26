@@ -28,7 +28,7 @@ export interface TokenRequest {
 
 export type TokenState = "live" | "expired" | "revoked";
 
-export type TokenRequestStatus = "pending" | "approved" | "denied";
+export type RequestStatus = "pending" | "approved" | "denied";
 
 export interface TokenEntry {
   id: string;
@@ -44,9 +44,15 @@ export interface TokenEntry {
   token: string;
 }
 
-export interface TokenRequestEntry {
+/** What a request asks an operator to approve. */
+export type RequestKind = "token";
+
+export interface RequestEntry {
   id: string;
-  status: TokenRequestStatus;
+  kind: RequestKind;
+  status: RequestStatus;
+  /** The client the request came from, or null for one stored before clients had credentials. */
+  client: string | null;
   "created-at": string;
   "decided-by": string | null;
   "decided-at": string | null;
@@ -55,8 +61,8 @@ export interface TokenRequestEntry {
   approved: TokenRequest | null;
 }
 
-export interface ApprovedTokenRequest {
-  request: TokenRequestEntry;
+export interface ApprovedRequest {
+  request: RequestEntry;
   token: TokenEntry;
 }
 
@@ -149,15 +155,12 @@ export const api = {
     request<{ datalog: string }>("POST", "/api/tokens/preview", body).then((answer) => answer.datalog),
   createToken: (body: TokenRequest) => request<TokenEntry>("POST", "/api/tokens", body),
   revoke: (id: string) => request<TokenEntry>("POST", `/api/tokens/${encodeURIComponent(id)}/revoke`),
-  tokenRequests: (state: "pending" | "all") =>
-    request<{ requests: TokenRequestEntry[] }>("GET", `/api/token-requests?state=${state}`).then(
-      (answer) => answer.requests,
-    ),
-  tokenRequest: (id: string) => request<TokenRequestEntry>("GET", `/api/token-requests/${encodeURIComponent(id)}`),
-  approveTokenRequest: (id: string, body: TokenRequest) =>
-    request<ApprovedTokenRequest>("POST", `/api/token-requests/${encodeURIComponent(id)}/approve`, body),
-  denyTokenRequest: (id: string) =>
-    request<TokenRequestEntry>("POST", `/api/token-requests/${encodeURIComponent(id)}/deny`),
+  requests: (state: "pending" | "all") =>
+    request<{ requests: RequestEntry[] }>("GET", `/api/requests?state=${state}`).then((answer) => answer.requests),
+  request: (id: string) => request<RequestEntry>("GET", `/api/requests/${encodeURIComponent(id)}`),
+  approveRequest: (id: string, body: TokenRequest) =>
+    request<ApprovedRequest>("POST", `/api/requests/${encodeURIComponent(id)}/approve`, body),
+  denyRequest: (id: string) => request<RequestEntry>("POST", `/api/requests/${encodeURIComponent(id)}/deny`),
   grantNames: () => request<{ names: string[] }>("GET", "/api/grant-names").then((answer) => answer.names),
   setGrantNames: (names: string[]) =>
     request<{ names: string[] }>("PUT", "/api/grant-names", { names }).then((answer) => answer.names),

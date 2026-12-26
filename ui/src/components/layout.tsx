@@ -6,7 +6,7 @@ import { KynesMark, REPORT_ISSUE_URL } from "@/components/kynes-mark";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { describeError, signOutRequest } from "@/lib/api";
-import { tokenRequestsQuery, useMe } from "@/lib/queries";
+import { requestsQuery, useMe } from "@/lib/queries";
 
 const NAV = [
   { to: "/tokens", label: "Tokens", exact: true },
@@ -19,7 +19,7 @@ const NAV = [
 /** The frame of every view for a signed-in operator: where they are, who they are, and the way out. */
 export function AppLayout() {
   const me = useMe();
-  const pendingRequests = useQuery(tokenRequestsQuery("pending"));
+  const pendingRequests = useQuery(requestsQuery("pending"));
   const pendingCount = pendingRequests.data?.length ?? 0;
   const queryClient = useQueryClient();
   const navigate = useNavigate();
