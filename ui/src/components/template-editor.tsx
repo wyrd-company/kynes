@@ -48,6 +48,7 @@ export function TemplateEditor({
   showUnsavedChanges = true,
   blocked = () => null,
   notice,
+  failure,
   secondaryAction,
 }: {
   initialForm: TemplateForm;
@@ -76,6 +77,7 @@ export function TemplateEditor({
   blocked?: (form: TemplateForm) => string | null;
   /** What the operator has to know before they save, beside the button. */
   notice?: (form: TemplateForm, replace: (form: TemplateForm) => void) => ReactNode;
+  failure?: ReactNode;
   secondaryAction?: ReactNode;
 }) {
   const [initialForm] = useState(startsWith);
@@ -362,6 +364,7 @@ export function TemplateEditor({
 
         <div className="flex flex-col gap-3">
           {saveLabel && notice?.(form, replace)}
+          {saveLabel && failure}
           {saveLabel && errors.form && (
             <div ref={register("form")} tabIndex={-1} className="outline-none">
               <Alert variant="destructive">

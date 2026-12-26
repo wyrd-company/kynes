@@ -13,12 +13,12 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { toast } from "sonner";
-import { BackLink, FormBackButton } from "@/components/back-link";
+import { BackLink } from "@/components/back-link";
 import { CopyButton } from "@/components/copy-button";
 import { Field } from "@/components/field";
 import { LoadedNow } from "@/components/loaded-now";
 import { PageHeading, Section } from "@/components/page";
-import { NewTemplateEditor } from "@/components/save-as-template";
+import { useTemplateDraft } from "@/components/save-as-template";
 import { SteadyLabel } from "@/components/steady-label";
 import { SummaryRow } from "@/components/summary-row";
 import { TemplatePicker } from "@/components/template-picker";
@@ -31,9 +31,10 @@ import { VisibleText } from "@/components/visible-text";
 import { VoucherLimitsSummary } from "@/components/voucher-contents";
 import { ApiError, api, type CreatedVoucher, describeError, type Template, type VoucherTerms } from "@/lib/api";
 import { meQuery, templateQuery, useMe, vouchersQuery } from "@/lib/queries";
+import { draftContent } from "@/lib/request-draft";
 import { sessionEnded } from "@/lib/session";
 import { useStillHere } from "@/lib/still-here";
-import { lifetimeText, type TemplateForm } from "@/lib/template-form";
+import { lifetimeText } from "@/lib/template-form";
 import { formatDateTime } from "@/lib/time";
 import {
   matchesVoucher,
@@ -92,9 +93,10 @@ function NewVoucher({ template }: { template?: Template }) {
   const creating = useRef(false);
   const revealed = useRef(false);
   const here = useStillHere();
-  const [editingTemplate, setEditingTemplate] = useState(false);
-  const templateDraft = useRef<TemplateForm>(voucherTemplate(form));
-  const templateSource = useRef<VoucherForm | null>(null);
+  const asTemplate = useTemplateDraft(
+    "Back to new voucher",
+    <p>Save these terms and limits for reuse. Empty the grant values that vary.</p>,
+  );
   const { errors, register, show, left, changing, clear } = useFieldErrors();
   const current = preview?.form === form ? preview : null;
   const order = [
@@ -267,22 +269,7 @@ function NewVoucher({ template }: { template?: Template }) {
         </Section>
       </>
     );
-  if (editingTemplate)
-    return (
-      <>
-        <FormBackButton onClick={() => setEditingTemplate(false)}>Back to new voucher</FormBackButton>
-        <PageHeading title="Save as template" />
-        <NewTemplateEditor
-          initialForm={templateDraft.current}
-          keep={templateDraft}
-          intro={<p>Save these terms and limits for reuse. Empty the grant values that vary.</p>}
-          onSaved={() => {
-            templateSource.current = null;
-            setEditingTemplate(false);
-          }}
-        />
-      </>
-    );
+  if (asTemplate.editor) return asTemplate.editor;
 
   return (
     <>
@@ -452,11 +439,7 @@ function NewVoucher({ template }: { template?: Template }) {
             <Button
               type="button"
               variant="outline"
-              onClick={() => {
-                if (templateSource.current !== form) templateDraft.current = voucherTemplate(form);
-                templateSource.current = form;
-                setEditingTemplate(true);
-              }}
+              onClick={() => asTemplate.start(voucherTemplate(form), draftContent(form))}
             >
               Save as template
             </Button>
