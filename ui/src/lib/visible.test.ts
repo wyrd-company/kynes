@@ -92,6 +92,10 @@ describe("canLookAlike", () => {
       ["wyrd-\u0441ompany", "wyrd-company"],
       ["Caf\u00E9", "Cafe\u0301"],
       ["p\u0430yp\u0430l ", "paypal"],
+      ["rep\u03BF", "rep\u043E"],
+      ["Wait\u2026", "Wait..."],
+      ["\uFB01rst", "first"],
+      ["a \u2013 b", "a \u2014 b"],
     ])
       expect([canLookAlike(one, other), canLookAlike(other, one)], `${one}|${other}`).toEqual([true, true]);
   });
@@ -103,6 +107,8 @@ describe("canLookAlike", () => {
       ["merge", "merges"],
       ["Wait for CI", "Wait for the CI"],
       ["\u65E5\u672C", "\u4E2D\u56FD"],
+      ["\u043F\u043E\u0442", "\u043A\u043E\u0442"],
+      ["\u00E9t\u00E9", "\u00E8t\u00E8"],
     ])
       expect(canLookAlike(one, other), `${one}|${other}`).toBe(false);
   });
