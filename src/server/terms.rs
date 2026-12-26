@@ -3,6 +3,7 @@
 //! Everything here is pure: the time comes in as an argument. What a label, a grant or a directive may hold is the `token` module's to say, so terms are checked as the token request they make.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use time::{Duration, OffsetDateTime};
@@ -190,9 +191,9 @@ impl Terms {
     pub fn narrow(&self, asked: Narrowing, now: OffsetDateTime) -> Result<Terms, Nonconforming> {
         let mut narrowed = self.clone();
         if let Some(Held { operator_choice, grants }) = asked.held {
-            let may_delegate = |field: &str, what: &str, asked: bool, held: bool| {
+            let may_delegate = |field: &str, asked: bool, held: bool| {
                 if asked && !held {
-                    let reason = format!("the voucher does not let {what} be passed on: ask for it as not delegable");
+                    let reason = "the voucher does not let this be passed on: ask for it as not delegable";
                     return Err(Nonconforming::new(format!("{field}.delegable"), reason));
                 }
                 Ok(())
@@ -201,14 +202,13 @@ impl Terms {
                 let held = self
                     .operator_choice
                     .ok_or_else(|| Nonconforming::new("operator-choice", "the voucher does not hold the operator choice"))?;
-                may_delegate("operator-choice", "the operator choice", choice.delegable, held.delegable)?;
+                may_delegate("operator-choice", choice.delegable, held.delegable)?;
             }
             for (index, row) in grants.iter().enumerate() {
                 let field = format!("grants[{index}]");
-                let grant = format!("the grant {}={}", row.name, row.value.as_deref().unwrap_or_default());
                 let held = self.grants.iter().find(|held| held.name == row.name && held.value == row.value);
-                let held = held.ok_or_else(|| Nonconforming::new(&field, format!("the voucher does not hold {grant}")))?;
-                may_delegate(&field, &grant, row.delegable, held.delegable)?;
+                let held = held.ok_or_else(|| Nonconforming::new(&field, "the voucher does not hold this grant"))?;
+                may_delegate(&field, row.delegable, held.delegable)?;
             }
             narrowed.operator_choice = operator_choice;
             narrowed.grants = grants;
@@ -238,6 +238,22 @@ impl Terms {
 
 /// What the text of every voucher starts with, before its secret.
 pub const VOUCHER_PREFIX: &str = "kynes-voucher.";
+
+/// How long the secret of a voucher is: 32 bytes in URL-safe base64 without padding.
+pub const VOUCHER_SECRET_LENGTH: usize = 43;
+
+/// How much of a secret makes a text a voucher's. Whoever has less of one still has more than 120 bits to guess, and a file name such as `kynes-voucher.txt` is none.
+const TELLING_LENGTH: usize = 22;
+
+/// Where `text` holds the text of a voucher, or as much of one as could be completed by guessing. Whatever keeps a voucher out of a place asks this.
+pub fn find_voucher(text: &str) -> Option<Range<usize>> {
+    let in_a_secret = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+    text.match_indices(VOUCHER_PREFIX).find_map(|(at, _)| {
+        let secret = at + VOUCHER_PREFIX.len();
+        let length = text.as_bytes()[secret..].iter().take_while(|byte| in_a_secret(byte)).count();
+        (length >= TELLING_LENGTH).then_some(at..secret + length)
+    })
+}
 
 impl Limits {
     /// Checks these as those of a voucher created at `now`, and returns the last moment it can be used, if there is one.
@@ -512,6 +528,30 @@ mod tests {
         assert_eq!(filled.lifetime_seconds, None);
         assert_eq!(filled.operator_choice, choice);
         assert_eq!(supplied, ["operator-choice"]);
+    }
+
+    #[test]
+    fn a_voucher_is_found_wherever_enough_of_its_secret_follows_what_it_starts_with() {
+        let secret = &"Ab3-_".repeat(9)[..43];
+        let voucher = format!("kynes-voucher.{secret}");
+        for (text, found) in [
+            (voucher.clone(), Some(0..57)),
+            (format!("use '{voucher}' please"), Some(5..62)),
+            (format!("kynes-voucher.kynes-voucher.{secret}"), Some(14..71)),
+            (format!("kynes-voucher.{secret}more"), Some(0..61)),
+            // Cut short, for as long as the rest could be guessed.
+            (voucher[..14 + 42].to_owned(), Some(0..56)),
+            (voucher[..14 + 22].to_owned(), Some(0..36)),
+            (voucher[..14 + 21].to_owned(), None),
+            ("kynes-voucher.txt".to_owned(), None),
+            ("a voucher is written kynes-voucher.<secret>".to_owned(), None),
+            (format!("kynes-voucher. {secret}"), None),
+            (format!("kynes.alice.{secret}"), None),
+            (secret.to_owned(), None),
+            (String::new(), None),
+        ] {
+            assert_eq!(find_voucher(&text), found, "{text}");
+        }
     }
 
     #[test]

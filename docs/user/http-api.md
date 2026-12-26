@@ -68,7 +68,7 @@ Stores what an agent asks an operator to approve as pending, with the name of th
 
 The request's id is the first 32 characters of its `pickup-hash`. A submission whose id is stored already is recognised before its content is checked. The same body, byte for byte, answers 200 with the request as it is now, so a client that got no answer sends it again. While the token is being signed, that answer waits until the attempt has ended. A token that was signed and could not be stored is stored first, and answers 503 `token-not-stored` when that fails again. Any other body answers 409 `pickup-hash-in-use`.
 
-A request of the kind `token` that presents a `voucher` is never pending. The token is signed with the key of the voucher's operator before this answers `approved`, and a request beyond the voucher's terms answers 422 for the field that is. When the voucher was cancelled while the token was being signed, there is no token and this answers `denied`. A refused request is not stored and uses nothing of the voucher. Neither does one whose token could not be signed, which answers a 5xx: sent again, it is a new submission. One whose token was signed counts as a use, and so does one that a stop of the service interrupted while it was being signed.
+A request of the kind `token` that presents a `voucher` is never pending. The token is signed with the key of the voucher's operator before this answers `approved`, and a request beyond the voucher's terms answers 422 for the field that is. When the voucher was cancelled while the token was being signed, there is no token and this answers `denied`. A refused request is not stored and uses nothing of the voucher. Neither does one whose token could not be signed: sent again, it is a new submission. That answers a 5xx, also to a copy of the submission that was waiting for it, or 422 for an `expires-at` that passed meanwhile. One whose token was signed counts as a use, and so does one that a stop of the service interrupted, or that the database could not take back.
 
 Needs a client's credentials.
 
@@ -154,13 +154,14 @@ End the session, if there is one.
 
 Clears the session cookie in the browser. The service keeps no session state, so a copy of the cookie kept elsewhere stays valid until it expires or the cookie key changes.
 
-Request body: No input. The body is empty or `{}`, sent as `application/json`.
+Request body: No input. The body is empty or `{}`, sent as `application/json`. One that holds the text of a voucher answers 422.
 
 | Status | Response |
 |---|---|
 | `204` | The session cookie is cleared. |
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
+| `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
 
 ## Session endpoints
 
@@ -204,7 +205,7 @@ Generates an Ed25519 keypair, stores the private key in OpenBao and returns the 
 
 Needs a session.
 
-Request body: No input. The body is empty or `{}`, sent as `application/json`.
+Request body: No input. The body is empty or `{}`, sent as `application/json`. One that holds the text of a voucher answers 422.
 
 | Status | Response |
 |---|---|
@@ -213,6 +214,7 @@ Request body: No input. The body is empty or `{}`, sent as `application/json`.
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `409` | `keypair-exists`: the operator already has a keypair. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
+| `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request or, when a voucher is presented, no token could be signed with its operator's key. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request, presenting a voucher or submitting a request again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `GET /api/me`
@@ -300,7 +302,7 @@ Needs a session.
 |---|---|---|
 | `id` | path | The request's id. A request decided by another operator is not found. |
 
-Request body: No input. The body is empty or `{}`, sent as `application/json`.
+Request body: No input. The body is empty or `{}`, sent as `application/json`. One that holds the text of a voucher answers 422.
 
 | Status | Response |
 |---|---|
@@ -311,6 +313,7 @@ Request body: No input. The body is empty or `{}`, sent as `application/json`.
 | `404` | `not-found`: there is no such operator, token, request, template or voucher, or it is another operator's. |
 | `409` | `request-already-decided`: the request was already approved, denied or claimed. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
+| `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request or, when a voucher is presented, no token could be signed with its operator's key. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request, presenting a voucher or submitting a request again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `GET /api/templates`
@@ -374,7 +377,7 @@ Needs a session.
 |---|---|---|
 | `id` | path | The template's id. Another operator's personal template is not found, as one that does not exist. |
 
-Request body: No input. The body is empty or `{}`, sent as `application/json`.
+Request body: No input. The body is empty or `{}`, sent as `application/json`. One that holds the text of a voucher answers 422.
 
 | Status | Response |
 |---|---|
@@ -384,6 +387,7 @@ Request body: No input. The body is empty or `{}`, sent as `application/json`.
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `404` | `not-found`: there is no such operator, token, request, template or voucher, or it is another operator's. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
+| `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request or, when a voucher is presented, no token could be signed with its operator's key. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request, presenting a voucher or submitting a request again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `GET /api/templates/{id}/revisions`
@@ -512,7 +516,7 @@ Needs a session.
 |---|---|---|
 | `id` | path | The token's id. A token of another operator is not found. |
 
-Request body: No input. The body is empty or `{}`, sent as `application/json`.
+Request body: No input. The body is empty or `{}`, sent as `application/json`. One that holds the text of a voucher answers 422.
 
 | Status | Response |
 |---|---|
@@ -522,6 +526,7 @@ Request body: No input. The body is empty or `{}`, sent as `application/json`.
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `404` | `not-found`: there is no such operator, token, request, template or voucher, or it is another operator's. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
+| `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request or, when a voucher is presented, no token could be signed with its operator's key. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request, presenting a voucher or submitting a request again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `GET /api/vouchers`
@@ -600,7 +605,7 @@ Needs a session.
 
 Cancel one of the operator's vouchers, and revoke its tokens when asked to.
 
-The voucher produces no token from then on. One that is being signed at that moment is discarded and its request denied. With `revoke-tokens` every token it produced is revoked too, and both take effect or neither does. Cancelling a cancelled voucher keeps the first time and is not an error, so its tokens can still be revoked this way.
+The voucher produces no token from then on. One that is being signed at that moment is discarded and its request denied. With `revoke-tokens` every token it produced is revoked too, and both take effect or neither does. Cancelling a cancelled voucher keeps the first time and is not an error, so its tokens can still be revoked this way. The answer is the voucher once the tokens that were signed and not stored yet are discarded, so their uses are no longer counted.
 
 Needs a session.
 

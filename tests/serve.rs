@@ -462,6 +462,15 @@ fn no_log_line_and_no_file_of_the_service_holds_a_voucher() {
         expect(&[], 3, says);
         database("DROP TRIGGER fail;");
     }
+    // In places where it does not belong.
+    let label = format!(r#"{{"label":"{voucher}","subject":{{"kind":"other","id":"x"}}}}"#);
+    for (path, body) in [("/api/tokens", label.as_str()), (&format!("/api/tokens/{voucher}/revoke"), "{}"), ("/api/key", &label)] {
+        let (status, answer) = service.post(path, cookie, body).unwrap();
+        assert!(status.starts_with("HTTP/1.0 4") && !answer.contains(voucher), "{path}: {status} {answer}");
+    }
+    for path in [format!("/api/public/operators/{voucher}"), format!("/api/tokens?state={voucher}"), format!("/vouchers/{voucher}")] {
+        assert!(!service.get_with_headers(&path, &[("Cookie", cookie)]).1.contains(voucher), "{path}");
+    }
     let cancel = format!("/api/vouchers/{}/cancel", created["voucher"]["id"].as_str().unwrap());
     assert_eq!(service.post(&cancel, cookie, r#"{"revoke-tokens":true}"#).unwrap().0, "HTTP/1.0 200 OK");
     expect(&[], 1, "rejected (voucher-cancelled)");

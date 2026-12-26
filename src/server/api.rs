@@ -20,6 +20,7 @@ use axum::{Extension, Json, Router, middleware};
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
+use serde_path_to_error::Segment as PathSegment;
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 
@@ -30,7 +31,7 @@ use super::store::{
     AddOutcome, ClaimOutcome, CompleteOutcome, DenyOutcome, OperatorRecord, RequestKind, RequestRecord, RequestStatus, StoreError,
     TokenRecord,
 };
-use super::terms::{Nonconforming, OperatorChoice, Terms, TermsGrant};
+use super::terms::{self, Nonconforming, OperatorChoice, Terms, TermsGrant};
 use super::{Attempt, Service, Unstored};
 use crate::identity::{Identity, IdentityError, Kind};
 use crate::token::{self, Grant, GrantEntry, OPERATOR_GRANT, RequestError, TokenRequest};
@@ -186,7 +187,7 @@ fn refused(error: RequestError) -> ApiError {
     }
 }
 
-/// A JSON body. One that is not JSON is answered 400 `bad-request`, and one that does not have the request's shape 422 `invalid-request` with the field it fails at.
+/// A JSON body, which is an object. One that is not JSON is answered 400 `bad-request`, and one that does not have the request's shape 422 `invalid-request` with the field it fails at. No answer repeats what the body holds.
 pub struct JsonBody<T>(pub T);
 
 impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for JsonBody<T> {
@@ -194,6 +195,20 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for JsonBody<T> {
 
     async fn from_request(request: Request, state: &S) -> Result<Self, ApiError> {
         parse_json(&read_body(request, state).await?).map(JsonBody)
+    }
+}
+
+/// The body of an endpoint that takes no input. It is not used for anything, and is refused all the same when it holds a voucher.
+pub struct NoInput;
+
+impl<S: Send + Sync> FromRequest<S> for NoInput {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, ApiError> {
+        if let Ok(Ok(body)) = read_body(request, state).await.map(|bytes| serde_json::from_slice(&bytes)) {
+            refuse_vouchers(&body, None)?;
+        }
+        Ok(NoInput)
     }
 }
 
@@ -223,8 +238,87 @@ impl<T: OwnFields, S: Send + Sync> FromRequest<S> for BodyWithTerms<T> {
     }
 }
 
-/// Reads a JSON body as [`JsonBody`] says.
+/// Reads a JSON body as [`JsonBody`] says. It is refused when it holds a voucher.
 fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ApiError> {
+    check_body(bytes, None)?;
+    deserialize(bytes)
+}
+
+/// Checks what holds for every body, whatever its shape: it is an object, it has lists only where one is defined, because a list in place of an object would be read by position, and it holds no voucher, except in the field `presents` at its top.
+fn check_body(bytes: &[u8], presents: Option<&str>) -> Result<(), ApiError> {
+    let body: Value = deserialize(bytes)?;
+    if !body.is_object() {
+        return Err(ApiError::invalid("", "the body is not an object"));
+    }
+    refuse_vouchers(&body, presents)?;
+    refuse_misplaced_lists(&body, "")
+}
+
+/// The fields of any body that hold a list.
+const LISTS: [&str; 3] = ["grants", "directives", "names"];
+
+fn refuse_misplaced_lists(value: &Value, at: &str) -> Result<(), ApiError> {
+    let Value::Object(fields) = value else { return Ok(()) };
+    for (name, field) in fields {
+        let at = below(at, name);
+        match field {
+            Value::Array(rows) if LISTS.contains(&name.as_str()) => {
+                for (index, row) in rows.iter().enumerate() {
+                    let at = format!("{at}[{index}]");
+                    if row.is_array() {
+                        return Err(ApiError::invalid(at, "this is not a list"));
+                    }
+                    refuse_misplaced_lists(row, &at)?;
+                }
+            }
+            Value::Array(_) => return Err(ApiError::invalid(at, "this is not a list")),
+            field => refuse_misplaced_lists(field, &at)?,
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a body that holds the text of a voucher, except in the field `presents` at its top. Anywhere else it would be stored, signed or shown to others, and whoever reads it could use the voucher. The answer names the field and not the text.
+fn refuse_vouchers(body: &Value, presents: Option<&str>) -> Result<(), ApiError> {
+    let elsewhere = match body {
+        Value::Object(fields) => fields.iter().filter(|(name, _)| Some(name.as_str()) != presents).find_map(|(name, field)| {
+            if terms::find_voucher(name).is_some() { Some(String::new()) } else { place_of_voucher(field, &below("", name)) }
+        }),
+        other => place_of_voucher(other, "").map(|_| String::new()),
+    };
+    match elsewhere {
+        Some(at) => Err(ApiError::invalid(
+            at,
+            "this holds the text of a voucher, which whoever reads it can use: a voucher belongs in the field `voucher` of a request that presents it, and nowhere else",
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Where in `value`, which is at `at`, the text of a voucher is.
+fn place_of_voucher(value: &Value, at: &str) -> Option<String> {
+    match value {
+        Value::String(text) => terms::find_voucher(text).map(|_| at.to_owned()),
+        Value::Array(items) => items.iter().enumerate().find_map(|(index, item)| place_of_voucher(item, &format!("{at}[{index}]"))),
+        Value::Object(fields) => fields.iter().find_map(|(name, field)| {
+            if terms::find_voucher(name).is_some() { Some(at.to_owned()) } else { place_of_voucher(field, &below(at, name)) }
+        }),
+        Value::Null | Value::Bool(_) | Value::Number(_) => None,
+    }
+}
+
+/// The field `name` of what is at `at`, as an answer names it: by the object that holds it when the name is in no form that a field has, because then it may be anything.
+fn below(at: &str, name: &str) -> String {
+    let is_field_name = name.len() <= 32 && !name.is_empty() && name.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'-'));
+    match (is_field_name, at.is_empty()) {
+        (false, _) => at.to_owned(),
+        (true, true) => name.to_owned(),
+        (true, false) => format!("{at}.{name}"),
+    }
+}
+
+/// Reads JSON text into the shape `T`.
+fn deserialize<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ApiError> {
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     let value = conforming(&mut deserializer)?;
     deserializer.end().map_err(|error| ApiError::bad_request(format!("The body is not JSON: {}.", without_position(&error))))?;
@@ -234,20 +328,35 @@ fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ApiError> {
 /// Reads JSON into the shape `T`, naming the field that does not have it.
 fn conforming<'de, T: DeserializeOwned>(json: impl Deserializer<'de, Error = serde_json::Error>) -> Result<T, ApiError> {
     serde_path_to_error::deserialize(json).map_err(|error| {
-        let path = error.path().to_string();
+        let mut field = error.path().iter().fold(String::new(), |at, segment| match segment {
+            PathSegment::Map { key } => below(&at, key),
+            PathSegment::Seq { index } => format!("{at}[{index}]"),
+            PathSegment::Enum { .. } | PathSegment::Unknown => at,
+        });
         let inner = error.into_inner();
         let message = without_position(&inner);
         if !inner.is_data() {
             return ApiError::bad_request(format!("The body is not JSON: {message}."));
         }
         // The path ends at an unknown field, but at the object that lacks a missing one.
-        let mut field = if path == "." { String::new() } else { path };
         if let Some(name) = message.strip_prefix("missing field `") {
-            let name = name.split('`').next().unwrap_or_default();
-            field = if field.is_empty() { name.to_owned() } else { format!("{field}.{name}") };
+            field = below(&field, name.split('`').next().unwrap_or_default());
         }
-        ApiError::invalid(field, message)
+        ApiError::invalid(field, without_what_was_found(&message))
     })
+}
+
+/// Why a body does not have its shape, from what serde says, which is what it found and then what it expected. What it found is the caller's, so it is left out.
+fn without_what_was_found(message: &str) -> String {
+    let found = ["invalid type: ", "invalid value: ", "invalid length ", "unknown variant `", "unknown field `"];
+    let Some(what) = found.iter().find(|what| message.starts_with(**what)) else { return message.to_owned() };
+    let expected = message.rfind(", expected ").map(|at| &message[at + ", ".len()..]);
+    match (*what, expected) {
+        ("unknown field `", Some(expected)) => format!("there is no such field: {expected}"),
+        ("unknown field `", None) => "there is no such field".to_owned(),
+        (_, Some(expected)) => expected.to_owned(),
+        (_, None) => "this does not have the form that is defined for it".to_owned(),
+    }
 }
 
 /// A serde_json error's message without the line and column, which say nothing to a person filling in a form.
@@ -321,7 +430,9 @@ impl TokenRequestBody {
     /// What there is to sign. Only the subject and the expiry are checked here, because the `token` module takes them already parsed; the module checks the rest, and [`ToSign`] the lifetime, against a time.
     fn to_sign(&self) -> Result<ToSign, ApiError> {
         let expires = stated_expiry(self.expires_at, self.lifetime_seconds)?;
-        let kind: Kind = self.subject.kind.parse().map_err(|error: IdentityError| ApiError::invalid("subject.kind", error.to_string()))?;
+        let kind: Kind = self.subject.kind.parse().map_err(|_: IdentityError| {
+            ApiError::invalid("subject.kind", "this is not a kind of identity: use t3-thread, dagu-workflow, dagu-run or other")
+        })?;
         let subject = Identity::new(kind, self.subject.id.clone()).map_err(|error| ApiError::invalid("subject.id", error.to_string()))?;
         let request = TokenRequest {
             label: self.label.clone(),
@@ -553,7 +664,7 @@ async fn list_operators(State(service): State<Arc<Service>>) -> Result<Json<Valu
 async fn get_operator(State(service): State<Arc<Service>>, Segment(handle): Segment) -> Result<Json<Value>, ApiError> {
     match service.store().operator(&handle).await? {
         Some(record) => Ok(Json(operator_body(&record))),
-        None => Err(ApiError::not_found(format!("No operator named {handle:?} has a keypair."))),
+        None => Err(ApiError::not_found("No operator with that handle has a keypair.")),
     }
 }
 
@@ -766,19 +877,20 @@ async fn submit_request(
     })?;
     // The same submission sent again is recognised before anything else about it is checked, because what it depends on may have changed since.
     let submission_hash = sha256(&bytes);
-    let pickup_hash = parse_json::<SubmittedPickupHash>(&bytes).map(|submitted| submitted.pickup_hash);
+    let pickup_hash = deserialize::<SubmittedPickupHash>(&bytes).map(|submitted| submitted.pickup_hash);
     if let Ok(pickup_hash) = &pickup_hash
         && let Some(known) = service.store().submitted_request(pickup_hash.request_id()).await?
     {
         return submitted_again(&service, known, &submission_hash).await;
     }
-    let SubmittedKind { kind, voucher } = parse_json(&bytes)?;
+    check_body(&bytes, Some("voucher"))?;
+    let SubmittedKind { kind, voucher } = deserialize(&bytes)?;
     if kind == RequestKind::Token && voucher.is_some() {
         return vouchers::submit(&service, client, pickup_hash?, submission_hash, &bytes).await;
     }
     let now = service.now();
     let (mut body, template, has_label) = match kind {
-        RequestKind::Token => parse_json::<SubmittedToken>(&bytes)?.checked(now)?,
+        RequestKind::Token => deserialize::<SubmittedToken>(&bytes)?.checked(now)?,
         RequestKind::Voucher | RequestKind::Template => {
             return Err(ApiError::invalid("kind", format!("this service does not take {} requests, only token requests", kind.as_str())));
         }
@@ -828,22 +940,24 @@ fn receipt(service: &Service, status: StatusCode, record: &RequestRecord) -> Res
 }
 
 /// Answers a submission whose request is stored already, as `record` was read: the same one with that request once no attempt to sign its token is running, and any other with a conflict. A token that was signed and could not be stored is stored now.
+///
+/// A request that presented a voucher goes away when its token could not be signed, and another submission can take its id then. So every record that is read here, and the token that is held, has to be this submission's before it says anything about it.
 async fn submitted_again(service: &Arc<Service>, mut record: RequestRecord, submission_hash: &str) -> Result<Response, ApiError> {
-    if record.submission_hash.as_deref() != Some(submission_hash) {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "pickup-hash-in-use",
-            "Another request has this pickup-hash. Generate a new pickup secret, and submit again with its hash.",
-        ));
-    }
     let id = record.id.clone();
     let mut progress = service.progress();
     let mut nothing_ran = false;
     loop {
+        if record.submission_hash.as_deref() != Some(submission_hash) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "pickup-hash-in-use",
+                "Another request has this pickup-hash. Generate a new pickup secret, and submit again with its hash.",
+            ));
+        }
         if record.status != RequestStatus::Issuing {
             return Ok(receipt(service, StatusCode::OK, &record));
         }
-        if let Some((unstored, attempt)) = service.take_unstored(&id, |_| true) {
+        if let Some((unstored, attempt)) = service.take_unstored(&id, |held| held.submission_hash.as_deref() == Some(submission_hash)) {
             store_held(attempt, unstored).await?;
         } else if service.is_attempted(&id) {
             nothing_ran = false;
@@ -855,7 +969,6 @@ async fn submitted_again(service: &Arc<Service>, mut record: RequestRecord, subm
             // The attempt may have ended after the request was read. Only what is read from here on says what it left.
             nothing_ran = true;
         }
-        // Only a request that presented a voucher goes away, when its token could not be signed.
         record = service.store().submitted_request(&id).await?.ok_or_else(|| {
             ApiError::custody(format!("the submission of the request {id} waited for an attempt to sign its token, which failed"))
         })?;
@@ -927,7 +1040,7 @@ async fn me(State(service): State<Arc<Service>>, Operator(operator): Operator) -
     })))
 }
 
-async fn create_keypair(State(service): State<Arc<Service>>, Changing(operator): Changing) -> Result<Response, ApiError> {
+async fn create_keypair(State(service): State<Arc<Service>>, Changing(operator): Changing, _: NoInput) -> Result<Response, ApiError> {
     let exists = || ApiError::new(StatusCode::CONFLICT, "keypair-exists", "You already have a keypair.");
     if service.store().operator(&operator).await?.is_some() {
         return Err(exists());
@@ -947,7 +1060,7 @@ fn wants_all(query: Option<&str>) -> Result<bool, ApiError> {
         match pair.split_once('=').unwrap_or((pair, "")) {
             ("state", "live") => all = false,
             ("state", "all") => all = true,
-            ("state", other) => return Err(ApiError::bad_request(format!("The state {other:?} is not one of live or all."))),
+            ("state", _) => return Err(ApiError::bad_request("The state is not one of live or all.")),
             _ => {}
         }
     }
@@ -1063,6 +1176,7 @@ async fn revoke_token(
     State(service): State<Arc<Service>>,
     Changing(operator): Changing,
     Segment(id): Segment,
+    _: NoInput,
 ) -> Result<Json<TokenEntry>, ApiError> {
     let now = service.now();
     let record = service.store().revoke(&operator, &id, now.unix_timestamp()).await?.ok_or_else(no_token)?;
@@ -1100,7 +1214,7 @@ fn wants_all_requests(query: Option<&str>) -> Result<bool, ApiError> {
         match pair.split_once('=').unwrap_or((pair, "")) {
             ("state", "pending") => all = false,
             ("state", "all") => all = true,
-            ("state", other) => return Err(ApiError::bad_request(format!("The state {other:?} is not one of pending or all."))),
+            ("state", _) => return Err(ApiError::bad_request("The state is not one of pending or all.")),
             _ => {}
         }
     }
@@ -1172,7 +1286,10 @@ async fn approve_request(
         async move {
             let _attempt = service.attempt(&id);
             match service.store().claim_request(&id, &operator, now.unix_timestamp(), &approved).await? {
-                ClaimOutcome::Claimed => issue_token(&service, &id, token_id, &operator, to_sign, approved, None).await,
+                ClaimOutcome::Claimed => {
+                    let submission_hash = known.submission_hash;
+                    issue_token(&service, Claim { id, submission_hash, token_id, operator, to_sign, approved, voucher_id: None }).await
+                }
                 ClaimOutcome::NotFound => Err(no_request()),
                 ClaimOutcome::AlreadyDecided { status, decided_by } => Err(already_decided(status, decided_by.as_deref(), &operator)),
             }
@@ -1211,21 +1328,27 @@ async fn store_held(attempt: Attempt, unstored: Unstored) -> Result<Issued, ApiE
     finish(tokio::spawn(async move { store_token(&attempt.service, &attempt.id, unstored).await })).await
 }
 
-/// Signs the token of the request `id`, which is claimed for `operator` on the content `approved`, and stores it with the decision. `voucher_id` is the voucher that the request presented, if any. When signing fails, the claim is undone.
-async fn issue_token(
-    service: &Service,
-    id: &str,
+/// A request that is claimed for an operator, by their approval or by their voucher, with what it takes to sign and store its token.
+struct Claim {
+    id: String,
+    submission_hash: Option<String>,
     token_id: String,
-    operator: &str,
+    operator: String,
     to_sign: ToSign,
+    /// What was approved, as the request records it.
     approved: String,
+    /// The voucher that the request presented, if any.
     voucher_id: Option<String>,
-) -> Result<Issued, ApiError> {
-    let signed = match service.custody().sign(operator, &to_sign, service.clock()).await {
+}
+
+/// Signs the token of a claimed request, and stores it with the decision. When signing fails, the claim is undone.
+async fn issue_token(service: &Service, claim: Claim) -> Result<Issued, ApiError> {
+    let Claim { id, submission_hash, token_id, operator, to_sign, approved, voucher_id } = claim;
+    let signed = match service.custody().sign(&operator, &to_sign, service.clock()).await {
         Ok(signed) => signed,
         Err(error) => {
             // Nothing was signed, so the request can be approved or submitted again.
-            if let Err(error) = service.store().release_request_claim(id, operator).await {
+            if let Err(error) = service.store().release_request_claim(&id, &operator).await {
                 eprintln!(
                     "error: the request {id} was not signed, stays claimed all the same, and is interrupted at the next start: {error}"
                 );
@@ -1233,8 +1356,8 @@ async fn issue_token(
             return Err(unsigned(error));
         }
     };
-    let token = token_record(token_id, operator.to_owned(), to_sign.request, approved.clone(), signed, voucher_id);
-    store_token(service, id, Unstored { approved, token }).await
+    let token = token_record(token_id, operator, to_sign.request, approved.clone(), signed, voucher_id);
+    store_token(service, &id, Unstored { submission_hash, approved, token }).await
 }
 
 /// Stores a signed token and the approval of its request `id`, unless the voucher it comes from has been cancelled. When that fails, the token is held, so that the next attempt signs nothing.
@@ -1254,6 +1377,7 @@ async fn deny_request(
     State(service): State<Arc<Service>>,
     Changing(operator): Changing,
     Segment(id): Segment,
+    _: NoInput,
 ) -> Result<Json<RequestEntry>, ApiError> {
     let now = service.now();
     match service.store().deny_request(&id, &operator, now.unix_timestamp()).await? {
@@ -1287,14 +1411,14 @@ async fn set_grant_names(
         if !token::is_grant_name(name) {
             return Err(ApiError::invalid(
                 field,
-                format!("{name:?} is not a grant name: use lower-case letters, digits and hyphens, not starting with a hyphen"),
+                "this is not a grant name: use lower-case letters, digits and hyphens, not starting with a hyphen",
             ));
         }
         if name == OPERATOR_GRANT {
             return Err(ApiError::invalid(field, "a grant named operator is set with the operator choice, not as a grant"));
         }
         if !seen.insert(name) {
-            return Err(ApiError::invalid(field, format!("{name:?} is listed twice")));
+            return Err(ApiError::invalid(field, "this name is listed twice"));
         }
     }
     service.store().set_grant_names(body.names.clone()).await?;
@@ -1372,15 +1496,76 @@ mod tests {
         assert_eq!(receipt(retried).await.unwrap(), receipt(second).await.unwrap());
     }
 
+    /// While one submission waits, the attempt it waits for fails, which deletes the request, and another submission with the same pickup hash takes the id. The first is told that, and neither gets the other's answer nor stores the other's token.
+    #[tokio::test]
+    async fn a_request_that_took_the_id_of_one_that_went_away_is_another() {
+        let state_dir = tempfile::tempdir().unwrap();
+        let service = Arc::new(service(state_dir.path()).await);
+        let request = |id: &str, submission: &str| RequestRecord {
+            id: id.to_owned(),
+            kind: RequestKind::Token,
+            status: RequestStatus::Issuing,
+            client: None,
+            request: "{}".to_owned(),
+            pickup_hash: Some(id.to_owned()),
+            submission_hash: Some(submission.to_owned()),
+            created: 1,
+            decided_by: Some("alice".to_owned()),
+            decided_at: Some(1),
+            token_id: None,
+            final_request: Some("{}".to_owned()),
+            presented_voucher_id: None,
+        };
+        for held in [false, true] {
+            let id = if held { "held" } else { "decided" };
+            let read = request(id, "the first");
+            // What is stored by now is the other one: decided, or with a signed token that could not be stored.
+            let mut other = request(id, "the second");
+            if held {
+                let subject = Identity::new(Kind::Other, "x").unwrap();
+                let content = TokenRequest {
+                    label: "x".to_owned(),
+                    subject,
+                    operator_choice: None,
+                    grants: Vec::new(),
+                    directives: Vec::new(),
+                    expires: None,
+                };
+                let to_sign = ToSign { request: content.clone(), lifetime_seconds: None };
+                let signed = service.custody().sign("alice", &to_sign, service.clock()).await.unwrap();
+                let token = token_record("the-token".to_owned(), "alice".to_owned(), content, "{}".to_owned(), signed, None);
+                let submission_hash = other.submission_hash.clone();
+                service.hold_unstored(id.to_owned(), Unstored { submission_hash, approved: "{}".to_owned(), token });
+            } else {
+                other.status = RequestStatus::Denied;
+            }
+            service.store().add_request(other).await.unwrap();
+            let answer = submitted_again(&service, read, "the first").await.unwrap_err();
+            assert_eq!((answer.status(), answer.code()), (StatusCode::CONFLICT, "pickup-hash-in-use"), "{id}");
+            assert_eq!(service.is_unstored(id), held, "the other's token is still held for the other");
+            assert!(service.store().tokens("alice", None).await.unwrap().is_empty());
+        }
+        // For the other one it is there.
+        let read = service.store().submitted_request("held").await.unwrap().unwrap();
+        assert_eq!(submitted_again(&service, read, "the second").await.unwrap().status(), StatusCode::OK);
+        assert_eq!(service.store().tokens("alice", None).await.unwrap().len(), 1);
+    }
+
+    /// A service with a keypair for `alice`.
+    async fn service(state_dir: &std::path::Path) -> Service {
+        let key = SecretSource::Value(SecretString::new("a cookie key for the tests, at least 32 bytes".to_owned()));
+        let sessions = Sessions::new(Secret { source: key, dir: Default::default() }, &"https://kynes.example.com".parse().unwrap());
+        let service = Service::new(Store::open(state_dir).unwrap(), Arc::new(Memory::new()), sessions);
+        let public_key = service.custody().create("alice").await.unwrap().to_string();
+        service.store().add_operator(OperatorRecord { handle: "alice".to_owned(), public_key, created: 1 }).await.unwrap();
+        service
+    }
+
     /// The request was read while its token was being signed, and by the time that is looked at the attempt has ended.
     #[tokio::test]
     async fn a_submission_sent_again_is_answered_by_how_the_request_stands_and_not_by_how_it_was_read() {
         let state_dir = tempfile::tempdir().unwrap();
-        let key = SecretSource::Value(SecretString::new("a cookie key for the tests, at least 32 bytes".to_owned()));
-        let sessions = Sessions::new(Secret { source: key, dir: Default::default() }, &"https://kynes.example.com".parse().unwrap());
-        let service = Arc::new(Service::new(Store::open(state_dir.path()).unwrap(), Arc::new(Memory::new()), sessions));
-        let public_key = service.custody().create("alice").await.unwrap().to_string();
-        service.store().add_operator(OperatorRecord { handle: "alice".to_owned(), public_key, created: 1 }).await.unwrap();
+        let service = Arc::new(service(state_dir.path()).await);
         for (id, ends) in [("signed", true), ("stranded", false)] {
             let pending = RequestRecord {
                 id: id.to_owned(),
@@ -1408,7 +1593,16 @@ mod tests {
                     TokenRequest { label, subject, operator_choice: None, grants: Vec::new(), directives: Vec::new(), expires: None };
                 let attempt = service.attempt(id);
                 let to_sign = ToSign { request, lifetime_seconds: None };
-                issue_token(&service, id, "a-token".to_owned(), "alice", to_sign, "{}".to_owned(), None).await.unwrap();
+                let claim = Claim {
+                    id: id.to_owned(),
+                    submission_hash: Some("the submission".to_owned()),
+                    token_id: "a-token".to_owned(),
+                    operator: "alice".to_owned(),
+                    to_sign,
+                    approved: "{}".to_owned(),
+                    voucher_id: None,
+                };
+                issue_token(&service, claim).await.unwrap();
                 drop(attempt);
             }
             let answer = submitted_again(&service, read, "the submission").await;

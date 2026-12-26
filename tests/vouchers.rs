@@ -189,6 +189,15 @@ impl Bench {
         self.harness.call(Method::POST, &format!("/api/vouchers/{}/cancel", voucher.id), Some(&self.alice), body).await
     }
 
+    /// Runs `meanwhile` while another connection holds the database, so that whatever is sent before has to wait for its turn.
+    async fn while_the_database_is_busy(&self, meanwhile: impl FnOnce()) {
+        let database = self.database();
+        database.execute_batch("BEGIN IMMEDIATE").unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        meanwhile();
+        database.execute_batch("ROLLBACK").unwrap();
+    }
+
     fn database(&self) -> rusqlite::Connection {
         rusqlite::Connection::open(self.harness.state_dir.path().join(FILE_NAME)).unwrap()
     }
@@ -240,6 +249,10 @@ fn holds(token: &Verification) -> Vec<String> {
 fn refusal(answer: &Answer) -> (u16, String, String) {
     let text = |field: &str| answer.body[field].as_str().unwrap_or_default().to_owned();
     (answer.status.as_u16(), text("code"), text("field"))
+}
+
+fn rfc3339(at: time::OffsetDateTime) -> String {
+    at.format(&time::format_description::well_known::Rfc3339).unwrap()
 }
 
 fn refused(status: u16, code: &str, field: &str) -> (u16, String, String) {
@@ -679,6 +692,78 @@ async fn a_use_that_was_reserved_in_time_yields_a_token_with_its_whole_lifetime(
     assert_eq!(token.expires.unwrap() - token.issued.unwrap(), time::Duration::hours(8));
 }
 
+/// The request arrives in time and has to wait for its turn, so the moment that counts is the one at which its use is reserved.
+#[tokio::test]
+async fn a_voucher_is_judged_at_the_moment_the_use_is_reserved() {
+    let bench = Bench::new().await;
+    for (waits, code) in [(60, None), (61, Some("voucher-expired"))] {
+        let voucher = bench.voucher(&release(json!({ "valid-for-seconds": 60, "max-tokens": 1 }))).await;
+        let before = (bench.requests(), bench.keys.signed());
+        let (((pickup, answer), ()), arrived) = {
+            let arrived = bench.harness.now();
+            // The connection that holds the database is there first.
+            let busy = bench.while_the_database_is_busy(|| bench.harness.advance(time::Duration::seconds(waits)));
+            let present = async {
+                tokio::task::yield_now().await;
+                bench.present(&voucher, json!({})).await
+            };
+            (tokio::join!(present, busy), arrived)
+        };
+        match code {
+            Some(code) => {
+                assert_eq!(refusal(&answer), refused(403, code, ""), "{}", answer.text);
+                assert_eq!((bench.requests(), bench.keys.signed()), before, "nothing is stored or signed");
+                assert_eq!(bench.standing(&voucher).await, standing("expired", 0, &[]));
+            }
+            None => {
+                assert_eq!(answer.status, APPROVED, "{}", answer.text);
+                let token = bench.collected(&pickup).await;
+                assert_eq!(
+                    token.expires.unwrap() - token.issued.unwrap(),
+                    time::Duration::hours(8),
+                    "a use in time has its whole lifetime"
+                );
+                let request = bench.harness.get(&format!("/api/requests/{}", pickup.id()), Some(&bench.alice)).await.body;
+                assert_eq!(request["decided-at"], json!(rfc3339(arrived + time::Duration::seconds(waits))));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_voucher_is_created_and_cancelled_at_the_moment_that_is_stored() {
+    let bench = Bench::new().await;
+    let harness = &bench.harness;
+    let minute = || harness.advance(time::Duration::minutes(1));
+    let start = harness.now();
+    let after = |minutes: i64| json!(rfc3339(start + time::Duration::minutes(minutes)));
+    // Its time counts from when it is created, and a time that has passed by then is none.
+    let create = async |limits: Value| {
+        let create = async {
+            tokio::task::yield_now().await;
+            harness.post("/api/vouchers", &bench.alice, release(limits)).await
+        };
+        tokio::join!(create, bench.while_the_database_is_busy(minute)).0
+    };
+    let created = create(json!({ "valid-for-seconds": 600 })).await;
+    assert_eq!(created.body["voucher"]["created-at"], after(1), "{}", created.text);
+    assert_eq!(created.body["voucher"]["limits"]["expires-at"], after(11));
+    let late = create(json!({ "expires-at": after(2) })).await;
+    assert_eq!(refusal(&late), refused(422, "invalid-request", "limits.expires-at"), "{}", late.text);
+
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    let voucher = Voucher { id: text(&created.body["voucher"]["id"]), text: text(&created.body["text"]) };
+    bench.token(&voucher, json!({})).await;
+    let cancel = async {
+        tokio::task::yield_now().await;
+        bench.cancel(&voucher, Some(json!({ "revoke-tokens": true }))).await
+    };
+    let (cancelled, ()) = tokio::join!(cancel, bench.while_the_database_is_busy(minute));
+    assert_eq!(cancelled.body["cancelled-at"], after(3), "{}", cancelled.text);
+    let token = harness.get(&format!("/api/tokens/{}", text(&cancelled.body["tokens"][0]["id"])), Some(&bench.alice)).await.body;
+    assert_eq!((&token["issued-at"], &token["revoked-at"]), (&after(2), &after(3)));
+}
+
 #[tokio::test]
 async fn a_token_that_was_revoked_or_has_expired_is_still_a_use() {
     let bench = Bench::new().await;
@@ -946,7 +1031,7 @@ async fn cancelling_a_voucher_stops_it_and_revokes_its_tokens_only_when_that_is_
         let revoked_at = async |token: &Value| {
             harness.get(&format!("/api/tokens/{}", token["id"].as_str().unwrap()), Some(&bench.alice)).await.body["revoked-at"].clone()
         };
-        let when = if revokes { at } else { harness.now() }.format(&time::format_description::well_known::Rfc3339).unwrap();
+        let when = rfc3339(if revokes { at } else { harness.now() });
         assert_eq!(revoked_at(&again.body["tokens"][0]).await, json!(when), "a token is revoked once");
         assert!(!bench.verify(&text).await.valid);
         bench.cancel(&voucher, None).await;
@@ -957,7 +1042,14 @@ async fn cancelling_a_voucher_stops_it_and_revokes_its_tokens_only_when_that_is_
 
     // What is not a cancellation changes nothing.
     let voucher = bench.voucher(&release(json!({ "max-tokens": 1 }))).await;
-    for (body, field) in [(json!({ "revoke-tokens": null }), "revoke-tokens"), (json!({ "revoke": true }), "revoke")] {
+    for (body, field) in [
+        (json!({ "revoke-tokens": null }), "revoke-tokens"),
+        (json!({ "revoke": true }), "revoke"),
+        (json!([]), ""),
+        (json!([true]), ""),
+        (json!(true), ""),
+        (Value::Null, ""),
+    ] {
         assert_eq!(refusal(&bench.cancel(&voucher, Some(body)).await), refused(422, "invalid-request", field));
     }
     let unknown = Voucher { id: "0".repeat(32), text: String::new() };
@@ -1006,6 +1098,25 @@ async fn a_token_that_is_being_signed_when_its_voucher_is_cancelled_is_discarded
     }
 }
 
+/// Nothing was signed, so there is nothing to deny: the claim is undone as after any failure, and the voucher is cancelled for whoever comes next.
+#[tokio::test]
+async fn a_voucher_cancelled_while_signing_fails_is_cancelled_for_the_submission_sent_again() {
+    let bench = Bench::new().await;
+    let voucher = bench.voucher(&release(json!({ "max-tokens": 1 }))).await;
+    let body = Pickup::new().submission(&presents(&voucher.text, json!({})));
+    bench.keys.then([Meets::Outage { waits: true }]);
+    let (answer, ()) = tokio::join!(bench.harness.submit_body(&body), async {
+        bench.keys.waiting().await;
+        let cancelled = bench.cancel(&voucher, None).await;
+        assert_eq!(cancelled.body["tokens-used"], 1, "it is still being signed");
+        bench.keys.go.notify_one();
+    });
+    assert_eq!(refusal(&answer), refused(503, "custody-unavailable", ""), "{}", answer.text);
+    assert_eq!((bench.requests(), bench.standing(&voucher).await), (vec![], standing("cancelled", 0, &[])));
+    assert_eq!(refusal(&bench.harness.submit_body(&body).await), refused(403, "voucher-cancelled", ""));
+    assert_eq!(bench.keys.signed(), 0);
+}
+
 #[tokio::test]
 async fn a_signed_token_that_is_held_is_discarded_when_its_voucher_is_cancelled() {
     let bench = Bench::new().await;
@@ -1020,7 +1131,10 @@ async fn a_signed_token_that_is_held_is_discarded_when_its_voucher_is_cancelled(
             assert_eq!(bench.harness.submit_body(submission).await.code(), "token-not-stored");
         }
         bench.harness.fail_storing(false);
-        assert_eq!(bench.cancel(&voucher, body).await.status, StatusCode::OK);
+        let cancelled = bench.cancel(&voucher, body).await;
+        // The answer already leaves out the use that it took back.
+        assert_eq!((cancelled.status, &cancelled.body["tokens-used"]), (StatusCode::OK, &json!(0)), "{}", cancelled.text);
+        assert_eq!(cancelled.body, bench.entry(&voucher).await);
         // Without anyone sending it again.
         assert_eq!(bench.harness.collect(&held, 0).await.body, json!({ "status": "denied" }));
         let again = bench.harness.submit_body(&submissions[0]).await;
