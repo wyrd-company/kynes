@@ -1551,6 +1551,23 @@ async fn the_same_submission_sent_again_is_answered_with_its_request_and_creates
     assert_eq!(again.body.as_object().unwrap().len(), 4, "{}", again.text);
 }
 
+/// The command line sends it again after a server error alone, and takes a refusal for the end of the request.
+#[tokio::test]
+async fn a_request_that_cannot_be_stored_is_answered_with_a_server_error_and_can_be_sent_again() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    let body = submission(&release_night("2026-12-17T08:00:00Z"));
+    let database = rusqlite::Connection::open(harness.state_dir.path().join(FILE_NAME)).unwrap();
+    let refuse = "CREATE TRIGGER fail_request BEFORE INSERT ON requests BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+    database.execute_batch(refuse).unwrap();
+    let failed = harness.submit_body(&body).await;
+    assert_eq!((failed.status, failed.code()), (StatusCode::SERVICE_UNAVAILABLE, "storage-unavailable"), "{}", failed.text);
+    assert_eq!(harness.get("/api/requests", Some(&alice)).await.body, json!({ "requests": [] }));
+    database.execute_batch("DROP TRIGGER fail_request;").unwrap();
+    assert_eq!(harness.submit_body(&body).await.status, StatusCode::CREATED);
+    assert_eq!(harness.submit_body(&body).await.status, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn another_submission_with_a_pickup_hash_in_use_is_refused_and_stores_nothing() {
     let harness = Harness::open(state_of_0_1_4());
@@ -1733,6 +1750,53 @@ async fn a_secret_changed_while_a_pickup_waits_delivers_nothing() {
     }
 }
 
+#[tokio::test]
+async fn a_token_revoked_while_a_waited_pickup_checks_the_credentials_again_is_not_handed_out() {
+    let folder = tempfile::tempdir().unwrap();
+    // The secret comes from a command that waits while the file `hold` is there, and says so.
+    let script = format!("if [ -e hold ]; then touch held; while [ -e hold ]; do sleep 0.01; done; fi; echo {}", WORKSPACE.1);
+    let argv = vec!["sh".to_owned(), "-c".to_owned(), script];
+    let source = SecretSource::Command { argv, timeout: std::time::Duration::from_secs(20) };
+    let secret = Secret { source, dir: folder.path().to_owned() };
+    let mut harness = Harness::new();
+    let state_dir = tempfile::tempdir().unwrap();
+    let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap());
+    let clock = harness.clock.clone();
+    let service = Service::new(Store::open(state_dir.path()).unwrap(), Arc::new(Memory::new()), sessions)
+        .with_clients(Clients::new([("workspace".to_owned(), secret)].into()))
+        .with_clock(Arc::new(move || *clock.lock().unwrap()));
+    harness.service = Arc::new(service);
+    harness.router = router(harness.service.clone());
+    let alice = harness.operator_with_keypair("alice").await;
+    let proposed = release_night("2026-12-17T08:00:00Z");
+    let pickup = harness.submit_to_collect(&proposed).await;
+    let revoke = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        std::fs::write(folder.path().join("hold"), "").unwrap();
+        let approved = harness.approve(&pickup, &alice, &proposed).await;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !folder.path().join("held").exists() {
+            assert!(tokio::time::Instant::now() < deadline, "the pickup checks the credentials again");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let uri = format!("/api/tokens/{}/revoke", approved.body["token"]["id"].as_str().unwrap());
+        assert_eq!(harness.call(Method::POST, &uri, Some(&alice), None).await.status, StatusCode::OK);
+        std::fs::remove_file(folder.path().join("hold")).unwrap();
+    };
+    let (collected, ()) = tokio::join!(harness.collect(&pickup, 30), revoke);
+    assert_eq!(collected.body, json!({ "status": "revoked" }), "{}", collected.text);
+}
+
+#[test]
+fn the_command_line_takes_only_the_documented_refusals_for_refusals() {
+    use kynes::cli::pickup::{PICKUP_REFUSALS, SUBMISSION_REFUSALS};
+    let openapi = OpenApi::load();
+    for (path, known) in [("/api/agent/requests", SUBMISSION_REFUSALS), ("/api/agent/requests/{id}/pickup", PICKUP_REFUSALS)] {
+        let known: BTreeSet<(u16, String)> = known.iter().map(|(status, code)| (*status, code.to_string())).collect();
+        assert_eq!(openapi.refusals("post", path), known, "{path}");
+    }
+}
+
 // Signing, step by step.
 
 #[tokio::test]
@@ -1806,8 +1870,23 @@ async fn a_token_that_could_not_be_stored_is_stored_by_the_same_approval_or_the_
     assert_eq!((count(&alice, "").await, count(&alice, "?state=all").await), (2, 2));
     assert_eq!((count(&bob, "").await, count(&bob, "?state=all").await), (0, 0));
 
-    // Other content, another operator and a denial change nothing.
-    for (session, content) in [(&alice, &proposed), (&bob, &edited)] {
+    // Other content, another operator and a denial change nothing. That comes before anything else that is wrong with the approval: its expiry has
+    // passed, its subject or its shape is none, or whoever sends it has no keypair.
+    let carol = harness.sign_in("carol").await;
+    let with = |field: &str, value: Value| {
+        let mut content = edited.clone();
+        content[field] = value;
+        content
+    };
+    for (session, content) in [
+        (&alice, &proposed),
+        (&bob, &edited),
+        (&carol, &edited),
+        (&alice, &with("expires-at", json!("2026-12-16T07:00:00Z"))),
+        (&alice, &with("subject", json!({ "kind": "robot", "id": "x" }))),
+        (&alice, &with("grants", json!("none"))),
+        (&carol, &with("expires-at", json!("2026-12-16T07:00:00Z"))),
+    ] {
         let answer = harness.approve(&by_operator, session, content).await;
         assert_eq!((answer.status, answer.code()), (StatusCode::CONFLICT, "request-already-decided"), "{}", answer.text);
     }
@@ -1864,6 +1943,11 @@ async fn a_claim_that_cannot_be_undone_is_interrupted_at_the_next_start() {
     assert_eq!(harness.approve(&pickup, &alice, &proposed).await.code(), "custody-unavailable");
     assert_eq!(harness.collect(&pickup, 0).await.body, json!({ "status": "pending" }));
     assert_eq!(harness.approve(&pickup, &alice, &proposed).await.code(), "request-already-decided");
+    // The attempt has ended and left nothing to store, so the same submission is answered instead of waiting for it.
+    let body = pickup.submission(&proposed);
+    let again = tokio::time::timeout(std::time::Duration::from_secs(5), harness.submit_body(&body));
+    let again = again.await.expect("it does not wait");
+    assert_eq!((again.status, again.code()), (StatusCode::SERVICE_UNAVAILABLE, "storage-unavailable"), "{}", again.text);
     rusqlite::Connection::open(&database).unwrap().execute_batch("DROP TRIGGER fail_undo;").unwrap();
 
     let harness = Harness::with_custody(harness.stop(), custody.clone());

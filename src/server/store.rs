@@ -510,7 +510,7 @@ impl Store {
         .await
     }
 
-    /// The request with this id, whoever decided it: for the agent that submitted it, not for an operator.
+    /// The request with this id, whoever decided it. What it holds is not shown to an operator without checking that they may see it.
     pub async fn submitted_request(&self, id: &str) -> Result<Option<RequestRecord>, StoreError> {
         let id = id.to_owned();
         self.run(move |connection| request_by_id(connection, &id)).await

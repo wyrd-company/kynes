@@ -36,6 +36,23 @@ pub(crate) struct Unstored {
     pub token: TokenRecord,
 }
 
+/// An attempt to sign or store the token of one request. It ends when this is dropped, however that comes about, and whoever waits hears of it.
+pub(crate) struct Attempt {
+    service: Arc<Service>,
+    id: String,
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        let mut attempts = self.service.attempts.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = attempts.iter().position(|attempted| *attempted == self.id) {
+            attempts.swap_remove(at);
+        }
+        drop(attempts);
+        self.service.progressed();
+    }
+}
+
 /// Everything a request handler uses.
 pub struct Service {
     store: Store,
@@ -46,7 +63,9 @@ pub struct Service {
     clock: Clock,
     /// By the request's id.
     unstored: Mutex<HashMap<String, Unstored>>,
-    /// Told of each decision and each end of an attempt to sign or store a token, for whoever waits for one.
+    /// The id of each request whose token is being signed or stored now, once for each attempt.
+    attempts: Mutex<Vec<String>>,
+    /// Told of each decision and each end of an attempt, for whoever waits for one.
     progress: watch::Sender<()>,
     stopping: AtomicBool,
 }
@@ -73,6 +92,7 @@ impl Service {
             sign_in: None,
             clock: Arc::new(OffsetDateTime::now_utc),
             unstored: Mutex::default(),
+            attempts: Mutex::default(),
             progress: watch::Sender::new(()),
             stopping: AtomicBool::new(false),
         }
@@ -124,10 +144,26 @@ impl Service {
         self.unstored.lock().unwrap_or_else(PoisonError::into_inner).insert(id, unstored);
     }
 
-    /// Takes the token held for the request `id`, when `wanted` accepts it. Whoever takes it stores it or holds it again.
-    pub(crate) fn take_unstored(&self, id: &str, wanted: impl FnOnce(&Unstored) -> bool) -> Option<Unstored> {
+    /// Takes the token held for the request `id`, when `wanted` accepts it, for the attempt that stores it or holds it again.
+    pub(crate) fn take_unstored(self: &Arc<Self>, id: &str, wanted: impl FnOnce(&Unstored) -> bool) -> Option<(Unstored, Attempt)> {
         let mut held = self.unstored.lock().unwrap_or_else(PoisonError::into_inner);
-        if held.get(id).is_some_and(wanted) { held.remove(id) } else { None }
+        if !held.get(id).is_some_and(wanted) {
+            return None;
+        }
+        // The attempt begins before the token is out of sight, so that nobody finds the request with neither.
+        let attempt = self.attempt(id);
+        held.remove(id).map(|unstored| (unstored, attempt))
+    }
+
+    /// Begins an attempt to sign or store the token of the request `id`.
+    pub(crate) fn attempt(self: &Arc<Self>, id: &str) -> Attempt {
+        self.attempts.lock().unwrap_or_else(PoisonError::into_inner).push(id.to_owned());
+        Attempt { service: self.clone(), id: id.to_owned() }
+    }
+
+    /// Whether an attempt to sign or store the token of the request `id` is under way.
+    pub(crate) fn is_attempted(&self, id: &str) -> bool {
+        self.attempts.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|attempted| attempted == id)
     }
 
     /// Whether a token is held for the request `id`.
@@ -140,7 +176,7 @@ impl Service {
         self.progress.subscribe()
     }
 
-    /// Tells whoever waits that a request was decided, or that an attempt to sign or store its token ended.
+    /// Tells whoever waits that a request was decided, or that an attempt ended.
     pub(crate) fn progressed(&self) {
         self.progress.send_replace(());
     }
