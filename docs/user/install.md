@@ -77,7 +77,7 @@ Every agent here shares the secret, and whoever reads it can submit requests in 
 `kynes skill` prints the agent skill that ships with this version: what a valid token means, how to verify one, what to do when a grant is not held, and how to delegate. Save it where your agents' harness reads skills, in a folder named `kynes`. For Claude Code:
 
 ```sh
-mkdir -p ~/.claude/skills/kynes
+mkdir -p ~/.claude/skills/kynes &&
 kynes skill > ~/.claude/skills/kynes/SKILL.md
 ```
 
