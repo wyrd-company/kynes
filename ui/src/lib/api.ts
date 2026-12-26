@@ -23,7 +23,48 @@ export interface TokenRequest {
   "operator-choice"?: OperatorChoice | null;
   grants?: GrantRow[];
   directives?: string[];
+  /** At most one of these two is given. */
   "expires-at"?: string | null;
+  "lifetime-seconds"?: number | null;
+}
+
+/** A grant of a template. Its value is null where it is left blank. */
+export interface TermsGrant {
+  name: string;
+  value: string | null;
+  delegable: boolean;
+}
+
+/** The limits of a voucher made from a template, at least one of the two. */
+export interface TemplateLimits {
+  "valid-for-seconds": number | null;
+  "max-tokens": number | null;
+}
+
+/** What a template holds. */
+export interface Terms {
+  label: string;
+  "operator-choice": OperatorChoice | null;
+  grants: TermsGrant[];
+  directives: string[];
+  "lifetime-seconds": number | null;
+  limits: TemplateLimits | null;
+}
+
+export type TemplateScope = "personal" | "team";
+
+export interface TemplateRevision extends Terms {
+  revision: number;
+  "revised-by": string;
+  "revised-at": string;
+  "request-id": string | null;
+}
+
+/** A template with its current revision. */
+export interface Template extends TemplateRevision {
+  id: string;
+  scope: TemplateScope;
+  name: string;
 }
 
 export type TokenState = "live" | "expired" | "revoked";
@@ -43,6 +84,7 @@ export interface TokenEntry {
   directives: string[];
   "issued-at": string;
   "expires-at": string | null;
+  "lifetime-seconds": number | null;
   "revoked-at": string | null;
   state: TokenState;
   token: string;
@@ -158,7 +200,7 @@ export const api = {
     request<{ tokens: TokenEntry[] }>("GET", `/api/tokens?state=${state}`).then((answer) => answer.tokens),
   token: (id: string) => request<TokenEntry>("GET", `/api/tokens/${encodeURIComponent(id)}`),
   preview: (body: TokenRequest) =>
-    request<{ datalog: string }>("POST", "/api/tokens/preview", body).then((answer) => answer.datalog),
+    request<{ datalog: string; "lifetime-seconds": number | null }>("POST", "/api/tokens/preview", body),
   createToken: (body: TokenRequest) => request<TokenEntry>("POST", "/api/tokens", body),
   revoke: (id: string) => request<TokenEntry>("POST", `/api/tokens/${encodeURIComponent(id)}/revoke`),
   requests: (state: "pending" | "all") =>
@@ -167,6 +209,17 @@ export const api = {
   approveRequest: (id: string, body: TokenRequest) =>
     request<ApprovedRequest>("POST", `/api/requests/${encodeURIComponent(id)}/approve`, body),
   denyRequest: (id: string) => request<RequestEntry>("POST", `/api/requests/${encodeURIComponent(id)}/deny`),
+  templates: () => request<{ templates: Template[] }>("GET", "/api/templates").then((answer) => answer.templates),
+  template: (id: string) => request<Template>("GET", `/api/templates/${encodeURIComponent(id)}`),
+  createTemplate: (scope: TemplateScope, name: string, terms: Terms) =>
+    request<Template>("POST", "/api/templates", { scope, name, ...terms }),
+  deleteTemplate: (id: string) => request<null>("DELETE", `/api/templates/${encodeURIComponent(id)}`),
+  templateRevisions: (id: string) =>
+    request<{ revisions: TemplateRevision[] }>("GET", `/api/templates/${encodeURIComponent(id)}/revisions`).then(
+      (answer) => answer.revisions,
+    ),
+  reviseTemplate: (id: string, replaces: number, terms: Terms) =>
+    request<Template>("POST", `/api/templates/${encodeURIComponent(id)}/revisions`, { replaces, ...terms }),
   grantNames: () => request<{ names: string[] }>("GET", "/api/grant-names").then((answer) => answer.names),
   setGrantNames: (names: string[]) =>
     request<{ names: string[] }>("PUT", "/api/grant-names", { names }).then((answer) => answer.names),

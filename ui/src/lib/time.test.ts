@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { expiryFor, formatRelative, toLocalInput, toWire } from "@/lib/time";
+import { DURATIONS, expiryFor, formatDuration, formatRelative, toLocalInput, toWire } from "@/lib/time";
 
 const now = new Date("2026-12-16T08:00:30.500Z");
 
 describe("expiryFor", () => {
-  it("adds a preset to the time", () => {
-    expect(expiryFor("1h", "", now)?.toISOString()).toBe("2026-12-16T09:00:30.500Z");
-    expect(expiryFor("24h", "", now)?.toISOString()).toBe("2026-12-17T08:00:30.500Z");
-    expect(expiryFor("7d", "", now)?.toISOString()).toBe("2026-12-23T08:00:30.500Z");
+  it("adds a duration to the time", () => {
+    expect(expiryFor(3600, "", now)?.toISOString()).toBe("2026-12-16T09:00:30.500Z");
+    expect(expiryFor(604_800, "", now)?.toISOString()).toBe("2026-12-23T08:00:30.500Z");
   });
 
   it("gives no expiry for none, and nothing yet for an empty date", () => {
@@ -18,6 +17,21 @@ describe("expiryFor", () => {
   it("reads a date as local time", () => {
     const at = expiryFor("date", "2026-12-20T17:30", now);
     expect(at && toLocalInput(at)).toBe("2026-12-20T17:30");
+  });
+});
+
+describe("formatDuration", () => {
+  it("names the durations on offer", () => {
+    expect(DURATIONS.map(formatDuration)).toEqual(["1 hour", "8 hours", "24 hours", "7 days"]);
+  });
+
+  it("writes any other in units that add up to it", () => {
+    expect(formatDuration(5400)).toBe("1 hour 30 minutes");
+    expect(formatDuration(90)).toBe("1 minute 30 seconds");
+    expect(formatDuration(1)).toBe("1 second");
+    expect(formatDuration(36 * 3600)).toBe("36 hours");
+    expect(formatDuration(48 * 3600)).toBe("2 days");
+    expect(formatDuration(90_061 + 86_400)).toBe("2 days 1 hour 1 minute 1 second");
   });
 });
 

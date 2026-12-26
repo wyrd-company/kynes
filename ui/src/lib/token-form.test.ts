@@ -4,6 +4,7 @@ import {
   emptyForm,
   errorKeyFor,
   formFromRequest,
+  formFromTemplate,
   localErrors,
   type Row,
   rowField,
@@ -39,7 +40,7 @@ function releaseNight(): TokenForm {
 
 describe("toRequest", () => {
   it("builds the acceptance scenario's request and leaves out a blank row", () => {
-    expect(toRequest(releaseNight(), now)).toEqual({
+    expect(toRequest(releaseNight())).toEqual({
       label: "Kynes release night",
       subject: { kind: "t3-thread", id: "thread-1" },
       "operator-choice": { delegable: true },
@@ -48,14 +49,21 @@ describe("toRequest", () => {
         { name: "release", value: "wyrd-company/kynes", delegable: false },
       ],
       directives: ["Do not merge until CI is green"],
-      "expires-at": "2026-12-17T08:00:00Z",
+      "expires-at": null,
+      "lifetime-seconds": 86_400,
     });
   });
 
-  it("leaves the operator choice and the expiry out when they are not chosen", () => {
-    const request = toRequest({ ...releaseNight(), choice: false, ttl: "none" }, now);
+  it("leaves the operator choice, the lifetime and the expiry out when they are not chosen", () => {
+    const request = toRequest({ ...releaseNight(), choice: false, ttl: "none" });
     expect(request["operator-choice"]).toBeNull();
-    expect(request["expires-at"]).toBeNull();
+    expect([request["expires-at"], request["lifetime-seconds"]]).toEqual([null, null]);
+  });
+
+  it("sends only a chosen date and time as an expiry", () => {
+    const request = toRequest({ ...releaseNight(), ttl: "date", date: "2031-01-02T03:04" });
+    expect(request["expires-at"]).toBe(`${new Date("2031-01-02T03:04").toISOString().slice(0, 19)}Z`);
+    expect(request["lifetime-seconds"]).toBeNull();
   });
 });
 
@@ -99,6 +107,7 @@ describe("errorKeyFor", () => {
     expect(errorKeyFor("subject.id", form)).toBe("subject.id");
     expect(errorKeyFor("subject", form)).toBe("subject.id");
     expect(errorKeyFor("expires-at", form)).toBe("expires-at");
+    expect(errorKeyFor("lifetime-seconds", form)).toBe("expires-at");
     expect(errorKeyFor("operator-choice.delegable", form)).toBe("operator-choice");
     expect(errorKeyFor("grants[9].name", form)).toBe("form");
     expect(errorKeyFor(undefined, form)).toBe("form");
@@ -190,7 +199,7 @@ describe("formFromRequest", () => {
     });
     expect(form.exactExpiresAt).toBe(dstFallBack);
     expect(localErrors(form, now)).toEqual({});
-    expect(toRequest(form, now)["expires-at"]).toBe(dstFallBack);
+    expect(toRequest(form)["expires-at"]).toBe(dstFallBack);
 
     const ordinary = "2027-06-15T14:22:53Z";
     const ordinaryForm = formFromRequest({
@@ -201,9 +210,54 @@ describe("formFromRequest", () => {
       directives: [],
       "expires-at": ordinary,
     });
-    expect(toRequest(ordinaryForm, now)["expires-at"]).toBe(ordinary);
+    expect(toRequest(ordinaryForm)["expires-at"]).toBe(ordinary);
 
-    const edited = { ...form, ttl: "24h" as const, exactExpiresAt: undefined };
-    expect(toRequest(edited, now)["expires-at"]).toBe("2026-12-17T08:00:00Z");
+    const edited = { ...form, ttl: 86_400, exactExpiresAt: undefined };
+    expect([toRequest(edited)["expires-at"], toRequest(edited)["lifetime-seconds"]]).toEqual([null, 86_400]);
+  });
+
+  it("keeps a requested lifetime, also one that is not among those on offer", () => {
+    const request = { label: "x", subject: { kind: "other" as const, id: "x" }, "expires-at": null };
+    const preset = formFromRequest({ ...request, "lifetime-seconds": 28_800 });
+    expect([preset.ttl, preset.otherDuration]).toEqual([28_800, undefined]);
+    const other = formFromRequest({ ...request, "lifetime-seconds": 5400 });
+    expect([other.ttl, other.otherDuration]).toEqual([5400, 5400]);
+    expect(toRequest(other)["lifetime-seconds"]).toBe(5400);
+  });
+});
+
+describe("formFromTemplate", () => {
+  const template = {
+    label: "Release",
+    "operator-choice": { delegable: true },
+    grants: [
+      { name: "merge", value: "wyrd-company/kynes", delegable: true },
+      { name: "release", value: null, delegable: false },
+    ],
+    directives: ["Wait for CI"],
+    "lifetime-seconds": 28_800,
+    limits: { "valid-for-seconds": 3600, "max-tokens": 5 },
+  };
+  const subject = { kind: "dagu-workflow" as const, id: "nightly" };
+
+  it("fills in everything but the subject, and asks for a value left blank", () => {
+    const form = formFromTemplate(template, subject);
+    expect([form.kind, form.id, form.label, form.ttl]).toEqual(["dagu-workflow", "nightly", "Release", 28_800]);
+    const [, blank] = form.rows;
+    expect(localErrors(form, now)).toEqual({ [rowField(blank.key, "value")]: "Give the grant a value." });
+    const filled = { ...form, rows: form.rows.map((row) => (row === blank ? { ...row, value: "x" } : row)) as Row[] };
+    expect(toRequest(filled)).toEqual({
+      label: "Release",
+      subject,
+      "operator-choice": { delegable: true },
+      grants: [template.grants[0], { name: "release", value: "x", delegable: false }],
+      directives: ["Wait for CI"],
+      "expires-at": null,
+      "lifetime-seconds": 28_800,
+    });
+  });
+
+  it("takes no expiry from a template without a lifetime", () => {
+    expect(formFromTemplate({ ...template, "lifetime-seconds": null }, subject).ttl).toBe("none");
   });
 });

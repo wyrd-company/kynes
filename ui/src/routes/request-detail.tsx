@@ -1,12 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ArrowLeftIcon, BanIcon, CircleAlertIcon, DatabaseIcon, RotateCwIcon } from "lucide-react";
+import { BanIcon, CircleAlertIcon, DatabaseIcon, RotateCwIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
+import { BackLink } from "@/components/back-link";
 import { CopyButton } from "@/components/copy-button";
 import { PageHeading, Section } from "@/components/page";
 import { RequestClient } from "@/components/request-client";
 import { decisionWord, RequestStatusBadge } from "@/components/request-status";
+import { SaveAsTemplate } from "@/components/save-as-template";
 import { PreviewSummary, Signed, TokenEditor } from "@/components/token-editor";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -25,7 +27,7 @@ import { VisibleText } from "@/components/visible-text";
 import { ApiError, api, describeError, type RequestEntry, type TokenEntry, type TokenRequest } from "@/lib/api";
 import { requestQuery, tokenQuery, tokensQuery, useMe } from "@/lib/queries";
 import { formatDateTime } from "@/lib/time";
-import { formFromRequest } from "@/lib/token-form";
+import { formFromRequest, type TokenForm } from "@/lib/token-form";
 
 /** Review, edit, preview and sign, or deny one agent-submitted token request. */
 export function RequestDetailView({ id }: { id: string }) {
@@ -35,6 +37,8 @@ export function RequestDetailView({ id }: { id: string }) {
   const [signed, setSigned] = useState<TokenEntry | null>(null);
   const [conflictMessage, setConflictMessage] = useState<string | null>(null);
   const [justDenied, setJustDenied] = useState(false);
+  // What the operator has made of the request so far, while they save it as a template and once they are back.
+  const [draft, setDraft] = useState<{ form: TokenForm; saving: boolean } | null>(null);
 
   const deny = useMutation({
     mutationFn: () => api.denyRequest(id),
@@ -74,6 +78,15 @@ export function RequestDetailView({ id }: { id: string }) {
     await query.refetch();
   }
 
+  if (draft?.saving)
+    return (
+      <SaveAsTemplate
+        form={draft.form}
+        back="Back to the request"
+        onDone={() => setDraft({ form: draft.form, saving: false })}
+      />
+    );
+
   if (signed) {
     const collected = query.data?.client != null;
     return (
@@ -92,15 +105,7 @@ export function RequestDetailView({ id }: { id: string }) {
 
   return (
     <>
-      <p className="mb-4">
-        <Link
-          to="/requests"
-          className="text-muted-foreground hover:text-foreground focus-visible:outline-ring inline-flex min-h-11 items-center gap-1.5 rounded-sm text-sm underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
-        >
-          <ArrowLeftIcon aria-hidden className="size-4" />
-          Back to requests
-        </Link>
-      </p>
+      <BackLink to="/requests">Back to requests</BackLink>
 
       {query.isPending ? (
         <div
@@ -159,7 +164,8 @@ export function RequestDetailView({ id }: { id: string }) {
           )}
           <TokenEditor
             key={query.data.id}
-            initialForm={initialForm}
+            initialForm={draft?.form ?? initialForm}
+            onSaveAsTemplate={(form) => setDraft({ form, saving: true })}
             intro={
               <>
                 <p className="mb-2">

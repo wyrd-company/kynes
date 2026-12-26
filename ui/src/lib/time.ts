@@ -1,30 +1,45 @@
 // Time to live, expiry and how times are shown. The service speaks RFC 3339 in UTC to the second; the operator reads their browser's local time.
 
-export type Ttl = "1h" | "8h" | "24h" | "7d" | "date" | "none";
+const HOUR = 3_600;
+const DAY = 24 * HOUR;
 
-export const PRESETS: { value: Ttl; label: string; hours?: number }[] = [
-  { value: "1h", label: "1 hour", hours: 1 },
-  { value: "8h", label: "8 hours", hours: 8 },
-  { value: "24h", label: "24 hours", hours: 24 },
-  { value: "7d", label: "7 days", hours: 24 * 7 },
-  { value: "date", label: "Until a date" },
-  { value: "none", label: "No expiry" },
-];
+/** How long a token lasts: a number of seconds from its signing, until a date, or without an expiry. */
+export type Ttl = number | "date" | "none";
 
-export const DEFAULT_TTL: Ttl = "24h";
+/** The durations offered, in seconds. */
+export const DURATIONS = [HOUR, 8 * HOUR, DAY, 7 * DAY];
+
+export const DEFAULT_DURATION = DAY;
 
 /**
- * The expiry a time to live gives at `now`, or `null` for none. `date` is the value of a `datetime-local` input, in local time; an empty or unreadable one gives `undefined`, which is not yet a choice.
+ * The expiry a time to live gives a token signed at `now`, or `null` for none. `date` is the value of a `datetime-local` input, in local time; an empty or unreadable one gives `undefined`, which is not yet a choice.
  */
 export function expiryFor(ttl: Ttl, date: string, now: Date): Date | null | undefined {
   if (ttl === "none") return null;
-  if (ttl === "date") {
-    if (!date) return undefined;
-    const at = new Date(date);
-    return Number.isNaN(at.getTime()) ? undefined : at;
+  if (typeof ttl === "number") return new Date(now.getTime() + ttl * 1000);
+  if (!date) return undefined;
+  const at = new Date(date);
+  return Number.isNaN(at.getTime()) ? undefined : at;
+}
+
+const UNITS = [
+  ["day", DAY],
+  ["hour", HOUR],
+  ["minute", 60],
+  ["second", 1],
+] as const;
+
+/** A duration in whole units that add up to it, such as "8 hours" or "1 hour 30 minutes". Up to two days it is in hours, as "24 hours" is among the durations offered. */
+export function formatDuration(seconds: number): string {
+  const parts: string[] = [];
+  let rest = seconds;
+  for (const [unit, size] of UNITS) {
+    const count = unit === "day" && rest < 2 * DAY ? 0 : Math.floor(rest / size);
+    if (count === 0) continue;
+    rest -= count * size;
+    parts.push(new Intl.NumberFormat("en", { style: "unit", unit, unitDisplay: "long" }).format(count));
   }
-  const hours = PRESETS.find((preset) => preset.value === ttl)?.hours ?? 24;
-  return new Date(now.getTime() + hours * 3_600_000);
+  return parts.join(" ");
 }
 
 /** RFC 3339 in UTC to the second, as the service takes it. */

@@ -16,12 +16,16 @@ import { Toaster } from "@/components/ui/sonner";
 import { ApiError, describeError } from "@/lib/api";
 import { meQuery } from "@/lib/queries";
 import { readRefusal } from "@/lib/sign-in";
+import { EditTemplateView } from "@/routes/edit-template";
 import { KeyView } from "@/routes/key";
+import { NewTemplateView } from "@/routes/new-template";
 import { NewTokenView } from "@/routes/new-token";
 import { RequestDetailView } from "@/routes/request-detail";
 import { RequestsView } from "@/routes/requests";
 import { SettingsView } from "@/routes/settings";
 import { SignIn } from "@/routes/sign-in";
+import { TemplateDetailView } from "@/routes/template-detail";
+import { TemplatesView } from "@/routes/templates";
 import { TokensView } from "@/routes/tokens";
 
 const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
@@ -53,6 +57,12 @@ const signInRoute = createRoute({
     return <SignIn refused={refused} claim={claim} />;
   },
 });
+
+/** The parameter `name` of a query, when it is there. The router reads JSON, so an id of digits that someone typed by hand is a number by now. */
+function textIn<Name extends string>(search: Record<string, unknown>, name: Name): { [name in Name]?: string } {
+  const value = search[name];
+  return value === undefined || value === "" ? {} : ({ [name]: String(value) } as { [name in Name]: string });
+}
 
 /** Every view of a signed-in operator. Without a session the browser goes to sign in. */
 const appRoute = createRoute({
@@ -135,7 +145,49 @@ const requestDetailRoute = createRoute({
   },
 });
 
-const newTokenRoute = createRoute({ getParentRoute: () => appRoute, path: "/tokens/new", component: NewTokenView });
+const newTokenRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/tokens/new",
+  validateSearch: (search: Record<string, unknown>): { template?: string } => textIn(search, "template"),
+  component: function NewTokenRoute() {
+    const { template } = newTokenRoute.useSearch();
+    return <NewTokenView key={template ?? ""} template={template} />;
+  },
+});
+
+const templatesRoute = createRoute({ getParentRoute: () => appRoute, path: "/templates", component: TemplatesView });
+
+const newTemplateRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/templates/new",
+  validateSearch: (search: Record<string, unknown>): { token?: string } => textIn(search, "token"),
+  component: function NewTemplateRoute() {
+    const { token } = newTemplateRoute.useSearch();
+    return <NewTemplateView key={token ?? ""} token={token} />;
+  },
+});
+
+const templateDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/templates/$id",
+  component: function TemplateDetailRoute() {
+    const { id } = templateDetailRoute.useParams();
+    return <TemplateDetailView key={id} id={id} />;
+  },
+});
+
+const editTemplateRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/templates/$id/edit",
+  validateSearch: (search: Record<string, unknown>): { from?: number } =>
+    Number.isSafeInteger(search.from) ? { from: Number(search.from) } : {},
+  component: function EditTemplateRoute() {
+    const { id } = editTemplateRoute.useParams();
+    const { from } = editTemplateRoute.useSearch();
+    return <EditTemplateView key={`${id} ${from}`} id={id} from={from} />;
+  },
+});
+
 const keyRoute = createRoute({ getParentRoute: () => appRoute, path: "/key", component: KeyView });
 const settingsRoute = createRoute({ getParentRoute: () => appRoute, path: "/settings", component: SettingsView });
 
@@ -147,6 +199,10 @@ const routeTree = rootRoute.addChildren([
     requestsRoute,
     requestDetailRoute,
     newTokenRoute,
+    templatesRoute,
+    newTemplateRoute,
+    templateDetailRoute,
+    editTemplateRoute,
     keyRoute,
     settingsRoute,
   ]),

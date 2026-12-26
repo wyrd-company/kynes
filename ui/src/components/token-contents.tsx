@@ -1,7 +1,7 @@
 import { VisibleText } from "@/components/visible-text";
-import type { GrantRow, OperatorChoice } from "@/lib/api";
+import type { OperatorChoice, TermsGrant } from "@/lib/api";
 
-/** A token's grants, the operator choice first, each saying whether it is delegable in words. */
+/** The grants of a token or a template, the operator choice first, each saying whether it is delegable in words. */
 export function GrantList({
   operator,
   choice,
@@ -9,7 +9,7 @@ export function GrantList({
 }: {
   operator: string;
   choice: OperatorChoice | null;
-  grants: GrantRow[];
+  grants: TermsGrant[];
 }) {
   const rows = [...(choice ? [{ name: "operator", value: operator, delegable: choice.delegable }] : []), ...grants];
   if (rows.length === 0) return <p className="text-muted-foreground text-sm">No grants</p>;
@@ -21,7 +21,11 @@ export function GrantList({
           <span className="font-mono">
             <span className="font-semibold">{grant.name}</span>
             <span className="text-muted-foreground"> = </span>
-            <VisibleText text={grant.value} />
+            {grant.value === null ? (
+              <span className="font-sans italic">left blank</span>
+            ) : (
+              <VisibleText text={grant.value} />
+            )}
           </span>
           <span className={grant.delegable ? "text-success text-xs font-medium" : "text-muted-foreground text-xs"}>
             {grant.delegable ? "delegable" : "not delegable"}

@@ -1,7 +1,7 @@
 ---
 version: alpha
 name: Kynes
-description: The operator's web interface of Kynes, a Work surface for signing, listing and revoking tokens.
+description: The operator's web interface of Kynes, a Work surface for signing, listing and revoking tokens and keeping templates for them.
 colors:
   light:
     primary: "#3a47b8"
@@ -201,7 +201,7 @@ The system's own sans-serif and monospace faces: no web font is loaded. Sizes co
 
 ## Layout
 
-Content sits in one column of at most 72rem, with 16px gutters on a phone and 24px on a desktop. Spacing comes from a 4px scale. A view is a page title and a stack of sections 24px apart. The token list is a list, one row a token, whose columns (what it is for, what it grants, its state and expiry, its actions) collapse into one stack on a phone. The new-token form is one page in three sections (what it is for, what it grants, how long it lasts), followed by its preview.
+Content sits in one column of at most 72rem, with 16px gutters on a phone and 24px on a desktop. Spacing comes from a 4px scale. A view is a page title and a stack of sections 24px apart. The token list is a list, one row a token, whose columns (what it is for, what it grants, its state and expiry, its actions) collapse into one stack on a phone. The new-token form is one page in three sections (what it is for, what it grants, how long it lasts), followed by its preview. A template is edited in the same sections, with its name and scope before them when it is new and a voucher's limits after them. What differs between two revisions is listed part by part, each side under its word (Before and After, Removed and Added), in the error and success tints with a 2px edge.
 
 ## Elevation & Depth
 
@@ -217,11 +217,11 @@ Motion only confirms: a press or a hover changes colour in 150ms, and an overlay
 
 ## Voice & Content Strategy
 
-Plain, calm sentences in the operator's words, with the domain's terms used the same way everywhere: token, grant, directive, subject, delegable, operator choice, time to live, keypair. Labels name their effect ("Create keypair", "Sign token", "Revoke token"). Errors say what happened and what to do next, beside the field they concern. No jokes about authority or revocation.
+Plain, calm sentences in the operator's words, with the domain's terms used the same way everywhere: token, grant, directive, subject, delegable, operator choice, time to live, keypair, template, revision. Labels name their effect ("Create keypair", "Sign token", "Revoke token"). Errors say what happened and what to do next, beside the field they concern. No jokes about authority or revocation.
 
 ## Components
 
-shadcn/ui components on Radix primitives, styled with these tokens. A toast reports transient news, one at a time; a confirmation dialog is used only for revoking, which cannot be undone, and its cancel has the focus. Untrusted text (labels, grant values, directives and the preview) goes through `VisibleText`, which isolates its direction and shows each hidden character as a mark naming its code point.
+shadcn/ui components on Radix primitives, styled with these tokens. A toast reports transient news, one at a time; a confirmation dialog is used only for what cannot be undone (revoking a token, denying a request, deleting a template), and its cancel has the focus. When someone else changed or deleted what the operator is editing, a warning beside the save button takes the focus, says so and offers what can be done, and the form keeps what they wrote. Untrusted text (labels, grant values, directives and the preview) goes through `VisibleText`, which isolates its direction and shows each hidden character as a mark naming its code point.
 
 ## Do's and Don'ts
 

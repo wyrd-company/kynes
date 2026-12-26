@@ -17,6 +17,14 @@ export const requestsQuery = (state: "pending" | "all") =>
 export const requestQuery = (id: string) =>
   queryOptions({ queryKey: ["requests", "item", id], queryFn: () => api.request(id) });
 
+export const templatesQuery = queryOptions({ queryKey: ["templates"], queryFn: api.templates });
+
+export const templateQuery = (id: string) =>
+  queryOptions({ queryKey: ["templates", "item", id], queryFn: () => api.template(id) });
+
+export const templateRevisionsQuery = (id: string) =>
+  queryOptions({ queryKey: ["templates", "revisions", id], queryFn: () => api.templateRevisions(id) });
+
 export const grantNamesQuery = queryOptions({ queryKey: ["grant-names"], queryFn: api.grantNames });
 
 export function useMe() {
