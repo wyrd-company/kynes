@@ -757,6 +757,16 @@ async fn a_template_proposal_cannot_present_a_voucher_or_leave_half_an_approval(
     let pickup = harness.submit_to_collect(&proposed).await;
     let token = release_night("2030-01-01T00:00:00Z");
     assert_refused(&harness.approve(&pickup, &alice, &token).await, StatusCode::UNPROCESSABLE_ENTITY, "invalid-request");
+    let existing = harness.created(&alice, "team", "existing", &release()).await;
+    let invalid_terms = with(&release(), "limits", json!({ "expires-at": "2030-01-01T00:00:00Z" }));
+    for invalid in [approve_new("team", "release", &invalid_terms), approve_revision(&existing, 1, &invalid_terms)] {
+        let refused = harness.approve(&pickup, &alice, &invalid).await;
+        assert_refused(&refused, StatusCode::UNPROCESSABLE_ENTITY, "invalid-request");
+        assert_eq!(refused.body["field"], "limits.expires-at");
+        assert_eq!(harness.collect(&pickup, 0).await.body, json!({ "status": "pending" }));
+        assert_eq!(harness.listed(&alice).await, ["existing"]);
+        assert_eq!(harness.template(&alice, &existing).await.body["revision"], 1);
+    }
     let connection = rusqlite::Connection::open(harness.state_dir.path().join(FILE_NAME)).unwrap();
     connection
         .execute_batch(
@@ -766,11 +776,11 @@ async fn a_template_proposal_cannot_present_a_voucher_or_leave_half_an_approval(
         .unwrap();
     let save = approve_new("team", "release", &release());
     assert_refused(&harness.approve(&pickup, &alice, &save).await, StatusCode::SERVICE_UNAVAILABLE, "storage-unavailable");
-    assert!(harness.listed(&alice).await.is_empty());
+    assert_eq!(harness.listed(&alice).await, ["existing"]);
     assert_eq!(harness.collect(&pickup, 0).await.body, json!({ "status": "pending" }));
     connection.execute_batch("DROP TRIGGER fail_template_decision").unwrap();
     assert_eq!(harness.approve(&pickup, &alice, &save).await.status, StatusCode::CREATED);
-    assert_eq!(harness.listed(&alice).await, ["release"]);
+    assert_eq!(harness.listed(&alice).await, ["existing", "release"]);
     let without_pickup =
         harness.agent_call(Method::POST, &pickup.uri(), Some(&basic(WORKSPACE)), Some(json!({ "pickup-secret": "wrong" }))).await;
     assert_refused(&without_pickup, NOT_FOUND, "not-found");

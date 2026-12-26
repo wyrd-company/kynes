@@ -1531,6 +1531,14 @@ fn an_answer_that_the_endpoint_does_not_give_changes_nothing() {
 fn check_template_pickup_answers(openapi: &OpenApi, endpoint: &str) {
     let world = World::new();
     let agent = world.agent();
+    let token_request = submit(&agent);
+    let (status, approval) = world.approve(&token_request);
+    assert_eq!(status, 201);
+    let token = json!({ "status": "approved", "token": approval["token"]["token"] });
+    assert!(token["token"].as_str().is_some());
+    // The same answer is usable for a token request; it is the saved kind that makes it wrong below.
+    world.gate.then([At::Answer(200, token.to_string())]);
+    agent.run(&["collect", &token_request], 0);
     std::fs::write(agent.home.path().join("draft.json"), r#"{"name":"draft","label":"Draft"}"#).unwrap();
     let id = agent.run(&["request-template", "--file", "draft.json", "--json"], 0).json()["id"].as_str().unwrap().to_owned();
     let uri = endpoint.split_once(' ').unwrap().1.replace("{id}", &id);
@@ -1541,7 +1549,7 @@ fn check_template_pickup_answers(openapi: &OpenApi, endpoint: &str) {
     });
     let personal = json!({ "status": "approved" });
     let shared = json!({ "status": "approved", "template": team });
-    let mut cases = vec![personal.clone(), shared.clone(), json!({ "status": "denied", "template": team })];
+    let mut cases = vec![personal.clone(), shared.clone(), token, json!({ "status": "denied", "template": team })];
     cases.extend(spoiled(&shared));
     cases.extend(["interrupted", "expired", "revoked"].map(|status| json!({ "status": status })));
     let mut unknown = shared.clone();
@@ -1569,6 +1577,7 @@ fn check_template_pickup_answers(openapi: &OpenApi, endpoint: &str) {
             }
             let defined = openapi.check("POST", &uri, None, status, Some("application/json"), known.to_string().as_bytes()).is_ok()
                 && !answer.to_string().contains(SECRET)
+                && known.get("token").is_none()
                 && !matches!(known["status"].as_str(), Some("interrupted" | "expired" | "revoked"));
             world.gate.then([At::Answer(status, answer.to_string())]);
             let ended = Ended::from(agent.command(&["collect", &id, "--json"]).output().unwrap());
@@ -1584,6 +1593,29 @@ fn check_template_pickup_answers(openapi: &OpenApi, endpoint: &str) {
             assert_eq!(files, before);
         }
     }
+}
+
+#[test]
+fn an_interrupted_submission_receipt_is_no_answer_for_a_template() {
+    let world = World::new();
+    let agent = world.agent();
+    std::fs::write(agent.home.path().join("draft.json"), r#"{"name":"draft","label":"Draft"}"#).unwrap();
+    world.gate.then([At::HoldAnswer]);
+    let running = agent.start(&["request-template", "--file", "draft.json"]);
+    let id = running.id.clone();
+    world.gate.await_arrival("/api/agent/requests");
+    running.kill();
+    let (status, mut receipt) = world.submit_again();
+    assert!(matches!(status, 200 | 201), "{receipt}");
+    assert_eq!(receipt["id"], id);
+    receipt["status"] = json!("interrupted");
+    let before = agent.file(&id, "submission.json");
+    world.gate.then([At::Answer(200, receipt.to_string())]);
+    let ended = agent.run(&["collect", &id, "--json"], 3);
+    assert!(ended.stdout.is_empty());
+    assert_eq!(agent.file(&id, "submission.json"), before);
+    assert!(!agent.dir(&id).join("receipt.json").exists());
+    assert_eq!(world.requests()[&id], "pending");
 }
 
 /// The listing row of the agent answer table. It has no request id; even when a request already exists, listing is read-only.
@@ -1879,6 +1911,7 @@ fn exported_team_template_can_be_edited_submitted_and_collected_as_the_next_revi
     let path = agent.home.path().join("release.json");
     let mut changed = exported.clone();
     changed["label"] = json!("Agent: Release");
+    changed["operator-choice"] = json!({ "delegable": true });
     changed["grants"][0]["value"] = json!("wyrd-company/kynes");
     changed["directives"] = json!(["Wait for green CI."]);
     changed["limits"] = json!({ "max-tokens": 4, "valid-for-seconds": null });
@@ -1916,6 +1949,10 @@ fn exported_team_template_can_be_edited_submitted_and_collected_as_the_next_revi
     assert_eq!(result["template"]["limits"], changed["limits"]);
     assert!(!agent.dir(&id).join("token").exists());
     assert_eq!(agent.run(&["collect", &id, "--json"], 0).json()["template"], result["template"]);
+    let shown = agent.run(&["collect", &id], 0).stdout;
+    for expected in ["release (revision 2)", "Release approved", "Wait for green CI."] {
+        assert!(shown.contains(expected), "missing {expected:?} in {shown}");
+    }
     assert_eq!(agent.run(&["templates", "release", "--json"], 0).json(), result["template"]);
 
     // A changed name is a local error; the old revision with the correct name is a service refusal.

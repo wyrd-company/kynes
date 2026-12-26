@@ -1576,6 +1576,11 @@ fn a_voucher_in_another_variable_or_a_file_is_not_repeated_or_sent() {
         let printed = run(&request, &identity, 2);
         assert!(printed.contains("the request's subject would hold the text of a voucher"), "{printed}");
     }
+    let file = client.dir.path().join("proposal.json");
+    std::fs::write(&file, r#"{"name":"draft","label":"Draft"}"#).unwrap();
+    let proposal = ["request-template", "--file", file.to_str().unwrap()];
+    let printed = run(&proposal, &[("T3CODE_THREAD_ID", VOUCHER), ("DAG_NAME", ""), ("DAG_RUN_ID", "")], 2);
+    assert!(printed.contains("the request's requested-by would hold the text of a voucher"), "{printed}");
     assert_eq!(service.requests(), [""; 0]);
     assert!(!client.dir.path().join(".local/state").exists());
 }
