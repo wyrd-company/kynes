@@ -114,7 +114,7 @@ Submit a token request to the Kynes service for an operator to review, and with 
 | `--grant` | string | Ask for a non-delegable grant, written &lt;name&gt;=&lt;value&gt;. May repeat. |  |
 | `--delegable-grant` | string | Ask for a delegable grant, written &lt;name&gt;=&lt;value&gt;. May repeat. |  |
 | `--directive` | string | Suggest a directive that binds every holder. May repeat. |  |
-| `--ttl` | duration | Request an expiry this long from now, such as 90m, 2h or 1d. Not with `--expires-at`. |  |
+| `--ttl` | duration | Request a token that lasts this long, counted from when it is signed, such as 90m, 2h or 1d. Not with `--expires-at`. |  |
 | `--expires-at` | string | Request an expiry at this RFC 3339 timestamp, such as 2026-12-25T08:00:00Z. Not with `--ttl`. |  |
 | `--wait` |  | Wait until the request is decided, then collect the token. |  |
 | `--timeout` | duration | Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait. |  |

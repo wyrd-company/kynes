@@ -758,7 +758,7 @@ components:
                   code:
                     const: not-json
     Invalid:
-      description: "`invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `expires-at`, and `message` says why."
+      description: "`invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why."
       content:
         application/json:
           schema:
@@ -891,7 +891,7 @@ components:
         delegable:
           type: boolean
     TokenRequest:
-      description: What an operator asks to sign. Besides this schema, the same grant may not be given twice, and `expires-at` must be in the future.
+      description: What an operator asks to sign. It has at most one of `expires-at` and `lifetime-seconds`. Besides this schema, the same grant may not be given twice, and `expires-at` must be in the future.
       type: object
       additionalProperties: false
       required: [label, subject]
@@ -920,16 +920,34 @@ components:
             type: string
             minLength: 1
         expires-at:
-          description: When the token expires, or absent or null for no expiry.
+          description: When the token expires, or absent or null when it has a lifetime or no expiry.
           oneOf:
             - type: string
               format: date-time
             - type: "null"
+        lifetime-seconds:
+          description: How long the token lasts, in seconds from its signing, or absent or null when it has an `expires-at` or no expiry. The token ends in the year 9999 at the latest.
+          oneOf:
+            - type: integer
+              minimum: 1
+            - type: "null"
+      allOf:
+        - $ref: "#/components/schemas/OneEnd"
+    OneEnd:
+      description: A token's end is given as an expiry, as a lifetime or not at all, and never as both.
+      type: object
+      anyOf:
+        - properties:
+            expires-at:
+              type: "null"
+        - properties:
+            lifetime-seconds:
+              type: "null"
     TokenEntry:
       description: A stored token. `state` is `revoked` once revoked, otherwise `expired` once its expiry has passed, otherwise `live`.
       type: object
       additionalProperties: false
-      required: [id, label, subject, operator-choice, grants, directives, issued-at, expires-at, revoked-at, state, token]
+      required: [id, label, subject, operator-choice, grants, directives, issued-at, expires-at, lifetime-seconds, revoked-at, state, token]
       properties:
         id:
           type: string
@@ -958,6 +976,12 @@ components:
             - type: string
               format: date-time
             - type: "null"
+        lifetime-seconds:
+          description: The lifetime the token was signed with, from which `expires-at` was worked out, or null when it was given an expiry or none.
+          oneOf:
+            - type: integer
+              minimum: 1
+            - type: "null"
         revoked-at:
           oneOf:
             - type: string
@@ -981,11 +1005,17 @@ components:
     Preview:
       type: object
       additionalProperties: false
-      required: [datalog]
+      required: [datalog, lifetime-seconds]
       properties:
         datalog:
-          description: The authority block as Datalog text, each string escaped so it reads back as the same facts.
+          description: The authority block as Datalog text, each string escaped so it reads back as the same facts. For a request with a lifetime, its times are those of a token signed at that moment.
           type: string
+        lifetime-seconds:
+          description: The request's lifetime, which is the term the operator approves, or null when it has none. The expiry is worked out when the token is signed.
+          oneOf:
+            - type: integer
+              minimum: 1
+            - type: "null"
     GrantNames:
       type: object
       additionalProperties: false
@@ -1021,6 +1051,10 @@ components:
           $ref: "#/components/schemas/TokenRequest/properties/directives"
         expires-at:
           $ref: "#/components/schemas/TokenRequest/properties/expires-at"
+        lifetime-seconds:
+          $ref: "#/components/schemas/TokenRequest/properties/lifetime-seconds"
+      allOf:
+        - $ref: "#/components/schemas/OneEnd"
     RequestReceipt:
       description: What an agent gets back when it submits a request.
       type: object

@@ -27,6 +27,7 @@ use tempfile::TempDir;
 use time::OffsetDateTime;
 use time::macros::datetime;
 use tower::ServiceExt;
+
 // The routes.
 
 #[tokio::test]
@@ -496,6 +497,8 @@ async fn a_token_request_that_does_not_conform_is_answered_422_with_the_field() 
         request
     };
     let grant = |name: &str, value: &str| json!({ "name": name, "value": value, "delegable": false });
+    let mut both = with("expires-at", json!("2026-12-17T08:00:00Z"));
+    both["lifetime-seconds"] = json!(3600);
     let cases = [
         (with("label", json!("")), "label"),
         (with("label", json!("x".repeat(201))), "label"),
@@ -509,6 +512,13 @@ async fn a_token_request_that_does_not_conform_is_answered_422_with_the_field() 
         (with("directives", json!(["fine", ""])), "directives[1]"),
         (with("expires-at", json!("2026-12-16T08:00:00Z")), "expires-at"),
         (with("expires-at", json!("tomorrow")), "expires-at"),
+        (with("expires-at", json!("9999-12-31T23:59:59-01:00")), "expires-at"),
+        (with("lifetime-seconds", json!(0)), "lifetime-seconds"),
+        (with("lifetime-seconds", json!(-3600)), "lifetime-seconds"),
+        (with("lifetime-seconds", json!(1.5)), "lifetime-seconds"),
+        (with("lifetime-seconds", json!("8h")), "lifetime-seconds"),
+        (with("lifetime-seconds", json!(300_000_000_000_i64)), "lifetime-seconds"),
+        (both, "lifetime-seconds"),
         (with("grants", json!([{ "name": "merge", "value": "a" }])), "grants[0].delegable"),
         (with("colour", json!("red")), "colour"),
         (json!({ "subject": { "kind": "other", "id": "x" } }), "label"),
@@ -527,6 +537,52 @@ async fn a_token_request_that_does_not_conform_is_answered_422_with_the_field() 
         }
     }
     assert_eq!(harness.get("/api/tokens?state=all", Some(&alice)).await.body, json!({ "tokens": [] }), "nothing was signed");
+}
+
+/// The expiry that a token states, which is what binds its holders.
+fn signed_expiry(harness: &Harness, token: &Value, key: &Value) -> Option<OffsetDateTime> {
+    let keys = HashMap::from([("alice".to_owned(), public_key(key.as_str().unwrap()))]);
+    let context = Context { now: harness.now(), keys: &keys, revoked: None, holder: None, asked: Vec::new() };
+    token::verify(token.as_str().unwrap(), &context).expires
+}
+
+#[tokio::test]
+async fn a_lifetime_counts_from_signing_whatever_the_preview_showed_and_an_expiry_stays_as_it_is() {
+    let harness = Harness::new();
+    let alice = harness.operator_with_keypair("alice").await;
+    let key = harness.get("/api/me", Some(&alice)).await.body["public-key"].clone();
+    let base = json!({ "label": "A label", "subject": { "kind": "other", "id": "x" } });
+    let with = |key: &str, value: Value| {
+        let mut request = base.clone();
+        request[key] = value;
+        request
+    };
+
+    let request = with("lifetime-seconds", json!(28_800));
+    let preview = harness.post("/api/tokens/preview", &alice, request.clone()).await;
+    assert_eq!(preview.body["lifetime-seconds"], 28_800, "{}", preview.text);
+    assert!(preview.body["datalog"].as_str().unwrap().contains("expires(2026-12-16T16:00:00Z);"), "{}", preview.text);
+    harness.advance(time::Duration::minutes(90));
+    let created = harness.post("/api/tokens", &alice, request).await.body;
+    assert_eq!((&created["issued-at"], &created["expires-at"]), (&json!("2026-12-16T09:30:00Z"), &json!("2026-12-16T17:30:00Z")));
+    assert_eq!(created["lifetime-seconds"], 28_800);
+    assert_eq!(signed_expiry(&harness, &created["token"], &key), Some(datetime!(2026-12-16 17:30 UTC)));
+    let id = created["id"].as_str().unwrap();
+    assert_eq!(harness.get(&format!("/api/tokens/{id}"), Some(&alice)).await.body, created);
+
+    let request = with("expires-at", json!("2026-12-16T17:00:00+01:00"));
+    let preview = harness.post("/api/tokens/preview", &alice, request.clone()).await;
+    assert_eq!(preview.body["lifetime-seconds"], Value::Null, "{}", preview.text);
+    let created = harness.post("/api/tokens", &alice, request).await.body;
+    assert_eq!((&created["expires-at"], &created["lifetime-seconds"]), (&json!("2026-12-16T16:00:00Z"), &Value::Null));
+    assert_eq!(signed_expiry(&harness, &created["token"], &key), Some(datetime!(2026-12-16 16:00 UTC)));
+
+    // Null and absent both mean neither, so a token that is given no time does not expire.
+    let mut request = with("expires-at", Value::Null);
+    request["lifetime-seconds"] = Value::Null;
+    let created = harness.post("/api/tokens", &alice, request).await.body;
+    assert_eq!((&created["expires-at"], &created["lifetime-seconds"]), (&Value::Null, &Value::Null));
+    assert_eq!(signed_expiry(&harness, &created["token"], &key), None);
 }
 
 #[tokio::test]
@@ -1630,6 +1686,39 @@ async fn a_token_that_could_not_be_stored_is_stored_by_the_same_approval_or_the_
     assert_eq!(harness.collect(&by_operator, 0).await.body, json!({ "status": "expired" }));
     assert_eq!(custody.sign_calls.load(Ordering::SeqCst), 2, "each was signed once");
     assert_eq!(harness.get("/api/tokens?state=all", Some(&alice)).await.body["tokens"].as_array().unwrap().len(), 2);
+}
+
+/// The agent asked for eight hours. How long the review took, and how long the signed token waited to be stored, are neither added nor taken off.
+#[tokio::test]
+async fn a_requested_lifetime_counts_from_the_signing_and_not_from_the_submission_or_the_storing() {
+    let custody = Arc::new(FailOnceCustody { inner: Memory::new(), fail_next: AtomicBool::new(false), sign_calls: AtomicUsize::new(0) });
+    let harness = Harness::with_custody(tempfile::tempdir().unwrap(), custody.clone());
+    harness.operator_with_keypair("alice").await;
+    let mut proposed = release_night("2026-12-17T08:00:00Z");
+    proposed["expires-at"] = Value::Null;
+    proposed["lifetime-seconds"] = json!(28_800);
+    let pickup = harness.submit_to_collect(&proposed).await;
+    harness.advance(time::Duration::days(3));
+    let alice = harness.sign_in("alice").await;
+
+    // The operator approves the content as the service shows it.
+    let uri = format!("/api/requests/{}", pickup.id());
+    let requested = harness.get(&uri, Some(&alice)).await.body["requested"].clone();
+    assert_eq!((&requested["lifetime-seconds"], &requested["expires-at"]), (&json!(28_800), &Value::Null));
+    harness.fail_storing(true);
+    assert_eq!(harness.approve(&pickup, &alice, &requested).await.code(), "token-not-stored");
+    harness.fail_storing(false);
+    harness.advance(time::Duration::hours(5));
+    let approved = harness.get(&uri, Some(&alice)).await.body["approved"].clone();
+    let stored = harness.approve(&pickup, &alice, &approved).await;
+    assert_eq!(stored.status, StatusCode::CREATED, "{}", stored.text);
+    let token = &stored.body["token"];
+    assert_eq!((&token["issued-at"], &token["expires-at"]), (&json!("2026-12-19T08:00:00Z"), &json!("2026-12-19T16:00:00Z")));
+    assert_eq!((&token["lifetime-seconds"], &token["state"]), (&json!(28_800), &json!("live")));
+    assert_eq!(stored.body["request"]["approved"]["lifetime-seconds"], 28_800);
+    let key = harness.get("/api/me", Some(&alice)).await.body["public-key"].clone();
+    assert_eq!(signed_expiry(&harness, &token["token"], &key), Some(datetime!(2026-12-19 16:00 UTC)));
+    assert_eq!(custody.sign_calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

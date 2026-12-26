@@ -961,11 +961,13 @@ fn request_submits_a_token_request_and_reports_errors() {
         ])
     );
     assert_eq!(sent["directives"], json!(["CI must be green"]));
-    assert!(sent["expires-at"].as_str().is_some());
+    assert_eq!((&sent["lifetime-seconds"], &sent["expires-at"]), (&json!(86_400), &Value::Null), "counted by the service, from signing");
 
     // --json prints the response JSON cleanly.
     let output = client.command(&["request", "--label", "JSON check", "--as", "other:x", "--json"]).output().unwrap();
     assert_exit(&output, 0);
+    // A service from before lifetimes refuses the field, so it is sent only when it is asked for.
+    assert_eq!(service.last_body().unwrap().get("lifetime-seconds"), None);
     let id = submitted_id(&service.last_body().unwrap().to_string()).unwrap();
     let expected = json!({ "id": id, "status": "pending", "created-at": "2026-12-23T08:00:00Z", "review-url": review_url(&id) });
     assert_eq!(json_of(&output), expected);
@@ -978,6 +980,9 @@ fn request_submits_a_token_request_and_reports_errors() {
     assert_exit(&both.command(&["request", "--label", "Ambiguous"]).output().unwrap(), 2);
     assert_exit(&client.command(&["request", "--label", "Op grant", "--grant", "operator=alice"]).output().unwrap(), 2);
     assert_exit(&client.command(&["request", "--label", "Dup", "--grant", "merge=a", "--delegable-grant", "merge=a"]).output().unwrap(), 2);
+    for late in [&["--ttl", "3000000d"], &["--expires-at", "9999-12-31T23:59:59-01:00"], &["--expires-at", "2020-01-01T00:00:00Z"]] {
+        assert_exit(&client.command(&[&["request", "--label", "Out of range"], &late[..]].concat()).output().unwrap(), 2);
+    }
     assert_eq!(service.requests().len(), sent);
 
     // Service 422 exits 1 with field and reason.

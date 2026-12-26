@@ -550,7 +550,7 @@
           "conflicts-with": [
             "expires-at"
           ],
-          "description": "Request an expiry this long from now, such as 90m, 2h or 1d",
+          "description": "Request a token that lasts this long, counted from when it is signed, such as 90m, 2h or 1d",
           "flags": [
             "--ttl"
           ],

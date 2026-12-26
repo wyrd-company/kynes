@@ -186,6 +186,7 @@ mod tests {
             "directives": ["Do not merge until CI is green"],
             "issued-at": "2026-12-26T08:00:00Z",
             "expires-at": null,
+            "lifetime-seconds": null,
             "revoked-at": null,
             "state": "live",
             "token": "kynes.alice.AAAA",

@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use support::OpenApi;
 use tempfile::TempDir;
 use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use tokio::runtime::Runtime;
 
 const SECRET: &str = "the-workspace-client-secret-of-at-least-32-characters";
@@ -574,6 +575,9 @@ fn a_waiting_request_ends_with_a_token_that_verifies_and_that_collect_returns_ag
 
     let verified = agent.run(&["verify", "--token-file", path.to_str().unwrap(), "--grant", "merge=wyrd-company/kynes"], 0);
     assert!(verified.stdout.starts_with("VALID: this token carries operator alice's authority"), "{}", verified.stdout);
+    let times = agent.run(&["verify", "--token-file", path.to_str().unwrap(), "--json"], 0).json();
+    let time = |field: &str| OffsetDateTime::parse(times[field].as_str().unwrap(), &Rfc3339).unwrap();
+    assert_eq!(time("expires") - time("issued"), time::Duration::hours(24), "--ttl counts from the signing");
 
     // Only its owner reads what is kept, and the submission is not kept.
     assert_eq!(agent.files(&id), COLLECTED);

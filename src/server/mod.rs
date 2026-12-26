@@ -6,6 +6,7 @@ pub mod api;
 pub mod auth;
 pub mod custody;
 pub mod store;
+pub mod terms;
 pub mod ui;
 
 use std::collections::HashMap;
