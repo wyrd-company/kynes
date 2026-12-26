@@ -143,7 +143,12 @@ function RequestItem({ entry, operator }: { entry: RequestEntry; operator: strin
         <p className="text-muted-foreground">Submitted {formatDateTime(entry["created-at"])}</p>
         {entry["decided-at"] && (
           <p className="text-muted-foreground">
-            {decisionWord(entry.status)} {formatDateTime(entry["decided-at"])}
+            {entry["presented-voucher-id"] && entry.status === "denied"
+              ? "Denied when voucher was cancelled"
+              : entry["presented-voucher-id"] && entry.status === "approved"
+                ? "Approved by voucher"
+                : decisionWord(entry.status)}{" "}
+            {formatDateTime(entry["decided-at"])}
           </p>
         )}
       </div>
