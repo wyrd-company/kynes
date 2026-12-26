@@ -138,32 +138,39 @@ test("a tab that heard nothing of the change looks who is signed in when it is u
   const { page } = erin;
   await page.goto("/templates/new");
   await page.getByLabel("Label").fill(secret);
-  // The browser gets another session without any tab of the interface taking part.
-  await erin.context.request.get("/dev/sign-in?operator=frank", { maxRedirects: 0 });
+  await becomeFrank(erin.context);
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByText("Signed in as frank")).toBeVisible();
   expect(await holds(page, secret)).toBe(false);
 });
 
-test("nothing is signed or saved for another operator than the one the page is for", async () => {
+/** Gives the browser frank's session without any tab hearing of it. */
+const becomeFrank = (context: BrowserContext) =>
+  context.request.get("/dev/sign-in?operator=frank", { maxRedirects: 0 });
+
+test("nothing is signed for another operator than the one the page is for", async () => {
   const { page, context } = erin;
-  const id = await createTemplate(page, unique("shared"));
   const label = unique("for-erin");
   await page.goto("/tokens/new");
   await page.getByLabel("Label").fill(label);
   await page.getByLabel("Id").fill("x");
   await page.getByRole("button", { name: "Preview" }).click();
   await expect(page.getByTestId("preview")).toContainText('issuer("erin")');
-  const editing = await context.newPage();
-  await editing.goto(`/templates/${id}/edit`);
-  await editing.getByLabel("Label").fill(label);
-  // The browser is frank's by now, and neither tab has heard of it.
-  await context.request.get("/dev/sign-in?operator=frank", { maxRedirects: 0 });
+  await becomeFrank(context);
   await page.getByRole("button", { name: "Sign token" }).click();
-  await editing.getByRole("button", { name: "Save as revision 2" }).click();
-  for (const tab of [page, editing]) await expect(tab.getByText("Signed in as frank")).toBeVisible();
+  await expect(page.getByText("Signed in as frank")).toBeVisible();
   const { tokens } = await call(frank.page, "GET", "/api/tokens?state=all");
   expect(tokens.filter((token: { label: string }) => token.label === label)).toEqual([]);
+});
+
+test("nothing is saved for another operator than the one the page is for", async () => {
+  const { page, context } = erin;
+  const id = await createTemplate(page, unique("shared"));
+  await page.goto(`/templates/${id}/edit`);
+  await page.getByLabel("Label").fill("Erin's");
+  await becomeFrank(context);
+  await page.getByRole("button", { name: "Save as revision 2" }).click();
+  await expect(page.getByText("Signed in as frank")).toBeVisible();
   expect((await call(frank.page, "GET", `/api/templates/${id}`)).revision).toBe(1);
 });
 
@@ -328,6 +335,47 @@ test("a save that ends after the operator has gone elsewhere does not take them 
   await expect(page.getByText(/^Saved revision 2 of/)).toBeVisible();
   await page.waitForTimeout(200);
   await expect(page).toHaveURL(/\/settings$/);
+});
+
+test("a save that is refused after the operator has gone elsewhere is told of, also when the reason cannot be read", async () => {
+  const { page } = erin;
+  const id = await createTemplate(page, unique("refused"));
+  for (const readable of [true, false]) {
+    await page.goto(`/templates/${id}/edit`);
+    await page.getByLabel("Label").fill("Refused on the way out");
+    const { revision } = await call(page, "GET", `/api/templates/${id}`);
+    await revise(frank.page, id, revision, { label: `Theirs, after ${revision}` });
+    const saved = await hold(page, /\/revisions$/, (method) => method === "POST");
+    await page.getByRole("button", { name: /^Save as revision/ }).click();
+    await nav(page, "Settings").click();
+    await expect(heading(page, "Settings")).toBeVisible();
+    if (!readable)
+      await page.route(/\/revisions$/, (route) =>
+        route.request().method() === "GET"
+          ? route.fulfill({ status: 400, json: { code: "bad-request", message: "Not now." } })
+          : route.fallback(),
+      );
+    await saved();
+    await expect(page.getByText(/^What you wrote for the template you left was not saved\./)).toBeVisible();
+    await expect(page).toHaveURL(/\/settings$/);
+  }
+});
+
+test("a field that is refused gets the focus once the form is open again", async () => {
+  const { page } = erin;
+  const name = unique("taken");
+  await createTemplate(page, name);
+  await page.goto("/templates/new");
+  await page.getByLabel("Name").first().fill(name);
+  await page.getByLabel("Label").fill("Second of this name");
+  await page.getByRole("radio", { name: "Team" }).click();
+  const looked = await hold(page, /\/api\/templates$/, (method) => method === "GET");
+  await page.getByRole("button", { name: "Save template" }).click();
+  await expect(page.getByRole("button", { name: "Saving…" })).toBeVisible();
+  await page.waitForTimeout(200);
+  await looked();
+  await expect(page.getByText(`There is already a team template named ${name}.`)).toBeVisible();
+  await expect(page.getByLabel("Name").first()).toBeFocused();
 });
 
 test("deleting waits for the revisions there are now, and says when it cannot read them", async () => {
