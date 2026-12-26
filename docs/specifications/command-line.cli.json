@@ -505,7 +505,7 @@
           }
         },
         {
-          "description": "Start from a team template (NAME) or a personal template (OPERATOR/NAME)",
+          "description": "Start from a team template (NAME) or a personal template (OPERATOR/NAME). An error with a voucher, which has terms of its own",
           "flags": [
             "--template"
           ],
