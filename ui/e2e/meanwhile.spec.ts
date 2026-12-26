@@ -19,6 +19,9 @@ test.beforeEach(async ({ browser, baseURL }) => {
 });
 
 test.afterEach(async () => {
+  // The other tests run against the same service, and begin with a team that has no templates.
+  const { templates } = await call(frank.page, "GET", "/api/templates");
+  for (const { id } of templates) await call(frank.page, "DELETE", `/api/templates/${id}`);
   await erin.context.close();
   await frank.context.close();
 });
@@ -79,7 +82,6 @@ const holds = (tab: Page, text: string) =>
   );
 
 test("no tab keeps what is private to an operator once another one signs in", async () => {
-  test.setTimeout(60_000);
   const secret = unique("erins-secret");
   const tabs = await openPrivateViews(secret);
   await signInAs(erin.page, "frank");
@@ -105,7 +107,6 @@ test("going back after another operator has signed in shows what that one may se
 });
 
 test("every tab is left empty at once when the operator signs out, also when the service does not answer", async () => {
-  test.setTimeout(60_000);
   const secret = unique("erins-secret");
   const tabs = await openPrivateViews(secret);
   // Each tab says itself when it is rid of it. From outside it cannot be asked while it waits for the page it goes to.
