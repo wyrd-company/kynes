@@ -690,7 +690,7 @@
           },
           {
             "code": 3,
-            "meaning": "The service could not be reached, or it answered with a server error or a redirect."
+            "meaning": "The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown."
           }
         ],
         "modes": [
