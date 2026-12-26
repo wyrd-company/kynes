@@ -8,8 +8,10 @@
 //! client only), environment variables, then command-line flags. `--config`
 //! or `KYNES_CONFIG` replaces the files. Each layer is validated on its own,
 //! then the merged result is checked as a whole. Loading never reads a
-//! secret; see [`secret::Secret::resolve`].
+//! secret; see [`secret::Secret::resolve`]. The client's credentials are in a
+//! file of their own; see [`credentials`].
 
+pub mod credentials;
 mod layer;
 mod merge;
 mod model;
@@ -23,6 +25,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+pub use credentials::{Credential, Credentials, load_credentials};
 pub use layer::{GivenFlag, Source};
 pub use model::{ClientConfig, KeyCustody, OidcConfig, ServerConfig};
 pub use schema::{Kind, Setting};
@@ -83,6 +86,8 @@ pub struct Inputs {
     pub system_dir: PathBuf,
     /// `--config`, which wins over `KYNES_CONFIG`.
     pub config_path: Option<PathBuf>,
+    /// `--credentials`, which wins over `KYNES_CREDENTIALS`.
+    pub credentials_path: Option<PathBuf>,
     /// Settings given as command-line flags.
     pub flags: Vec<GivenFlag>,
 }
@@ -95,6 +100,7 @@ impl fmt::Debug for Inputs {
             .field("home", &self.home)
             .field("system_dir", &self.system_dir)
             .field("config_path", &self.config_path)
+            .field("credentials_path", &self.credentials_path)
             .field("flags", &self.flags)
             .finish()
     }
@@ -112,6 +118,7 @@ impl Inputs {
             home,
             system_dir: PathBuf::from("/etc/kynes"),
             config_path: None,
+            credentials_path: None,
             flags: Vec::new(),
         })
     }
@@ -119,18 +126,24 @@ impl Inputs {
     /// The configuration files to read, lowest precedence first, each with
     /// whether it was named explicitly.
     pub fn files(&self, mode: Mode) -> Vec<(PathBuf, bool)> {
-        let explicit = self.config_path.clone().or_else(|| self.env.get(CONFIG_ENV).filter(|path| !path.is_empty()).map(PathBuf::from));
+        self.locate(self.config_path.as_deref(), CONFIG_ENV, mode.file_name(), mode == Mode::Client)
+    }
+
+    /// The credentials files to read, as [`Inputs::files`] gives the client's.
+    fn credentials_files(&self) -> Vec<(PathBuf, bool)> {
+        self.locate(self.credentials_path.as_deref(), credentials::CREDENTIALS_ENV, credentials::FILE_NAME, true)
+    }
+
+    /// The file that the flag's `path` or else the variable `env` names, or
+    /// else `file_name` in the system directory and, for a `user` file, in
+    /// the user's.
+    fn locate(&self, path: Option<&Path>, env: &str, file_name: &str, user: bool) -> Vec<(PathBuf, bool)> {
+        let explicit = path.or_else(|| self.env.get(env).filter(|path| !path.is_empty()).map(Path::new));
         if let Some(path) = explicit {
-            let path = if path.is_absolute() { path } else { self.cwd.join(path) };
-            return vec![(path, true)];
+            return vec![(self.cwd.join(path), true)];
         }
-        let mut files = vec![(self.system_dir.join(mode.file_name()), false)];
-        if mode == Mode::Client
-            && let Some(dir) = self.user_dir()
-        {
-            files.push((dir.join(mode.file_name()), false));
-        }
-        files
+        let user_dir = self.user_dir().filter(|_| user);
+        std::iter::once(self.system_dir.clone()).chain(user_dir).map(|dir| (dir.join(file_name), false)).collect()
     }
 
     /// `$XDG_CONFIG_HOME/kynes`, or `~/.config/kynes` when that is unset,
@@ -219,31 +232,74 @@ impl Effective {
     /// every inline OpenBao credential and the user name and password of every
     /// URL setting replaced by `<redacted>`. A `command`'s arguments are shown.
     pub fn redacted(&self) -> Value {
-        let schema = Schema::get(self.mode);
-        let mut value = self.merged.value.clone();
-        layer::visit(schema, &schema.view(&schema.root), &mut value, &mut Vec::new(), &mut |view, value, _| {
-            if let Value::String(text) = value {
-                *text = vault::hide_userinfo(text);
-                return;
-            }
-            let Some(object) = value.as_object_mut() else { return };
-            let fields: &[&str] = match schema.unit(view) {
-                Unit::Secret => &["value"],
-                Unit::Auth => &["role-id"],
-                _ => &[],
-            };
-            for field in fields {
-                if let Some(slot) = object.get_mut(*field) {
-                    *slot = Value::String(secret::REDACTED.to_owned());
-                }
-            }
-        });
-        value
+        redacted(Schema::get(self.mode), &self.merged)
     }
 
     /// The source of each scalar and list, by dotted path.
     pub fn sources(&self) -> BTreeMap<String, Source> {
-        self.merged.origins.iter().map(|(path, source)| (path.join("."), source.clone())).collect()
+        sources(&self.merged, <[String]>::to_vec)
+    }
+}
+
+fn redacted(schema: &Schema, merged: &Merged) -> Value {
+    let mut value = merged.value.clone();
+    layer::visit(schema, &schema.view(&schema.root), &mut value, &mut Vec::new(), &mut |view, value, _| {
+        if let Value::String(text) = value {
+            *text = vault::hide_userinfo(text);
+            return;
+        }
+        let Some(object) = value.as_object_mut() else { return };
+        let fields: &[&str] = match schema.unit(view) {
+            Unit::Secret => &["value"],
+            Unit::Auth => &["role-id"],
+            _ => &[],
+        };
+        for field in fields {
+            if let Some(slot) = object.get_mut(*field) {
+                *slot = Value::String(secret::REDACTED.to_owned());
+            }
+        }
+    });
+    value
+}
+
+fn sources(merged: &Merged, shown: impl Fn(&[String]) -> Vec<String>) -> BTreeMap<String, Source> {
+    merged.origins.iter().map(|(path, source)| (shown(path).join("."), source.clone())).collect()
+}
+
+/// What `kynes config` reports about one mode's configuration. The client's
+/// includes its credentials, under `credentials`.
+#[derive(Debug)]
+pub struct Inspection {
+    /// The files that were read.
+    pub files: Vec<PathBuf>,
+    /// The merged configuration, as [`Effective::redacted`] gives it.
+    pub configuration: Value,
+    /// The source of each scalar and list, by dotted path.
+    pub sources: BTreeMap<String, Source>,
+}
+
+/// Loads and validates everything one mode reads, for `kynes config`, and
+/// reports the problems of every file together. It reads no secret.
+pub fn inspect(mode: Mode, inputs: &Inputs) -> Result<Inspection, Problems> {
+    let settings = load(mode, inputs).map(|(_, effective)| Inspection {
+        configuration: effective.redacted(),
+        sources: effective.sources(),
+        files: effective.files,
+    });
+    if mode == Mode::Server {
+        return settings;
+    }
+    match (settings, credentials::load(inputs)) {
+        (Ok(mut inspection), Ok((_, credentials))) => {
+            inspection.configuration["credentials"] = credentials.redacted();
+            inspection.sources.extend(credentials.sources().into_iter().map(|(path, source)| (format!("credentials.{path}"), source)));
+            inspection.files.extend(credentials.files);
+            Ok(inspection)
+        }
+        (settings, credentials) => {
+            Err(Problems(settings.err().into_iter().chain(credentials.err()).flat_map(|problems| problems.0).collect()))
+        }
     }
 }
 

@@ -11,6 +11,7 @@ use super::Mode;
 
 const CLIENT: &str = include_str!("../../docs/specifications/configuration.client.schema.json");
 const SERVER: &str = include_str!("../../docs/specifications/configuration.server.schema.json");
+const CREDENTIALS: &str = include_str!("../../docs/specifications/configuration.credentials.schema.json");
 
 /// The prefix of every derived environment variable.
 pub const ENV_PREFIX: &str = "KYNES_";
@@ -81,6 +82,15 @@ impl Schema {
             Mode::Client => CLIENT_SCHEMA.get_or_init(|| Schema::compile(CLIENT)),
             Mode::Server => SERVER_SCHEMA.get_or_init(|| Schema::compile(SERVER)),
         }
+    }
+
+    /// The raw schema of the client's credentials file, as committed.
+    pub const CREDENTIALS: &'static str = CREDENTIALS;
+
+    /// The schema of the client's credentials file.
+    pub fn credentials() -> &'static Schema {
+        static CREDENTIALS_SCHEMA: OnceLock<Schema> = OnceLock::new();
+        CREDENTIALS_SCHEMA.get_or_init(|| Schema::compile(CREDENTIALS))
     }
 
     /// The raw schema text, as committed.

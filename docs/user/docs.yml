@@ -13,6 +13,7 @@ assets:
   - examples/client.yml
   - examples/server.yml
   - schemas/configuration.client.schema.json
+  - schemas/configuration.credentials.schema.json
   - schemas/configuration.server.schema.json
   - schemas/http-api.openapi.yml
   - schemas/token.schema.json

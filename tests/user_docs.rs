@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
-use kynes::config::{Mode, Setting};
+use kynes::config::{Mode, Setting, credentials};
 use serde_json::{Map, Value};
 
 const CLI_JSON: &str = include_str!("../docs/specifications/command-line.cli.json");
@@ -42,6 +42,7 @@ fn generated() -> Vec<(&'static str, String)> {
         ("http-api.md", http_api()),
         ("schemas/configuration.client.schema.json", Mode::Client.schema().to_owned()),
         ("schemas/configuration.server.schema.json", Mode::Server.schema().to_owned()),
+        ("schemas/configuration.credentials.schema.json", credentials::schema().to_owned()),
         ("schemas/token.schema.json", RESULT_SCHEMA.to_owned()),
         ("schemas/http-api.openapi.yml", OPENAPI.to_owned()),
     ]
@@ -289,6 +290,9 @@ fn configuration() -> String {
             .unwrap();
         let top = Node::new(&root, &root);
         settings_section(&mut page, &root, &top, &mut Vec::new(), mode);
+        if mode == Mode::Client {
+            credentials_section(&mut page);
+        }
     }
     let server: Value = serde_json::from_str(Mode::Server.schema()).unwrap();
     secrets_section(&mut page, &server);
@@ -297,7 +301,7 @@ fn configuration() -> String {
 }
 
 const CONFIGURATION_INTRO: &str = "The command line (`kynes verify`, `kynes attenuate`) and the service (`kynes serve`) are configured separately, \
-each with its own file and settings. `kynes config validate --mode <client|server>` checks a configuration, and `kynes config show --mode \
+each with its own file and settings, and the client's [credentials](#client-credentials) are in a file of their own. `kynes config validate --mode <client|server>` checks a configuration, and `kynes config show --mode \
 <client|server>` prints it merged, with the source of each value, and every inline secret and the user name and password of every URL setting shown as `<redacted>`. Copyable examples are \
 [`examples/client.yml`](examples/client.yml) and [`examples/server.yml`](examples/server.yml).
 
@@ -476,6 +480,34 @@ fn value_type(node: &Node) -> String {
         }
     }
 }
+
+/// The client's credentials file: a map whose entries each hold a name and a secret.
+fn credentials_section(page: &mut String) {
+    let root: Value = serde_json::from_str(credentials::schema()).unwrap();
+    let file = "configuration.credentials.schema.json";
+    write!(
+        page,
+        "\n## Client credentials\n\n{} The JSON Schema is [`{file}`](schemas/{file}).\n\n{CREDENTIALS_FILES}\n\n\
+         | Field | Type | Description |\n|---|---|---|\n",
+        prose(root["description"].as_str().unwrap())
+    )
+    .unwrap();
+    let entry = Node::new(&root, &root["additionalProperties"]);
+    for (name, node) in entry.properties() {
+        let node = Node::new(&root, node);
+        let kind = if node.is("secret") { "a [secret](#secrets)".to_owned() } else { value_type(&node).trim_end_matches('.').to_owned() };
+        writeln!(page, "| {} | {} | {} Required. |", code(name), cell(&kind), cell(&prose(node.descriptions()[0]))).unwrap();
+    }
+    page.push_str(
+        "\nIn a [`vault` source](#the-vault-source) here, `address` and `auth` are required: the file has no top-level `vault` to give them.\n",
+    );
+}
+
+const CREDENTIALS_FILES: &str = "Only a command that sends the secret reads the file, so `kynes verify` and `kynes attenuate` need none. The system file is \
+`/etc/kynes/credentials.yml` and the user file `$XDG_CONFIG_HOME/kynes/credentials.yml`, or `~/.config/kynes/credentials.yml` when \
+`XDG_CONFIG_HOME` is unset, empty or relative. An entry in the user file replaces the system file's entry for the same service whole. \
+`--credentials <path>`, or the `KYNES_CREDENTIALS` environment variable, names one file that is read in place of both; the flag wins over \
+the variable. No other variable or flag sets anything in it. Each entry holds:";
 
 fn secrets_section(page: &mut String, root: &Value) {
     let secret = Node::new(root, &root["$defs"]["secret"]);
@@ -951,10 +983,11 @@ fn every_asset_is_listed_and_used_and_every_page_is_in_the_navigation() {
 
 #[test]
 fn every_configuration_snippet_validates_against_a_configuration_schema() {
-    let validators: Vec<(Mode, jsonschema::Validator)> = [Mode::Client, Mode::Server]
-        .into_iter()
-        .map(|mode| (mode, jsonschema::validator_for(&serde_json::from_str(mode.schema()).unwrap()).unwrap()))
-        .collect();
+    let validators: Vec<(&str, jsonschema::Validator)> =
+        [("client", Mode::Client.schema()), ("server", Mode::Server.schema()), ("credentials", credentials::schema())]
+            .into_iter()
+            .map(|(name, schema)| (name, jsonschema::validator_for(&serde_json::from_str(schema).unwrap()).unwrap()))
+            .collect();
     let mut checked = 0;
     let mut problems = Vec::new();
     for page in pages() {
@@ -964,11 +997,11 @@ fn every_configuration_snippet_validates_against_a_configuration_schema() {
             if !validators.iter().any(|(_, validator)| validator.is_valid(&value)) {
                 let errors: Vec<String> = validators
                     .iter()
-                    .map(|(mode, validator)| {
-                        format!("{}: {:?}", mode.name(), validator.iter_errors(&value).map(|e| e.to_string()).collect::<Vec<_>>())
+                    .map(|(name, validator)| {
+                        format!("{name}: {:?}", validator.iter_errors(&value).map(|e| e.to_string()).collect::<Vec<_>>())
                     })
                     .collect();
-                problems.push(format!("{}: a snippet fits neither schema: {errors:?}\n{block}", page.path.display()));
+                problems.push(format!("{}: a snippet fits no schema: {errors:?}\n{block}", page.path.display()));
             }
         }
     }

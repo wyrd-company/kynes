@@ -26,6 +26,16 @@ pub(super) fn hide_userinfo(text: &str) -> String {
     }
 }
 
+/// A server's identity as its URL gives it: the scheme, lower-case host, port
+/// and path without a trailing slash.
+pub(super) fn server_id(url: &Url) -> String {
+    let port = url.port_or_known_default().unwrap_or_default();
+    let host = url.host_str().unwrap_or_default().to_lowercase();
+    let path = clean(Path::new(url.path()));
+    let path = path.to_string_lossy();
+    format!("{}://{host}:{port}{}", url.scheme(), path.trim_end_matches('/'))
+}
+
 /// Where an OpenBao server listens. Its `Display` and `Debug` hide a URL's
 /// user name and password, and leave out its query and fragment, which do not
 /// identify the server.
@@ -57,14 +67,7 @@ impl VaultAddress {
     /// host, port and path of a URL, or a socket's canonical path.
     pub fn server_id(&self) -> String {
         match self {
-            VaultAddress::Http(url) => {
-                let port = url.port_or_known_default().unwrap_or_default();
-                let host = url.host_str().unwrap_or_default().to_lowercase();
-                let path = clean(Path::new(url.path()));
-                let path = path.to_string_lossy();
-                let path = path.trim_end_matches('/');
-                format!("{}://{host}:{port}{path}", url.scheme())
-            }
+            VaultAddress::Http(url) => server_id(url),
             VaultAddress::Unix(path) => format!("unix://{}", path.display()),
         }
     }
