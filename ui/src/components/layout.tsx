@@ -13,6 +13,7 @@ const NAV = [
   { to: "/tokens", label: "Tokens", exact: true },
   { to: "/requests", label: "Requests", exact: false },
   { to: "/tokens/new", label: "New token", exact: true },
+  { to: "/vouchers", label: "Vouchers", exact: false },
   { to: "/templates", label: "Templates", exact: false },
   { to: "/key", label: "Key", exact: true },
   { to: "/settings", label: "Settings", exact: true },

@@ -4,11 +4,29 @@ import { BackLink } from "@/components/back-link";
 import { LoadedNow } from "@/components/loaded-now";
 import { PageHeading } from "@/components/page";
 import { NewTemplateEditor } from "@/components/save-as-template";
-import { tokenQuery } from "@/lib/queries";
-import { emptyTemplateForm, formFromToken, type TemplateForm } from "@/lib/template-form";
+import { tokenQuery, voucherQuery } from "@/lib/queries";
+import { emptyTemplateForm, formFromToken, formFromVoucher, type TemplateForm } from "@/lib/template-form";
 
 /** A new template, blank or with what the operator's token with the id `token` holds. */
-export function NewTemplateView({ token }: { token?: string }) {
+export function NewTemplateView({ token, voucher }: { token?: string; voucher?: string }) {
+  if (voucher !== undefined)
+    return (
+      <LoadedNow
+        query={voucherQuery(voucher)}
+        title="New template"
+        missing={{
+          title: "Voucher not found",
+          text: "You have no voucher with that id.",
+          action: <Link to="/vouchers">See your vouchers</Link>,
+        }}
+      >
+        {(found) => (
+          <NewTemplate initialForm={formFromVoucher(found)} voucher={voucher}>
+            <p>Save the voucher's terms and limits for reuse. Empty the grant values that vary.</p>
+          </NewTemplate>
+        )}
+      </LoadedNow>
+    );
   if (token === undefined)
     return (
       <NewTemplate initialForm={emptyTemplateForm()}>
@@ -40,11 +58,25 @@ export function NewTemplateView({ token }: { token?: string }) {
   );
 }
 
-function NewTemplate({ initialForm, children }: { initialForm: TemplateForm; children: ReactNode }) {
+function NewTemplate({
+  initialForm,
+  children,
+  voucher,
+}: {
+  initialForm: TemplateForm;
+  children: ReactNode;
+  voucher?: string;
+}) {
   const navigate = useNavigate();
   return (
     <>
-      <BackLink to="/templates">Back to templates</BackLink>
+      {voucher ? (
+        <BackLink to="/vouchers/$id" params={{ id: voucher }}>
+          Back to voucher
+        </BackLink>
+      ) : (
+        <BackLink to="/templates">Back to templates</BackLink>
+      )}
       <PageHeading title="New template" />
       <NewTemplateEditor
         initialForm={initialForm}

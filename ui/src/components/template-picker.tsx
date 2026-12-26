@@ -3,7 +3,6 @@ import { UndoIcon } from "lucide-react";
 import { useState } from "react";
 import { Field } from "@/components/field";
 import { Section } from "@/components/page";
-import type { FilledIn } from "@/components/token-editor";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ApiError, describeError, type Template } from "@/lib/api";
@@ -11,7 +10,7 @@ import { templateQuery, templatesQuery } from "@/lib/queries";
 import { templateName } from "@/lib/template-form";
 
 /** Fills a token form in from a template, as its current revision has it then, and says which it was. */
-export function TemplatePicker({
+export function TemplatePicker<Before>({
   filledIn,
   unchanged,
   operator,
@@ -19,8 +18,10 @@ export function TemplatePicker({
   onError,
   onPick,
   onUndo,
+  hint = "It fills in everything but the subject. You can change all of it.",
+  disabled = false,
 }: {
-  filledIn: FilledIn | null;
+  filledIn: { template: Template; before: Before } | null;
   /** Whether the form is still as the template filled it in, so that undoing loses nothing. */
   unchanged: boolean;
   operator: string;
@@ -28,7 +29,9 @@ export function TemplatePicker({
   error: string | undefined;
   onError: (error: string | undefined) => void;
   onPick: (template: Template) => void;
-  onUndo: (before: FilledIn["before"]) => void;
+  onUndo: (before: Before) => void;
+  hint?: string;
+  disabled?: boolean;
 }) {
   const queryClient = useQueryClient();
   const templates = useQuery(templatesQuery);
@@ -54,13 +57,13 @@ export function TemplatePicker({
     <Section>
       <Field
         label="Start from a template"
-        hint="It fills in everything but the subject. You can change all of it."
+        hint={hint}
         error={error ?? (templates.isError ? describeError(templates.error) : undefined)}
         className="max-w-md"
       >
         {(control) => (
           <Select value={filledIn?.template.id ?? ""} onValueChange={(id) => id && void pick(id)}>
-            <SelectTrigger {...control} disabled={!templates.data || fetching}>
+            <SelectTrigger {...control} disabled={disabled || !templates.data || fetching}>
               <SelectValue placeholder="Choose a template" />
             </SelectTrigger>
             <SelectContent>
@@ -80,7 +83,13 @@ export function TemplatePicker({
             {filledIn.template.revision}.
           </p>
           {unchanged && (
-            <Button type="button" variant="ghost" size="sm" onClick={() => onUndo(filledIn.before)}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={disabled || fetching}
+              onClick={() => onUndo(filledIn.before)}
+            >
               <UndoIcon aria-hidden />
               Undo
             </Button>

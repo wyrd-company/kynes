@@ -1,6 +1,6 @@
 // The template form's state, how it becomes a template's terms, and how two revisions differ. Kept apart from the views so it can be tested without a browser.
 
-import type { Template, TemplateScope, Terms, TokenEntry } from "@/lib/api";
+import type { Template, TemplateScope, Terms, TokenEntry, VoucherEntry } from "@/lib/api";
 import { DEFAULT_DURATION, formatDuration } from "@/lib/time";
 import {
   type ErrorKey,
@@ -24,7 +24,7 @@ export interface TemplateForm extends TermsForm {
   /** A lifetime or a time limit that the form started with and that is not among those always offered. It stays on offer. */
   otherLifetime?: number;
   /** Seconds from the voucher's creation. */
-  validFor: number | "none";
+  validFor: number | "none" | null;
   otherValidFor?: number;
   /** As it is typed. Empty for no limit. */
   maxTokens: string;
@@ -83,6 +83,15 @@ export function formFromToken(token: TokenEntry): TemplateForm {
   };
 }
 
+/** A fixed voucher expiry has to be chosen again before it becomes a template. */
+export function formFromVoucher(voucher: VoucherEntry): TemplateForm {
+  const form = formFromTerms(voucher, UNNAMED);
+  return {
+    ...form,
+    validFor: voucher.limits["expires-at"] && form.validFor === "none" ? null : form.validFor,
+  };
+}
+
 /** The terms the form describes. A grant with a name and no value is blank. */
 export function toTerms(form: TemplateForm): Terms {
   const { grants, directives } = filledRows(form);
@@ -111,6 +120,7 @@ export function templateErrors(form: TemplateForm): Errors {
   for (const row of filledRows(form).grants)
     if (!row.name.trim()) errors[rowField(row.key, "name")] = "Choose or type a grant name.";
   if (form.lifetime === null) errors.lifetime = "Choose how long each token lasts, or no expiry.";
+  if (form.validFor === null) errors.validFor = "Choose a duration for the voucher or no time limit.";
   const tokens = form.maxTokens.trim();
   if (tokens && !(/^\d+$/.test(tokens) && Number(tokens) >= 1 && Number.isSafeInteger(Number(tokens))))
     errors.maxTokens = "Give a whole number of tokens, at least 1, or leave it empty for no limit.";

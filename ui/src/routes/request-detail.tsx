@@ -280,7 +280,21 @@ function UnstoredRequest({
         <AlertTitle>The token is signed but not stored</AlertTitle>
         <AlertDescription>
           <p className="max-w-prose">
-            You approved this request
+            {entry["presented-voucher-id"] ? (
+              <>
+                Your{" "}
+                <Link
+                  to="/vouchers/$id"
+                  params={{ id: entry["presented-voucher-id"] }}
+                  className="underline underline-offset-4"
+                >
+                  voucher
+                </Link>{" "}
+                approved this request
+              </>
+            ) : (
+              "You approved this request"
+            )}
             {entry["decided-at"] ? ` on ${formatDateTime(entry["decided-at"])}` : ""}, and Kynes could not store the
             token it signed. Nobody can use the token until it is stored. Storing it signs nothing again. If Kynes
             restarts first, the token is lost and the agent has to submit a new request.

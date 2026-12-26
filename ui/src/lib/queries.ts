@@ -17,6 +17,12 @@ export const requestsQuery = (state: "pending" | "all") =>
 export const requestQuery = (id: string) =>
   queryOptions({ queryKey: ["requests", "item", id], queryFn: () => api.request(id) });
 
+export const vouchersQuery = (state: "live" | "all") =>
+  queryOptions({ queryKey: ["vouchers", state], queryFn: () => api.vouchers(state) });
+
+export const voucherQuery = (id: string) =>
+  queryOptions({ queryKey: ["vouchers", "item", id], queryFn: () => api.voucher(id) });
+
 export const templatesQuery = queryOptions({ queryKey: ["templates"], queryFn: api.templates });
 
 export const templateQuery = (id: string) =>
