@@ -153,7 +153,7 @@ const RECEIPT: &str = "receipt.json";
 const TOKEN: &str = "token";
 const ORIGINAL_VOUCHER: &str = "voucher-original";
 const VOUCHER: &str = "voucher";
-/// A directory created for a template proposal has this kind even before a receipt is stored.
+/// A template proposal or voucher request keeps its kind independently of the submission and receipt.
 const REQUEST_KIND: &str = "kind";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,8 +210,10 @@ impl Saved {
         let written = (|| {
             self.write(SUBMISSION, body)?;
             self.write(SERVICE_URL, service.as_str())?;
-            if kind == RequestKind::Template {
-                self.write(REQUEST_KIND, "template")?;
+            match kind {
+                RequestKind::Token => {}
+                RequestKind::Voucher => self.write(REQUEST_KIND, "voucher")?,
+                RequestKind::Template => self.write(REQUEST_KIND, "template")?,
             }
             if let Some(voucher) = voucher {
                 self.write(ORIGINAL_VOUCHER, voucher.expose())?;
@@ -238,10 +240,14 @@ impl Saved {
         Ok((SecretString::new(read(PICKUP_SECRET)?), url))
     }
 
-    fn is_template(&self) -> Result<bool, Stop> {
+    fn kind(&self) -> Result<Option<RequestKind>, Stop> {
         match fs::read_to_string(self.dir.join(REQUEST_KIND)) {
-            Ok(kind) => Ok(kind == "template"),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Ok(kind) => Ok(match kind.as_str() {
+                "voucher" => Some(RequestKind::Voucher),
+                "template" => Some(RequestKind::Template),
+                _ => None,
+            }),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
             Err(error) => Err(self.unusable(&error)),
         }
     }
@@ -595,11 +601,7 @@ impl Follow {
             .as_deref()
             .and_then(|body| serde_json::from_str::<Value>(body).ok())
             .and_then(|body| serde_json::from_value(body["kind"].clone()).ok());
-        let kind = if saved.is_template()? {
-            RequestKind::Template
-        } else {
-            from_submission.or_else(|| receipt.as_ref().map(|saved| saved.kind)).unwrap_or_default()
-        };
+        let kind = saved.kind()?.or(from_submission).or_else(|| receipt.as_ref().map(|saved| saved.kind)).unwrap_or_default();
         let original = if kind == RequestKind::Voucher { fs::read_to_string(saved.dir.join(ORIGINAL_VOUCHER)).ok() } else { None };
         let service = self.about(service, &pickup_secret, submission.as_deref(), original.as_deref());
 

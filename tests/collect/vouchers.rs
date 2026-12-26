@@ -434,7 +434,7 @@ fn request_voucher_collects_an_edited_voucher_and_can_restore_it_and_use_it_for_
     let original = agent.file(&id, "voucher-original");
     let secret = original.strip_prefix("kynes-voucher.").unwrap();
     agent.vouchers.lock().unwrap().insert(secret.to_owned());
-    assert_eq!(agent.files(&id), ["pickup-secret", "receipt.json", "service-url", "voucher-original"]);
+    assert_eq!(agent.files(&id), ["kind", "pickup-secret", "receipt.json", "service-url", "voucher-original"]);
     let body: Value = serde_json::from_str(&world.gate.submissions()[0]).unwrap();
     let hash = ring::digest::digest(&ring::digest::SHA256, original.as_bytes());
     assert_eq!(body["voucher-hash"], hash.as_ref().iter().map(|byte| format!("{byte:02x}")).collect::<String>());
@@ -447,6 +447,10 @@ fn request_voucher_collects_an_edited_voucher_and_can_restore_it_and_use_it_for_
     let collected = agent.check(waiting.wait(), 0);
     assert!(collected.stdout.contains("Tokens used: 0 of 4"));
     assert!(collected.stdout.contains("--ttl 1h"));
+    assert!(collected.stdout.contains("Voucher valid for 1h from approval"), "{}", collected.stdout);
+    let decided = OffsetDateTime::parse(response["request"]["decided-at"].as_str().unwrap(), &Rfc3339).unwrap();
+    let expiry = (decided + time::Duration::hours(1)).format(&Rfc3339).unwrap();
+    assert!(collected.stdout.contains(&format!("Voucher expires: {expiry}")), "{}", collected.stdout);
     let file = agent.dir(&id).join("voucher");
     assert!(collected.stdout.contains(file.to_str().unwrap()));
     assert_eq!(agent.file(&id, "voucher"), format!("{original}\n"));
@@ -459,6 +463,8 @@ fn request_voucher_collects_an_edited_voucher_and_can_restore_it_and_use_it_for_
     }
     world.assert_kept_out(&original);
     std::fs::remove_file(&file).unwrap();
+    std::fs::write(agent.dir(&id).join("receipt.json"), "unreadable receipt").unwrap();
+    assert_eq!(agent.file(&id, "kind"), "voucher");
     let again = agent.run(&["collect", &id, "--json"], 0).json();
     assert_eq!(again["voucher-file"], json!(file));
     assert_eq!(again["voucher"]["limits"]["max-tokens"], 4);
@@ -487,6 +493,22 @@ fn request_voucher_collects_an_edited_voucher_and_can_restore_it_and_use_it_for_
 }
 
 #[test]
+fn collecting_a_count_only_voucher_says_there_is_no_time_limit() {
+    let world = World::new();
+    let agent = world.agent();
+    let accepted = agent.run(&["request-voucher", "--label", "Small request", "--json"], 0).json();
+    let id = accepted["id"].as_str().unwrap();
+    let mut approved = release(2);
+    approved["limits"] = json!({ "max-tokens": 2 });
+    let (status, response) = world.operate(Method::POST, &format!("/api/requests/{id}/approve"), Some(&approved));
+    assert_eq!(status, 201, "{response}");
+    let output = agent.run(&["collect", id], 0);
+    assert!(output.stdout.contains("Voucher has no time limit."), "{}", output.stdout);
+    assert!(!output.stdout.contains("Voucher expires:"));
+    assert!(!output.stdout.contains("Voucher valid for"));
+}
+
+#[test]
 fn voucher_request_resends_only_its_hash_after_a_lost_reply_and_denial_removes_the_original() {
     let world = World::new();
     let agent = world.agent();
@@ -497,11 +519,11 @@ fn voucher_request_resends_only_its_hash_after_a_lost_reply_and_denial_removes_t
     let id = running.kill();
     let text = agent.file(&id, "voucher-original");
     agent.vouchers.lock().unwrap().insert(text.strip_prefix("kynes-voucher.").unwrap().to_owned());
-    assert_eq!(agent.files(&id), ["pickup-secret", "service-url", "submission.json", "voucher-original"]);
+    assert_eq!(agent.files(&id), ["kind", "pickup-secret", "service-url", "submission.json", "voucher-original"]);
     assert!(!agent.file(&id, "submission.json").contains(&text));
     let pending = agent.run(&["collect", &id, "--json"], 5).json();
     assert_eq!(pending, json!({"id": id, "status": "pending"}));
-    assert_eq!(agent.files(&id), ["pickup-secret", "receipt.json", "service-url", "voucher-original"]);
+    assert_eq!(agent.files(&id), ["kind", "pickup-secret", "receipt.json", "service-url", "voucher-original"]);
     let requests = world.gate.submissions();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0], requests[1]);
@@ -532,7 +554,7 @@ fn a_voucher_pickup_does_not_write_a_file_for_the_wrong_kind_or_an_incomplete_an
         world.gate.then([At::Answer(200, answer.to_string())]);
         let ended = agent.run(&["collect", id, "--json"], 3);
         assert!(ended.stdout.is_empty());
-        assert_eq!(agent.files(id), ["pickup-secret", "receipt.json", "service-url", "voucher-original"]);
+        assert_eq!(agent.files(id), ["kind", "pickup-secret", "receipt.json", "service-url", "voucher-original"]);
         assert_eq!(agent.file(id, "voucher-original"), original);
     }
 }
