@@ -444,7 +444,9 @@ function DecidedRequest({
             <p role={justDenied ? "status" : undefined} className="text-muted-foreground text-sm">
               {justDenied
                 ? "Denied the token request. No token was signed for this request."
-                : "No token was signed for this request."}
+                : voucherId
+                  ? "Kynes signed the token and discarded it. This request has no token."
+                  : "No token was signed for this request."}
             </p>
           )}
           {entry.status === "interrupted" && (

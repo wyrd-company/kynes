@@ -212,6 +212,8 @@ export function describeError(error: unknown): string {
   if (error.status === UNREACHABLE) return "Kynes could not be reached. Check your connection and try again.";
   if (error.code === "custody-unavailable")
     return "Kynes cannot reach its key store right now. Try again in a minute, and if it persists, tell whoever runs Kynes.";
+  if (error.code === "storage-unavailable")
+    return "Kynes cannot reach its database right now. Try again in a minute, and if it persists, tell whoever runs Kynes.";
   if (error.code === "token-not-stored")
     return "The token is signed, and Kynes still cannot store it. Try again in a minute, and if it persists, tell whoever runs Kynes.";
   if (error.status >= 500)
@@ -228,6 +230,20 @@ export function checkBeforeEachChange(check: () => Promise<string | null>, chang
   operatorChanged = changed;
 }
 
+function operatorBeforeChange(signal?: AbortSignal): Promise<string | null> {
+  if (!signal) return beforeChange();
+  signal.throwIfAborted();
+  // The session check may share an in-flight read with the rest of the page.
+  // End this request's wait without cancelling the shared read.
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    void beforeChange()
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
 interface RequestOptions {
   signal?: AbortSignal;
   /** Runs after the session check, immediately before the browser sends the request. */
@@ -239,7 +255,7 @@ async function request<T>(method: string, path: string, body?: unknown, options?
   const init: RequestInit = { method, credentials: "same-origin", headers, signal: options?.signal };
   if (method !== "GET") {
     // Signing out has to work whoever is signed in.
-    const operator = path.startsWith("/api/") ? await beforeChange() : null;
+    const operator = path.startsWith("/api/") ? await operatorBeforeChange(options?.signal) : null;
     if (operator !== null) headers["Kynes-Operator"] = operator;
     // The service accepts a changing request only with a JSON body, even when it takes no input.
     headers["Content-Type"] = "application/json";
@@ -253,7 +269,10 @@ async function request<T>(method: string, path: string, body?: unknown, options?
   } catch {
     throw new ApiError(UNREACHABLE, "unreachable", "Kynes could not be reached.");
   }
-  const text = await response.text();
+  const text = await response.text().catch((error) => {
+    if (response.ok) throw error;
+    return "";
+  });
   let parsed: unknown = null;
   try {
     parsed = text ? JSON.parse(text) : null;
