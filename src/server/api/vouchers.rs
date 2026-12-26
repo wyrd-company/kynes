@@ -181,7 +181,6 @@ pub(super) async fn create(
     let record = match service.store().create_voucher(&operator, service.clock(), make).await? {
         CreateOutcome::Created(record) => *record,
         CreateOutcome::NoKeypair => return Err(no_keypair()),
-        CreateOutcome::HashInUse => return Err(hash_in_use()),
         CreateOutcome::Refused(refused) => return Err(refused),
     };
     let body = json!({ "voucher": voucher_entry((record, Vec::new()), service.now())?, "text": text });
@@ -220,12 +219,24 @@ pub(super) fn hash_in_use() -> ApiError {
     )
 }
 
-pub(super) async fn approve(service: &Service, operator: &str, id: &str, bytes: &[u8]) -> Result<Response, ApiError> {
+pub(super) async fn approve(service: &Arc<Service>, operator: &str, id: &str, bytes: &[u8]) -> Result<Response, ApiError> {
     let terms: Terms = parse_json(bytes)?;
     let voucher_id = random_id().map_err(ApiError::internal)?;
     let signer = operator.to_owned();
     let make = move |now, hash| make_voucher(voucher_id, signer, hash, terms, now);
-    let (record, voucher) = match service.store().approve_voucher(operator, id, service.clock(), make).await? {
+    // Wake the collector when the decision is stored even if the operator's connection drops.
+    let task = tokio::spawn({
+        let service = service.clone();
+        let (operator, id) = (operator.to_owned(), id.to_owned());
+        async move {
+            let outcome = service.store().approve_voucher(&operator, &id, service.clock(), make).await?;
+            if matches!(outcome, ApproveOutcome::Approved(_)) {
+                service.progressed();
+            }
+            Ok(outcome)
+        }
+    });
+    let (record, voucher) = match finish(task).await? {
         ApproveOutcome::Approved(result) => *result,
         ApproveOutcome::AlreadyDecided(record) => return Err(already_decided(record.status, record.decided_by.as_deref(), operator)),
         ApproveOutcome::NotFound => return Err(no_request()),
@@ -233,7 +244,6 @@ pub(super) async fn approve(service: &Service, operator: &str, id: &str, bytes: 
         ApproveOutcome::HashInUse => return Err(hash_in_use()),
         ApproveOutcome::Refused(refused) => return Err(refused),
     };
-    service.progressed();
     let body = json!({ "request": request_entry(record)?, "voucher": voucher_entry((voucher, Vec::new()), service.now())? });
     Ok((StatusCode::CREATED, Json(body)).into_response())
 }

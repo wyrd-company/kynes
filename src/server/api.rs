@@ -1478,11 +1478,19 @@ async fn deny_request(
     _: NoInput,
 ) -> Result<Json<RequestEntry>, ApiError> {
     let now = service.now();
-    match service.store().deny_request(&id, &operator, now.unix_timestamp()).await? {
-        DenyOutcome::Denied(record) => {
-            service.progressed();
-            Ok(Json(request_entry(*record)?))
+    let task = tokio::spawn({
+        let service = service.clone();
+        async move {
+            let outcome = service.store().deny_request(&id, &operator, now.unix_timestamp()).await?;
+            if matches!(outcome, DenyOutcome::Denied(_)) {
+                service.progressed();
+            }
+            Ok((outcome, operator))
         }
+    });
+    let (outcome, operator) = finish(task).await?;
+    match outcome {
+        DenyOutcome::Denied(record) => Ok(Json(request_entry(*record)?)),
         DenyOutcome::NotFound => Err(no_request()),
         DenyOutcome::AlreadyDecided { status, decided_by } => Err(already_decided(status, decided_by.as_deref(), &operator)),
     }
@@ -1659,6 +1667,56 @@ mod tests {
         let public_key = service.custody().create("alice").await.unwrap().to_string();
         service.store().add_operator(OperatorRecord { handle: "alice".to_owned(), public_key, created: 1 }).await.unwrap();
         service
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dropping_voucher_approval_still_wakes_the_collector_when_the_decision_is_stored() {
+        use std::sync::{Mutex, mpsc};
+
+        let state_dir = tempfile::tempdir().unwrap();
+        let (paused, at_clock) = tokio::sync::oneshot::channel();
+        let (resume, waiting) = mpsc::channel();
+        let (paused, waiting) = (Mutex::new(Some(paused)), Mutex::new(waiting));
+        let service = Arc::new(service(state_dir.path()).await.with_clock(Arc::new(move || {
+            if let Some(paused) = paused.lock().unwrap().take() {
+                paused.send(()).unwrap();
+                waiting.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            time::macros::datetime!(2026-12-16 08:00 UTC)
+        })));
+        let pickup_hash = PickupHash::of("test pickup secret").0;
+        let id = "voucher-awaiting-approval";
+        let pending = RequestRecord {
+            id: id.to_owned(),
+            kind: RequestKind::Voucher,
+            status: RequestStatus::Pending,
+            client: Some("workspace".to_owned()),
+            request: json!({ "label": "Release", "requested-by": { "kind": "other", "id": "requester" } }).to_string(),
+            pickup_hash: Some(pickup_hash.clone()),
+            submission_hash: Some("the submission".to_owned()),
+            created: 1,
+            decided_by: None,
+            decided_at: None,
+            token_id: None,
+            final_request: None,
+            presented_voucher_id: None,
+            voucher_hash: Some("a voucher hash".to_owned()),
+            voucher_id: None,
+        };
+        assert_eq!(service.store().add_request(pending).await.unwrap(), AddOutcome::Added);
+        let mut progress = service.progress();
+        let approval = tokio::spawn({
+            let service = service.clone();
+            async move { vouchers::approve(&service, "alice", id, br#"{"label":"Release","limits":{"max-tokens":1}}"#).await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), at_clock).await.unwrap().unwrap();
+        approval.abort();
+        assert!(approval.await.unwrap_err().is_cancelled());
+        resume.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), progress.changed()).await.expect("the waiting collector was not woken").unwrap();
+        let (request, _, voucher) = service.store().pick_up(id, &pickup_hash).await.unwrap().unwrap();
+        assert_eq!(request.status, RequestStatus::Approved);
+        assert_eq!(voucher.unwrap().max_tokens, Some(1));
     }
 
     /// The request was read while its token was being signed, and by the time that is looked at the attempt has ended.

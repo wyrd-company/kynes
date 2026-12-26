@@ -1069,7 +1069,7 @@ async fn a_submission_needs_json_and_its_fields_are_validated() {
         body
     };
     for (body, field) in [
-        // A kind that is not built yet is refused, as one that does not exist is.
+        // Missing and unknown kinds, and token fields submitted for another kind.
         (without("kind"), "kind"),
         (with("kind", json!("voucher")), "subject"),
         (with("kind", json!("template")), "requested-by"),

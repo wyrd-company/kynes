@@ -924,7 +924,7 @@ paths:
         "403":
           $ref: "#/components/responses/CrossOrigin"
         "409":
-          description: "`no-keypair`: the operator has no keypair yet. `voucher-hash-in-use`: another voucher or request already has the generated hash."
+          description: "`no-keypair`: the operator has no keypair yet."
           content:
             application/json:
               schema:
@@ -932,7 +932,7 @@ paths:
                   - $ref: "#/components/schemas/Error"
                   - properties:
                       code:
-                        enum: [no-keypair, voucher-hash-in-use]
+                        const: no-keypair
         "412":
           $ref: "#/components/responses/OperatorChanged"
         "415":
