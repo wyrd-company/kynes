@@ -7,6 +7,7 @@ import { VisibleText } from "@/components/visible-text";
 import type { Template, TemplateRevision, Terms } from "@/lib/api";
 import { type Difference, differences, lifetimeText, limitsText } from "@/lib/template-form";
 import { formatDateTime } from "@/lib/time";
+import { lookAlikes } from "@/lib/visible";
 
 /** What stands for the operator's handle in a template, whose operator choice is for whoever signs. */
 export const WHOEVER_SIGNS = "whoever signs";
@@ -71,25 +72,38 @@ export function TermsDifference({ before, after, same }: { before: Terms; after:
   );
 }
 
-const grantList = (grants: Terms["grants"]) => <GrantList operator={WHOEVER_SIGNS} choice={null} grants={grants} />;
-const directiveList = (directives: string[]) => <DirectiveList directives={directives} />;
-
+/** What changed in one part. Texts that differ and can look the same are marked where they do. */
 function Changed({ difference }: { difference: Difference }) {
-  if ("before" in difference)
+  if ("before" in difference) {
+    const exact = lookAlikes([difference.before], [difference.after]);
     return (
       <div className="grid gap-2">
         <Side change="removed" word="Before">
-          <VisibleText text={difference.before} />
+          <VisibleText text={difference.before} exact={exact.get(difference.before)} />
         </Side>
         <Side change="added" word="After">
-          <VisibleText text={difference.after} />
+          <VisibleText text={difference.after} exact={exact.get(difference.after)} />
         </Side>
       </div>
     );
-  return "grants" in difference ? (
-    <ListChanged change={difference.grants} show={grantList} />
-  ) : (
-    <ListChanged change={difference.directives} show={directiveList} />
+  }
+  if ("grants" in difference) {
+    const { removed, added } = difference.grants;
+    const [before, after] = [removed, added].map((grants) => grants.flatMap(({ value }) => value ?? []));
+    const exact = lookAlikes(before, after);
+    return (
+      <ListChanged
+        change={difference.grants}
+        show={(grants) => <GrantList operator={WHOEVER_SIGNS} choice={null} grants={grants} exact={exact} />}
+      />
+    );
+  }
+  const exact = lookAlikes(difference.directives.removed, difference.directives.added);
+  return (
+    <ListChanged
+      change={difference.directives}
+      show={(directives) => <DirectiveList directives={directives} exact={exact} />}
+    />
   );
 }
 

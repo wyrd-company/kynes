@@ -1,15 +1,19 @@
 import { VisibleText } from "@/components/visible-text";
 import type { OperatorChoice, TermsGrant } from "@/lib/api";
+import type { Stretch } from "@/lib/visible";
 
 /** The grants of a token or a template, the operator choice first, each saying whether it is delegable in words. */
 export function GrantList({
   operator,
   choice,
   grants,
+  exact,
 }: {
   operator: string;
   choice: OperatorChoice | null;
   grants: TermsGrant[];
+  /** The values that are beside one that can look the same, and where they differ. */
+  exact?: Map<string, Stretch>;
 }) {
   const rows = [...(choice ? [{ name: "operator", value: operator, delegable: choice.delegable }] : []), ...grants];
   if (rows.length === 0) return <p className="text-muted-foreground text-sm">No grants</p>;
@@ -24,7 +28,7 @@ export function GrantList({
             {grant.value === null ? (
               <span className="font-sans italic">left blank</span>
             ) : (
-              <VisibleText text={grant.value} />
+              <VisibleText text={grant.value} exact={exact?.get(grant.value)} />
             )}
           </span>
           <span className={grant.delegable ? "text-success text-xs font-medium" : "text-muted-foreground text-xs"}>
@@ -36,14 +40,14 @@ export function GrantList({
   );
 }
 
-export function DirectiveList({ directives }: { directives: string[] }) {
+export function DirectiveList({ directives, exact }: { directives: string[]; exact?: Map<string, Stretch> }) {
   if (directives.length === 0) return null;
   return (
     <ul className="flex list-disc flex-col gap-1 pl-5 text-sm">
       {directives.map((directive, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: a token's directives never reorder, and two may be the same.
         <li key={index}>
-          <VisibleText text={directive} multiline />
+          <VisibleText text={directive} multiline exact={exact?.get(directive)} />
         </li>
       ))}
     </ul>
