@@ -136,13 +136,13 @@ For a new template, give its name and terms without an id. The default scope is 
 
 ## Resume an agent request
 
-Act on the exit code of `kynes collect`, `kynes request` or `kynes request-template`:
+Act on the exit code of `kynes collect`, `kynes request`, `kynes request-template` or `kynes request-voucher`.
 
 | Exit | Meaning | What you do |
 |---|---|---|
-| `0` | A submission is stored. A collection prints the token's file path or the template approval. | Go on with the next step. |
+| `0` | A submission is stored. A collection prints the token's file path, the template approval, or the voucher's private file path with the approved terms and limits. | Read what was approved, then go on with the next step. |
 | `5` | The operator has not decided, or the time was up before the result was collected. Standard error says which. | When it is approved, collect again. When it is not decided, make sure the operator has the review URL, which standard error repeats, do the work that needs no token, and collect again later. |
-| `1` | Standard error says why there is no result: the service refused the request or no longer knows it, the operator denied it, the service stopped while it was signing, or the token expired or was revoked. | When it was refused, correct what the message names and submit again. When the service stopped or the token expired, submit it again. When the service does not know the request, tell the operator what the message says. When it was denied or revoked, take that as the operator's answer: do the work that needs no token and report the rest. |
+| `1` | Standard error explains the refusal, unknown request, denial, interrupted signing, expired or revoked token, or expired or cancelled voucher. | Correct a refusal and submit again. Submit again if signing was interrupted or the result expired and you still need it. Tell the operator if the service no longer knows the request. Treat denial, revocation and cancellation as the operator's answer. Do what you can without the authority and report what remains. |
 | `3` | The service did not answer, or not in a way that can be shown. | Use `kynes collect` if an id was printed. Run the original command again when the message says nothing was sent. |
 | `2` | The command or its configuration is wrong, or the service refused this machine's credentials. | Fix the command from the message. For credentials, tell the operator what it says. Once they are right, `kynes collect` goes on with the same request. |
 
@@ -150,19 +150,21 @@ A request command prints the id before it sends anything, so when it is stopped 
 
 ## Agent credentials
 
-`kynes request`, `kynes request-template`, `kynes collect` and `kynes templates` send the name and secret of the client you run in, such as this workspace, which whoever set the workspace up keeps in `~/.config/kynes/credentials.yml`. Do not look for a secret elsewhere, and do not read or print the one they use. `kynes verify` and `kynes attenuate` need no credentials.
+`kynes request`, `kynes request-template`, `kynes request-voucher`, `kynes collect` and `kynes templates` send the name and secret of the client you run in, such as this workspace, which whoever set the workspace up keeps in `~/.config/kynes/credentials.yml`. Do not look for a secret elsewhere, and do not read or print the one they use. `kynes verify` and `kynes attenuate` need no credentials.
 
 ## Request a voucher
 
 Ask for a voucher when you expect to issue several tokens on the same terms, such as for workers you are about to start. Ask for an individual token if one thread needs authority for one job.
 
-```sh
-kynes request-voucher --template release --grant merge=wyrd-company/kynes --max-tokens 5 --valid-for 8h --wait
-```
-
 Read `kynes templates` and pick one whose grants and directives fit, or propose your own terms with `--label`. Fill the known blanks, ask for only the grants the job needs, and set the lowest count, shortest issuance window and shortest token lifetime that fit. `--valid-for` counts from approval, and `--ttl` counts separately from when each token is signed. Add `--as <kind>:<id>` when the detected identity is missing or ambiguous.
 
-Send the operator the review URL. The operator can edit your proposal, and the command prints the approved terms and limits with the path of the private voucher file. Read those terms before using it. Use `kynes collect <request-id> --wait` from the same state directory to resume or recover a lost file. To get a token for another thread, use `kynes request --voucher-file <path> --as t3-thread:<thread-id>`, then pass the token privately to that thread.
+Fill the release template's repository blank with the following command. Run it **in the background** and pass the review URL from standard error to the operator as soon as it appears. If your shell cannot show output while a command runs, omit `--wait --timeout 9m`, send the URL when the command returns, and collect separately.
+
+```sh
+kynes request-voucher --template release --grant merge=wyrd-company/kynes --max-tokens 5 --valid-for 8h --wait --timeout 9m
+```
+
+Use `kynes collect <request-id> --wait --timeout 9m` from the same state directory to collect separately, resume or recover a lost file. The operator can edit your proposal. Read the approved terms and limits printed with the private voucher file path before using it. To get a token for another thread, use `kynes request --voucher-file <path> --as t3-thread:<thread-id>`, then pass the token privately to that thread.
 
 ## Get tokens with a voucher
 

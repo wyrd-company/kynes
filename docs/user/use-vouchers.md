@@ -21,12 +21,12 @@ Set both voucher limits when you know the schedule and the number of tokens. Iss
 Ask for a voucher when you will need several tokens on the same terms, for example when you will start worker threads that need the same grant. [Request a single token](request-a-token.md) when one thread needs authority for one job. Run `kynes templates` to find shared terms. You can also propose terms from scratch with `--label`.
 
 ```sh
-kynes request-voucher --template release --grant merge=wyrd-company/kynes --max-tokens 5 --valid-for 8h --wait
+kynes request-voucher --template release --grant merge=wyrd-company/kynes --max-tokens 5 --valid-for 8h
 ```
 
 Fill the template blanks that you know. Ask for the smallest set of grants, shortest token lifetime (`--ttl`), lowest token count (`--max-tokens`) and shortest issuance window (`--valid-for` or `--valid-until`) that fit the work. Review inherited grants and limits before choosing the template. Use `--as <kind>:<id>` when Kynes cannot detect your identity.
 
-Give the operator the review URL. They can edit any term and must fill any remaining blank and set a limit if there is none. With `--wait`, approval writes the voucher to a private file and prints its path together with the terms and limits the operator approved. Read those before using it. They may differ from what you asked for. If you submitted without `--wait`, stopped the command, or lost the collected file, run `kynes collect <request-id> --wait` from the same account and state directory.
+Give the operator the review URL as soon as the submission returns. They can edit any term and must fill any remaining blank and set a limit if there is none. Run `kynes collect <request-id> --wait --timeout 9m` from the same account and state directory. Collection writes the voucher to a private file and prints its path with the approved terms and limits. Read those before using it. They may differ from what you asked for. You can also run the request in the background with `--wait --timeout 9m`, pass on the review URL from standard error while it waits, and collect the voucher in the same command.
 
 To issue a token to a worker thread, run `kynes request --voucher-file <path> --as t3-thread:<worker-id>`. Pass the resulting token to that thread privately. Keep the voucher file private. It grants its remaining uses to anyone who holds it in a configured client.
 
