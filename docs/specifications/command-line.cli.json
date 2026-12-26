@@ -449,6 +449,7 @@
     },
     {
       "examples": [
+        "kynes request --template release --grant merge=wyrd-company/kynes --wait",
         "kynes request --label \"Kynes 0.2.0 release\" --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h",
         "kynes request --label \"Review PR\" --as t3-thread:4f1c --grant merge=wyrd-company/kynes --json",
         "kynes request --label \"Review PR\" --grant merge=wyrd-company/kynes --ttl 2h --wait --timeout 10m"
@@ -457,14 +458,27 @@
       "name": "request",
       "options": [
         {
-          "description": "Short name for the requested token explaining what it is for (at most 200 characters)",
+          "description": "Short name explaining what the token is for (at most 200 characters). Required unless a template is named",
           "flags": [
             "--label"
           ],
           "kind": "option",
           "name": "label",
           "repeatable": false,
-          "required": true,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Start from a team template (NAME) or a personal template (OPERATOR/NAME)",
+          "flags": [
+            "--template"
+          ],
+          "kind": "option",
+          "name": "template",
+          "repeatable": false,
+          "required": false,
           "value": {
             "type": "string"
           }
@@ -891,6 +905,153 @@
         }
       ],
       "summary": "Collect the token of a request that was submitted from this machine, as often as needed while it is live"
+    },
+    {
+      "examples": [
+        "kynes templates",
+        "kynes templates release --json"
+      ],
+      "mode": "non-interactive",
+      "name": "templates",
+      "options": [
+        {
+          "description": "Print the team's templates as a JSON array, or one named template as a JSON object",
+          "flags": [
+            "--json"
+          ],
+          "kind": "flag",
+          "name": "json",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Read this configuration file in place of the default locations. Also KYNES_CONFIG",
+          "env-vars": [
+            "KYNES_CONFIG"
+          ],
+          "flags": [
+            "--config",
+            "-c"
+          ],
+          "kind": "option",
+          "name": "config",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Make no network call: use only pinned keys, and do not check revocation [client: KYNES_OFFLINE]",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--offline"
+          ],
+          "kind": "flag",
+          "name": "offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Sets `offline` to false",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--no-offline"
+          ],
+          "kind": "flag",
+          "name": "no-offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "The URL of the Kynes service that publishes operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
+          "env-vars": [
+            "KYNES_SERVICE_URL"
+          ],
+          "flags": [
+            "--service-url"
+          ],
+          "kind": "option",
+          "name": "service-url",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "url"
+          }
+        },
+        {
+          "description": "Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS",
+          "env-vars": [
+            "KYNES_CREDENTIALS"
+          ],
+          "flags": [
+            "--credentials"
+          ],
+          "kind": "option",
+          "name": "credentials",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Print help (see a summary with '-h')",
+          "flags": [
+            "--help",
+            "-h"
+          ],
+          "kind": "flag",
+          "name": "help",
+          "repeatable": false,
+          "required": false
+        }
+      ],
+      "output": {
+        "exit-codes": [
+          {
+            "code": 0,
+            "meaning": "The team's templates, or the one named, are on standard output."
+          },
+          {
+            "code": 1,
+            "meaning": "No team template has that name."
+          },
+          {
+            "code": 2,
+            "meaning": "The command line or configuration is wrong, offline mode is in effect, or the client's credentials are missing, cannot be read or were refused."
+          },
+          {
+            "code": 3,
+            "meaning": "The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown."
+          }
+        ],
+        "modes": [
+          {
+            "machine-readable": false,
+            "name": "text"
+          },
+          {
+            "machine-readable": true,
+            "name": "json"
+          }
+        ]
+      },
+      "positional-arguments": [
+        {
+          "description": "Print only the team template with this name",
+          "name": "name",
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        }
+      ],
+      "summary": "List the team's templates, or show one by name"
     },
     {
       "examples": [

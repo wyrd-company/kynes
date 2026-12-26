@@ -192,6 +192,15 @@ export function TermsRows({
                   Remove
                 </Button>
                 <div className="clear-both" />
+                {row.source && (
+                  <p className="text-muted-foreground mb-3 text-sm">
+                    {row.source === "value"
+                      ? "Value from agent. Name and delegability from template."
+                      : row.source === "agent"
+                        ? "From agent"
+                        : "From template"}
+                  </p>
+                )}
                 {row.type === "grant" ? (
                   <div className="grid items-start gap-4 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto]">
                     <Field label="Name" error={errors[rowField(row.key, "name")]}>
@@ -226,6 +235,7 @@ export function TermsRows({
                           {...control}
                           ref={register(rowField(row.key, "value"))}
                           value={row.value}
+                          required={!blanks && row.leftBlank}
                           autoComplete="off"
                           spellCheck={false}
                           className="font-mono"

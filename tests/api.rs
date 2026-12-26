@@ -227,7 +227,7 @@ async fn every_agent_endpoint_answers_401_without_a_client_s_credentials_and_sto
     let alice = harness.sign_in("alice").await;
     let endpoints = harness.openapi.agent_endpoints();
     let served = api::endpoints().iter().filter(|(_, path)| path.starts_with("/api/agent/")).count();
-    assert_eq!((endpoints.len(), served), (2, 2), "{endpoints:?}");
+    assert_eq!((endpoints.len(), served), (3, 3), "{endpoints:?}");
 
     let (name, secret) = WORKSPACE;
     let refused = [

@@ -106,6 +106,42 @@ pub(super) async fn list(State(service): State<Arc<Service>>, Operator(operator)
     Ok(Json(json!({ "templates": templates })))
 }
 
+/// Only what a configured client may see about a team template.
+#[derive(Serialize)]
+pub(super) struct AgentTemplate {
+    id: String,
+    name: String,
+    revision: i64,
+    #[serde(flatten)]
+    terms: Terms,
+}
+
+pub(super) async fn list_for_agents(State(service): State<Arc<Service>>) -> Result<Json<Vec<AgentTemplate>>, ApiError> {
+    let templates = service.store().team_templates().await?;
+    let entries = templates
+        .into_iter()
+        .map(|record| {
+            let revision = revision_entry(&record.id, record.current)?;
+            Ok(AgentTemplate { id: record.id, name: record.name, revision: revision.revision, terms: revision.terms })
+        })
+        .collect::<Result<_, ApiError>>()?;
+    Ok(Json(entries))
+}
+
+pub(super) async fn named(service: &Service, name: &str) -> Result<(Option<String>, i64, Terms), ApiError> {
+    let (owner, name) = name.split_once('/').map_or((None, name), |(owner, name)| (Some(owner), name));
+    if !token::is_grant_name(name) || owner.is_some_and(|owner| !token::is_handle(owner)) {
+        return Err(ApiError::invalid("template", "give a template name, or operator/name for a personal template"));
+    }
+    let record = service
+        .store()
+        .named_template(owner, name)
+        .await?
+        .ok_or_else(|| ApiError::invalid("template", "there is no template of that name"))?;
+    let revision = revision_entry(&record.id, record.current)?;
+    Ok((record.owner, revision.revision, revision.terms))
+}
+
 pub(super) async fn create(
     State(service): State<Arc<Service>>,
     Changing(operator): Changing,

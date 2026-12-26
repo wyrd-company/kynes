@@ -11,6 +11,7 @@ async fn main() -> std::io::Result<()> {
         Command::Attenuate(args) => cli::holder::attenuate(args).await,
         Command::Request(args) => cli::request::run(args).await,
         Command::Collect(args) => cli::pickup::collect(args).await,
+        Command::Templates(args) => cli::templates::run(args).await,
         Command::Whoami(args) => cli::whoami(&args),
         Command::Skill => cli::skill(),
     };

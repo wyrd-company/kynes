@@ -32,7 +32,9 @@ pub(super) trait Defined: DeserializeOwned {
 
     /// Whether it can be the answer about the request `id`, as far as the
     /// definition cannot say.
-    fn is_about(&self, id: &RequestId) -> bool;
+    fn is_about(&self, _id: Option<&RequestId>) -> bool {
+        true
+    }
 }
 
 /// The part of `body` that the endpoint is defined to answer with this
@@ -96,7 +98,7 @@ pub(super) struct ServiceError {
 /// What the endpoint of `T` said about the request `id` with this status and
 /// body: that it did what was asked, or that it refused. `None` when the
 /// endpoint cannot have said it.
-pub(super) fn read<T: Defined>(id: &RequestId, status: u16, body: Value) -> Option<Result<T, ServiceError>> {
+pub(super) fn read<T: Defined>(id: Option<&RequestId>, status: u16, body: Value) -> Option<Result<T, ServiceError>> {
     let body = defined(T::ENDPOINT, status, body)?;
     if (200..300).contains(&status) {
         serde_json::from_value(body).ok().filter(|answer: &T| answer.is_about(id)).map(Ok)
@@ -118,8 +120,8 @@ pub(super) struct Receipt {
 impl Defined for Receipt {
     const ENDPOINT: (&'static str, &'static str) = ("post", "/api/agent/requests");
 
-    fn is_about(&self, id: &RequestId) -> bool {
-        self.id == *id
+    fn is_about(&self, id: Option<&RequestId>) -> bool {
+        id == Some(&self.id)
     }
 }
 
@@ -134,7 +136,7 @@ pub(super) struct Pickup {
 impl Defined for Pickup {
     const ENDPOINT: (&'static str, &'static str) = ("post", "/api/agent/requests/{id}/pickup");
 
-    fn is_about(&self, _: &RequestId) -> bool {
+    fn is_about(&self, _: Option<&RequestId>) -> bool {
         self.token.as_deref().is_none_or(token::has_wire_form)
     }
 }
@@ -191,6 +193,37 @@ mod tests {
             "state": "live",
             "token": "kynes.alice.AAAA",
         })
+    }
+
+    #[test]
+    fn the_templates_endpoint_answers_with_team_entries_and_checks_each_known_field() {
+        let endpoint = ("get", "/api/agent/templates");
+        let entry = json!({
+            "id": "0123456789abcdef0123456789abcdef",
+            "name": "release",
+            "label": "Release",
+            "revision": 2,
+            "operator-choice": null,
+            "grants": [{ "name": "merge", "value": null, "delegable": false }],
+            "directives": [],
+            "lifetime-seconds": null,
+            "limits": { "max-tokens": 5 },
+        });
+        let mut newer = entry.clone();
+        newer["new-field"] = json!(true);
+        newer["grants"][0]["new-field"] = json!(true);
+        assert_eq!(defined(endpoint, 200, json!([newer])), Some(json!([entry])));
+        assert_eq!(defined(endpoint, 200, json!([])), Some(json!([])));
+        for wrong in [json!([{ "name": "release" }]), json!({ "templates": [entry] }), json!(null)] {
+            assert_eq!(defined(endpoint, 200, wrong), None);
+        }
+        assert_eq!(defined(endpoint, 201, json!([entry])), None);
+        let mut without_grants = entry.clone();
+        without_grants.as_object_mut().unwrap().remove("grants");
+        assert_eq!(defined(endpoint, 200, json!([without_grants])), None);
+        let mut bad_grant = entry;
+        bad_grant["grants"][0]["value"] = json!(5);
+        assert_eq!(defined(endpoint, 200, json!([bad_grant])), None);
     }
 
     #[test]

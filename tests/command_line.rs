@@ -1403,3 +1403,36 @@ fn the_acceptance_scenario_runs_through_the_command_line() {
         std::fs::write(dir.join("5-second-thread-after-revocation.txt"), both(&revoked[1])).unwrap();
     }
 }
+
+#[test]
+fn templates_uses_agent_credentials_and_rejects_non_answers_without_printing_secrets() {
+    let service = StandIn::start();
+    let path = "/api/agent/templates";
+    let bare = Client::new(&service.url);
+    assert_exit(&bare.run("", &["templates"]), 2);
+    let offline = Client::with_config(&format!("service-url: {}\noffline: true\n", service.url)).credentials(&service.url, MARKING);
+    assert_exit(&offline.run("", &["templates"]), 2);
+    assert!(!secret_was_read(&offline));
+    assert!(service.requests().is_empty());
+
+    let client = bare.credentials(&service.url, &literal());
+    service.route(path, 401, json!({ "code": "client-unauthorized", "message": "Check the client's credentials." }));
+    assert_exit(&client.run("", &["templates"]), 2);
+    assert_eq!(service.authorizations(), vec![[client_authorization()]]);
+    service.route(path, 200, json!({ "templates": [] }));
+    let malformed = client.run("", &["templates", "--json"]);
+    assert_exit(&malformed, 3);
+    assert!(malformed.stdout.is_empty());
+
+    let template = json!({ "id": REQUEST_ID, "name": "release", "revision": 1, "label": CLIENT_SECRET });
+    service.route(path, 200, json!([template]));
+    let secret = client.run("", &["templates", "--json"]);
+    assert_exit(&secret, 3);
+    assert!(secret.stdout.is_empty());
+    assert!(!text(&secret.stderr).contains(CLIENT_SECRET));
+
+    service.route(path, 503, json!({ "code": "unavailable", "message": CLIENT_SECRET }));
+    let error = client.run("", &["templates"]);
+    assert_exit(&error, 3);
+    assert!(!text(&error.stderr).contains(CLIENT_SECRET));
+}

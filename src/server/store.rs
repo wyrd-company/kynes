@@ -229,6 +229,9 @@ pub enum DenyOutcome {
     AlreadyDecided { status: RequestStatus, decided_by: Option<String> },
 }
 
+// A private template's owner is part of the immutable submitted snapshot, so deleting the template cannot change who sees the request.
+const TEMPLATE_OWNER: &str = "json_extract(request, '$.template.owner')";
+
 const REQUEST_COLUMNS: &str =
     "id, kind, status, client, request, pickup_hash, submission_hash, created, decided_by, decided_at, token_id, final_request";
 
@@ -546,7 +549,8 @@ impl Store {
         self.run(move |connection| {
             let mut statement = connection.prepare(&format!(
                 "SELECT {REQUEST_COLUMNS} FROM requests \
-                 WHERE status = 'pending' OR (decided_by = ?1 AND (?2 OR status = 'issuing')) \
+                 WHERE ({TEMPLATE_OWNER} IS NULL OR {TEMPLATE_OWNER} = ?1) \
+                   AND (status = 'pending' OR (decided_by = ?1 AND (?2 OR status = 'issuing'))) \
                  ORDER BY created DESC, id"
             ))?;
             let rows = statement.query_map(params![operator, include_decided], request_record)?;
@@ -561,8 +565,28 @@ impl Store {
         self.run(move |connection| {
             connection
                 .query_row(
-                    &format!("SELECT {REQUEST_COLUMNS} FROM requests WHERE id = ?2 AND (status = 'pending' OR decided_by = ?1)"),
+                    &format!(
+                        "SELECT {REQUEST_COLUMNS} FROM requests WHERE id = ?2 \
+                              AND ({TEMPLATE_OWNER} IS NULL OR {TEMPLATE_OWNER} = ?1) AND (status = 'pending' OR decided_by = ?1)"
+                    ),
                     params![operator, id],
+                    request_record,
+                )
+                .optional()
+        })
+        .await
+    }
+
+    /// Finds a request for an approval attempt, including decided team requests so the operator can be told of a competing decision.
+    pub async fn request_for_decision(&self, operator: &str, id: &str) -> Result<Option<RequestRecord>, StoreError> {
+        let (operator, id) = (operator.to_owned(), id.to_owned());
+        self.run(move |connection| {
+            connection
+                .query_row(
+                    &format!(
+                        "SELECT {REQUEST_COLUMNS} FROM requests WHERE id = ?1 AND ({TEMPLATE_OWNER} IS NULL OR {TEMPLATE_OWNER} = ?2)"
+                    ),
+                    params![id, operator],
                     request_record,
                 )
                 .optional()
@@ -576,8 +600,10 @@ impl Store {
         self.run(move |connection| {
             let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let changed = transaction.execute(
-                "UPDATE requests SET status = 'issuing', decided_by = ?2, decided_at = ?3, final_request = ?4 \
-                 WHERE id = ?1 AND status = 'pending'",
+                &format!(
+                    "UPDATE requests SET status = 'issuing', decided_by = ?2, decided_at = ?3, final_request = ?4 \
+                 WHERE id = ?1 AND status = 'pending' AND ({TEMPLATE_OWNER} IS NULL OR {TEMPLATE_OWNER} = ?2)"
+                ),
                 params![id, operator, at, approved],
             )?;
             if changed == 1 {
@@ -585,7 +611,13 @@ impl Store {
                 return Ok(ClaimOutcome::Claimed);
             }
             let existing: Option<(RequestStatus, Option<String>)> = transaction
-                .query_row("SELECT status, decided_by FROM requests WHERE id = ?1", [&id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .query_row(
+                    &format!(
+                        "SELECT status, decided_by FROM requests WHERE id = ?1 AND ({TEMPLATE_OWNER} IS NULL OR {TEMPLATE_OWNER} = ?2)"
+                    ),
+                    params![id, operator],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
                 .optional()?;
             transaction.commit()?;
             Ok(match existing {
@@ -650,7 +682,7 @@ impl Store {
         self.run(move |connection| {
             let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let changed = transaction.execute(
-                "UPDATE requests SET status = 'denied', decided_by = ?2, decided_at = ?3 WHERE id = ?1 AND status = 'pending'",
+                &format!("UPDATE requests SET status = 'denied', decided_by = ?2, decided_at = ?3 WHERE id = ?1 AND status = 'pending' AND ({TEMPLATE_OWNER} IS NULL OR {TEMPLATE_OWNER} = ?2)"),
                 params![id, operator, decided_at],
             )?;
             if changed == 1 {
@@ -660,7 +692,11 @@ impl Store {
                 return Ok(DenyOutcome::Denied(record));
             }
             let existing: Option<(RequestStatus, Option<String>)> = transaction
-                .query_row("SELECT status, decided_by FROM requests WHERE id = ?1", [&id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .query_row(
+                    &format!("SELECT status, decided_by FROM requests WHERE id = ?1 AND ({TEMPLATE_OWNER} IS NULL OR {TEMPLATE_OWNER} = ?2)"),
+                    params![id, operator],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
                 .optional()?;
             transaction.commit()?;
             Ok(match existing {

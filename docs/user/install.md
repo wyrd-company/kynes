@@ -43,7 +43,7 @@ It says the configuration is valid, with the files it read, and exits `0`; other
 
 ## Let its agents submit requests
 
-`kynes request` and `kynes collect` send the name and secret of a client, the place your agents run in, such as this workspace. `kynes verify` and `kynes attenuate` need neither, so skip this where agents only check and pass on tokens.
+`kynes request`, `kynes collect` and `kynes templates` send the name and secret of a client, the place your agents run in, such as this workspace. `kynes verify` and `kynes attenuate` need neither, so skip this where agents only check and pass on tokens.
 
 Whoever runs the service [adds the client](run-the-service.md#let-agents-submit-requests), and tells you its name and where to read its secret. Write both in `~/.config/kynes/credentials.yml`, under the URL that `client.yml` has. This reads the secret from a file. The [same steps](run-the-service.md#let-agents-submit-requests) put it there, readable only by the user your agents run as, without showing it:
 

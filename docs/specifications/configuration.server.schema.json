@@ -68,7 +68,7 @@
       "x-kynes-required": true
     },
     "clients": {
-      "description": "The clients whose agents may submit requests, by name. A client is a place where agents run, such as one workspace, and every agent there shares its secret. Without any, the service accepts no request. The service reads the map when it starts, and a client's secret each time that client calls.",
+      "description": "The clients whose agents may submit and collect requests and list team templates, by name. A client is a place where agents run, such as one workspace, and every agent there shares its secret. Without configured clients, the service accepts no agent calls. The service reads the map when it starts, and a client's secret each time that client calls.",
       "type": "object",
       "propertyNames": { "pattern": "^[a-z0-9][a-z0-9-]*$" },
       "additionalProperties": {
