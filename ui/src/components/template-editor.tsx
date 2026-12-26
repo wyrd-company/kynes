@@ -297,7 +297,7 @@ export function TemplateEditor({
               onChange={(validFor) => update({ validFor }, "validFor")}
               hint={
                 form.validFor === null
-                  ? "The voucher ended at a fixed time. Choose a duration or no time limit for this template."
+                  ? "This voucher has a fixed deadline. Choose a duration or no time limit for this template."
                   : undefined
               }
               error={errors.validFor}
