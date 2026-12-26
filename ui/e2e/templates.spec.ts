@@ -1,6 +1,7 @@
-import { type Browser, type BrowserContext, expect, type Page, test } from "@playwright/test";
+import { type BrowserContext, expect, type Page, test } from "@playwright/test";
 import { submitRequest } from "./agent";
 import { checkView } from "./check";
+import { call, comeBack, createTemplate, revise, signedIn } from "./session";
 
 // Templates, for two operators of the same service. The service keeps its state between the tests, which run in order.
 test.describe.configure({ mode: "serial" });
@@ -12,17 +13,10 @@ let origin = "";
 let carol: { context: BrowserContext; page: Page };
 let dave: { context: BrowserContext; page: Page };
 
-async function signedIn(browser: Browser, operator: string) {
-  const context = await browser.newContext({ baseURL: origin });
-  const page = await context.newPage();
-  await page.goto(`/dev/sign-in?operator=${operator}`);
-  return { context, page };
-}
-
 test.beforeAll(async ({ browser, baseURL }) => {
   origin = baseURL ?? "";
-  carol = await signedIn(browser, MINE);
-  dave = await signedIn(browser, OTHERS);
+  carol = await signedIn(browser, origin, MINE);
+  dave = await signedIn(browser, origin, OTHERS);
   await call(carol.page, "POST", "/api/key");
 });
 
@@ -30,36 +24,6 @@ test.afterAll(async () => {
   await carol.context.close();
   await dave.context.close();
 });
-
-/** Calls the service as the page's operator, as another tab of theirs would. */
-async function call(page: Page, method: "GET" | "POST" | "DELETE", path: string, data?: object) {
-  const answer = await page.request.fetch(path, {
-    method,
-    headers: { Origin: origin },
-    data: method === "GET" ? undefined : (data ?? {}),
-  });
-  expect(answer.ok(), `${method} ${path}: ${answer.status()}`).toBe(true);
-  return answer.status() === 204 ? null : answer.json();
-}
-
-const CONTENT = {
-  label: "Kynes release",
-  "operator-choice": { delegable: true },
-  grants: [
-    { name: "merge", value: "wyrd-company/kynes", delegable: true },
-    { name: "release", value: null, delegable: false },
-  ],
-  directives: ["Do not merge until CI is green"],
-  "lifetime-seconds": 28_800,
-  limits: null,
-};
-
-async function createTemplate(page: Page, name: string, change: object = {}, scope = "team"): Promise<string> {
-  return (await call(page, "POST", "/api/templates", { scope, name, ...CONTENT, ...change })).id;
-}
-
-const revise = (page: Page, id: string, replaces: number, change: object) =>
-  call(page, "POST", `/api/templates/${id}/revisions`, { replaces, ...CONTENT, ...change });
 
 const nav = (page: Page, name: string) => page.getByRole("navigation", { name: "Main" }).getByRole("link", { name });
 const heading = (page: Page, name: string) => page.getByRole("heading", { level: 1, name, exact: true });
@@ -334,7 +298,7 @@ test("the second of two changes written from the same revision shows the differe
   const section = (name: string) =>
     page.locator("section").filter({ has: page.getByRole("heading", { name, exact: true }) });
   await expect(section("Changed since revision 1")).toContainText("Before8 hours from signingAfter1 hour from signing");
-  const yours = section("What yours changes in revision 2");
+  const yours = section("What this changes in revision 2");
   await expect(yours).toContainText("BeforeKynes releaseAfterCarol's label");
   await expect(yours).toContainText("Before1 hour from signingAfter8 hours from signing");
   await checkView(page, "template-conflict");
@@ -370,12 +334,6 @@ test("the second of two changes written from the same revision shows the differe
   await expect(page.getByRole("heading", { name: "Revision 6" })).toBeVisible();
   await expect(page.getByRole("main")).not.toContainText("Never saved");
 });
-
-/** Comes back to the tab, which reads again what the view shows. */
-async function comeBack(page: Page) {
-  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
-  await page.waitForTimeout(300);
-}
 
 test("what someone else does to a template reaches a view of it and not a form that was begun", async () => {
   const { page } = carol;
