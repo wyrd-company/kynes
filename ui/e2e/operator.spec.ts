@@ -593,8 +593,10 @@ test("untouched request expiry round-trips, cross-operator conflicts stay visibl
       await alicePage.getByRole("button", { name: "Deny request" }).click();
       await alicePage.getByRole("alertdialog").getByRole("button", { name: "Deny request" }).click();
     }
-    await expect(alicePage.getByText("This request was already decided")).toBeVisible();
-    await expect(alicePage.getByText("This request has already been decided.")).toBeVisible();
+    const notice = alicePage.getByRole("alert");
+    await expect(notice).toHaveText("This request has already been decided.");
+    await expect(notice).toBeFocused();
+    await expect(alicePage.getByRole("button", { name: /Approve and sign token|Deny request/ })).toHaveCount(0);
     await expect(alicePage.getByText("Request not found")).toHaveCount(0);
   }
   await aliceContext.close();
