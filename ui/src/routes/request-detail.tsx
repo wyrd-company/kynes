@@ -9,6 +9,7 @@ import { PageHeading, Section } from "@/components/page";
 import { RequestClient } from "@/components/request-client";
 import { decisionWord, RequestStatusBadge } from "@/components/request-status";
 import { useSaveAsTemplate } from "@/components/save-as-template";
+import { SteadyLabel } from "@/components/steady-label";
 import { PreviewSummary, Signed, TokenEditor } from "@/components/token-editor";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -213,8 +214,11 @@ function DenyButton({ label, isPending, onConfirm }: { label: string; isPending:
     <AlertDialog>
       <AlertDialogTrigger asChild>
         <Button type="button" variant="outline" className="text-destructive" disabled={isPending}>
-          <BanIcon aria-hidden />
-          {isPending ? "Denying…" : "Deny request"}
+          <SteadyLabel
+            icon={<BanIcon aria-hidden />}
+            labels={["Deny request", "Denying…"]}
+            shown={isPending ? "Denying…" : "Deny request"}
+          />
         </Button>
       </AlertDialogTrigger>
       <AlertDialogContent>
@@ -275,8 +279,11 @@ function UnstoredRequest({
             restarts first, the token is lost and the agent has to submit a new request.
           </p>
           <Button className="mt-2" onClick={() => storing.mutate()} disabled={storing.isPending}>
-            <DatabaseIcon aria-hidden />
-            {storing.isPending ? "Storing…" : "Store the token"}
+            <SteadyLabel
+              icon={<DatabaseIcon aria-hidden />}
+              labels={["Store the token", "Storing…"]}
+              shown={storing.isPending ? "Storing…" : "Store the token"}
+            />
           </Button>
         </AlertDescription>
       </Alert>

@@ -5,6 +5,7 @@ import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { CopyButton } from "@/components/copy-button";
 import { PageHeading } from "@/components/page";
+import { SteadyLabel } from "@/components/steady-label";
 import { DirectiveList, GrantList } from "@/components/token-contents";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -195,8 +196,11 @@ function RevokeButton({ token }: { token: TokenEntry }) {
     <AlertDialog>
       <AlertDialogTrigger asChild>
         <Button variant="outline" size="sm" className="text-destructive" disabled={revoke.isPending}>
-          <BanIcon aria-hidden />
-          {revoke.isPending ? "Revoking…" : "Revoke"}
+          <SteadyLabel
+            icon={<BanIcon aria-hidden />}
+            labels={["Revoke", "Revoking…"]}
+            shown={revoke.isPending ? "Revoking…" : "Revoke"}
+          />
         </Button>
       </AlertDialogTrigger>
       <AlertDialogContent>
