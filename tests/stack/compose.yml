@@ -10,6 +10,8 @@ services:
     environment:
       BAO_DEV_ROOT_TOKEN_ID: kynes-stack-root
       BAO_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    ports:
+      - 127.0.0.1:${KYNES_STACK_BAO_PORT:-7472}:8200
     healthcheck:
       test: ["CMD", "bao", "status", "-address=http://127.0.0.1:8200"]
       interval: 1s
@@ -34,7 +36,7 @@ services:
 
   # Signs in boblangley, whose operator claim is boblangley, or a user with no claim: its page asks which.
   oidc:
-    image: kynes-stand-in:dev
+    image: ${KYNES_STACK_OIDC_IMAGE:-kynes-stand-in:dev}
     build:
       context: ../..
       target: stand-in

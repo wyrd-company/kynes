@@ -1,9 +1,10 @@
-//! The end-to-end test: the issue's acceptance scenario against the local stack in `tests/stack`, without a browser. The test signs in through the stand-in provider as a browser would, creates the keypair and the token through the HTTP interface, and verifies, delegates and verifies again with the built `kynes` binary, stating each holder's identity. It recreates the Kynes container part way through, to show that the state survives, and ends by revoking the token.
+//! The end-to-end test signs in through the stand-in provider, signs a token and tests delegation, persistence and revocation. It then uses an OpenBao-backed client to request a token, approve it through the operator's HTTP interface and collect it with the built `kynes` binary.
 //!
 //! It needs the stack, so it is ignored by default: `task stack:up`, then `task test:stack`. It can run again against the same stack: the keypair is created once, and each run uses holder identities of its own.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -145,6 +146,34 @@ impl Stack {
             stdout: String::from_utf8(output.stdout).unwrap(),
             stderr: String::from_utf8(output.stderr).unwrap(),
         }
+    }
+
+    /// Copies the local client's AppRole credential without reading the client's secret.
+    fn credentials(&self) -> PathBuf {
+        let compose = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/stack/compose.yml");
+        let secret_id = Command::new("docker")
+            .args(["compose", "--file"])
+            .arg(compose)
+            .args(["run", "--rm", "--no-deps", "-T", "--entrypoint", "cat", "setup", "/secrets/client-secret-id"])
+            .output()
+            .expect("docker compose reads the local client's AppRole secret id");
+        assert!(secret_id.status.success() && !secret_id.stdout.is_empty(), "the stack must provision the client AppRole");
+        let mut file = tempfile::NamedTempFile::new_in(self.scratch.path()).unwrap();
+        file.write_all(&secret_id.stdout).unwrap();
+        let app_role = file.into_temp_path().keep().unwrap();
+
+        let credentials = self.scratch.path().join("credentials.yml");
+        let port = variable("KYNES_STACK_BAO_PORT", "7472");
+        std::fs::write(
+            &credentials,
+            format!(
+                "'{}':\n  name: local-workspace\n  secret:\n    vault:\n      address: http://127.0.0.1:{port}\n      path: kynes/clients/local-workspace\n      key: secret\n      auth:\n        mode: approle\n        role-id: kynes-stack-client\n        secret-id:\n          file: {}\n",
+                self.url,
+                app_role.display()
+            ),
+        )
+        .unwrap();
+        credentials
     }
 
     /// `kynes verify --json` with `args`, which must exit with `code`. Returns the result.
@@ -353,4 +382,84 @@ async fn the_acceptance_scenario_runs_against_the_image() {
     assert_eq!((result["valid"].clone(), result["reason"].clone()), (json!(false), json!("revoked")), "{result}");
     let result = stack.verify(&delegated, &["--as", &as_second, "--grant", &merge], &[], 1);
     assert_eq!((result["valid"].clone(), result["reason"].clone()), (json!(false), json!("revoked")), "{result}");
+
+    // A script with no client credentials cannot put even a well-formed proposal in Bob's queue.
+    let before = stack.get("/api/requests", &session).await;
+    assert_eq!(before.0, StatusCode::OK);
+    let mut anonymous = request.clone();
+    anonymous["kind"] = json!("token");
+    anonymous["pickup-hash"] = json!(format!("{run:064x}"));
+    let response = stack
+        .client
+        .post(format!("{}/api/agent/requests", stack.url))
+        .header(CONTENT_TYPE, "application/json")
+        .body(anonymous.to_string())
+        .send()
+        .await
+        .unwrap();
+    let (status, refused) = answer(response).await;
+    assert_eq!((status, &refused["code"]), (StatusCode::UNAUTHORIZED, &json!("client-unauthorized")));
+    assert_eq!(stack.get("/api/requests", &session).await, before);
+
+    // The first thread can also ask for a token made out to the second thread.
+    let credentials = stack.credentials();
+    let requester = [("T3CODE_THREAD_ID", first.as_str()), ("KYNES_CREDENTIALS", credentials.to_str().unwrap())];
+    let submitted =
+        stack.kynes(&["request", "--json", "--as", &as_second, "--label", LABEL, "--grant", &merge, "--ttl", "2h"], "", &requester);
+    assert_eq!(submitted.code, 0, "{}", submitted.stderr);
+    let receipt: Value = serde_json::from_str(&submitted.stdout).unwrap();
+    let request_id = receipt["id"].as_str().unwrap();
+    let review_url = format!("{}/requests/{request_id}", stack.url);
+    assert_eq!(receipt["review-url"], json!(review_url));
+    assert_eq!(receipt["status"], json!("pending"));
+    let pending = stack.kynes(&["collect", request_id], "", &requester);
+    assert_eq!(pending.code, 5, "{}", pending.stderr);
+    assert!(pending.stderr.contains(&review_url));
+
+    let path = format!("/api/requests/{request_id}");
+    let (status, review) = stack.get(&path, &session).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(review["client"], json!("local-workspace"));
+    assert_eq!(review["requested"]["subject"], json!({ "kind": "t3-thread", "id": second }));
+    let mut approved = review["requested"].clone();
+    approved["directives"] = json!([DIRECTIVE]);
+    let (status, decision) = stack.post(&format!("{path}/approve"), &session, &approved).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(decision["request"]["status"], json!("approved"));
+
+    let collected = stack.kynes(&["collect", request_id, "--wait", "--timeout", "30s", "--json"], "", &requester);
+    assert_eq!(collected.code, 0, "{}", collected.stderr);
+    let outcome: Value = serde_json::from_str(&collected.stdout).unwrap();
+    assert_eq!(outcome["status"], json!("approved"));
+    let token_file = Path::new(outcome["token-file"].as_str().unwrap());
+    let collected_token = std::fs::read_to_string(token_file).unwrap();
+    assert!(decision["token"]["token"].as_str() == Some(collected_token.trim()), "the client collected the signed token");
+    let result = stack.verify(collected_token.trim(), &[], in_first, 1);
+    assert_eq!(result["reason"], json!("not-holder"));
+    let result = stack.verify(collected_token.trim(), &["--as", &as_second, "--grant", &merge], &[], 0);
+    assert_eq!(result["recipient"], json!(as_second));
+    assert_eq!(directives(&result), vec![(DIRECTIVE.to_owned(), "operator".to_owned())]);
+
+    std::fs::remove_file(token_file).unwrap();
+    let collected_again = stack.kynes(&["collect", request_id], "", &requester);
+    assert_eq!(collected_again.code, 0, "{}", collected_again.stderr);
+    assert!(std::fs::read_to_string(token_file).unwrap() == collected_token, "the same token can be collected after losing its file");
+
+    let token_id = decision["token"]["id"].as_str().unwrap();
+    let (status, _) = stack.post(&format!("/api/tokens/{token_id}/revoke"), &session, &json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let revoked = stack.kynes(&["collect", request_id], "", &requester);
+    assert_eq!(revoked.code, 1, "{}", revoked.stderr);
+    assert!(revoked.stderr.contains("revoked"));
+    assert!(!token_file.exists());
+
+    let submitted = stack.kynes(&["request", "--json", "--label", "Request to deny", "--grant", &merge, "--ttl", "2h"], "", &requester);
+    assert_eq!(submitted.code, 0, "{}", submitted.stderr);
+    let receipt: Value = serde_json::from_str(&submitted.stdout).unwrap();
+    let request_id = receipt["id"].as_str().unwrap();
+    let (status, _) = stack.post(&format!("/api/requests/{request_id}/deny"), &session, &json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let denied = stack.kynes(&["collect", request_id], "", &requester);
+    assert_eq!(denied.code, 1, "{}", denied.stderr);
+    assert!(denied.stderr.contains("denied"));
 }

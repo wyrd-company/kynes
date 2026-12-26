@@ -115,6 +115,7 @@ tasks:
       KYNES_STACK_PROJECT: '{{.KYNES_STACK_PROJECT | default "kynes-stack"}}'
       KYNES_STACK_PORT: '{{.KYNES_STACK_PORT | default "7470"}}'
       KYNES_STACK_OIDC_PORT: '{{.KYNES_STACK_OIDC_PORT | default "7471"}}'
+      KYNES_STACK_BAO_PORT: '{{.KYNES_STACK_BAO_PORT | default "7472"}}'
       KYNES_STACK_DATA: '{{.KYNES_STACK_DATA | default "/tmp/kynes-stack/data"}}'
     cmds:
       - task: build:image
