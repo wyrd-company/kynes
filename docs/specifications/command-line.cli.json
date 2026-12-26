@@ -647,6 +647,22 @@
           }
         },
         {
+          "description": "Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS",
+          "env-vars": [
+            "KYNES_CREDENTIALS"
+          ],
+          "flags": [
+            "--credentials"
+          ],
+          "kind": "option",
+          "name": "credentials",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
           "description": "Print help (see a summary with '-h')",
           "flags": [
             "--help",
@@ -670,11 +686,11 @@
           },
           {
             "code": 2,
-            "meaning": "The command line or the configuration is wrong, --offline was set, or no unambiguous subject identity was detected or given."
+            "meaning": "The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, or the client's credentials are missing, cannot be read or were refused."
           },
           {
             "code": 3,
-            "meaning": "The service could not be reached or failed to accept the request."
+            "meaning": "The service could not be reached, or it answered with a server error or a redirect."
           }
         ],
         "modes": [

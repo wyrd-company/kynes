@@ -5,18 +5,16 @@ use std::time::Duration;
 
 use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
-use reqwest::{StatusCode, Url};
+use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use super::holder::{self, ClientArgs, Stop, usage};
+use super::agent::{AgentArgs, AgentService, ServiceError};
+use super::holder::{self, Stop, usage};
 use crate::identity::{self, Identity};
 use crate::token::{Grant, LABEL_MAX, OPERATOR_GRANT};
-
-/// Timeout for submitting a token request to the Kynes service.
-const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Args)]
 pub struct RequestArgs {
@@ -51,7 +49,7 @@ pub struct RequestArgs {
     #[arg(long)]
     pub json: bool,
     #[command(flatten)]
-    pub client: ClientArgs,
+    pub agent: AgentArgs,
 }
 
 fn parse_rfc3339(text: &str) -> Result<OffsetDateTime, String> {
@@ -67,31 +65,6 @@ struct SubmittedResponse {
     review_url: String,
 }
 
-#[derive(Deserialize)]
-struct ServiceErrorBody {
-    code: Option<String>,
-    message: Option<String>,
-    field: Option<String>,
-}
-
-fn endpoint_url(base: &Url) -> Url {
-    let mut url = base.clone();
-    let prefix = url.path().trim_end_matches('/').to_owned();
-    url.set_path(&format!("{prefix}/api/public/token-requests"));
-    url.set_query(None);
-    url.set_fragment(None);
-    url
-}
-
-fn redacted_url(url: &Url) -> String {
-    let mut clean = url.clone();
-    let _ = clean.set_username("");
-    let _ = clean.set_password(None);
-    clean.set_query(None);
-    clean.set_fragment(None);
-    clean.to_string()
-}
-
 /// `kynes request`.
 pub async fn run(args: RequestArgs) -> u8 {
     match run_inner(args).await {
@@ -103,14 +76,6 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
     if args.label.chars().count() > LABEL_MAX {
         return Err(usage(format_args!("the label is longer than {LABEL_MAX} characters")));
     }
-    let config = holder::load_config(&args.client)?;
-    if config.offline {
-        return Err(usage("cannot submit a token request while offline: drop --offline or set offline: false"));
-    }
-    let Some(base_url) = config.service_url else {
-        return Err(usage("service-url is not set: set it in client.yml, KYNES_SERVICE_URL or --service-url"));
-    };
-
     let env = holder::environment();
     let subject = match args.subject {
         Some(subject) => subject,
@@ -178,6 +143,7 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
     };
 
     let payload = json!({
+        "kind": "token",
         "label": args.label,
         "subject": {
             "kind": subject.kind().as_str(),
@@ -189,35 +155,12 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
         "expires-at": expires_at,
     });
 
-    crate::config::vault::ensure_tls_provider();
-    let url = endpoint_url(&base_url);
-    let display_url = redacted_url(&url);
-    let client =
-        reqwest::Client::builder().timeout(TIMEOUT).user_agent(concat!("kynes/", env!("CARGO_PKG_VERSION"))).build().map_err(|error| {
-            eprintln!("error: cannot build HTTP client: {}", error.without_url());
-            Stop(3)
-        })?;
-    let response = client
-        .post(url)
-        .header("Accept", "application/json")
-        .header("Content-Type", "application/json")
-        .body(payload.to_string())
-        .send()
-        .await
-        .map_err(|error| {
-            eprintln!("error: could not submit token request to {display_url}: {}", error.without_url());
-            Stop(3)
-        })?;
-
-    let status = response.status();
-    let body = response.bytes().await.map_err(|error| {
-        eprintln!("error: could not read response from {display_url}: {}", error.without_url());
-        Stop(3)
-    })?;
+    let service = AgentService::open(&args.agent).await?;
+    let (status, body) = service.post("requests", payload.to_string()).await?;
 
     if status == StatusCode::CREATED {
         let submitted: SubmittedResponse = serde_json::from_slice(&body).map_err(|error| {
-            eprintln!("error: the service at {display_url} returned an unreadable response: {error}");
+            eprintln!("error: the service returned an unreadable response: {error}");
             Stop(3)
         })?;
         if args.json {
@@ -232,9 +175,9 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
     }
 
     if status.is_client_error() {
-        let detail = serde_json::from_slice::<ServiceErrorBody>(&body).ok();
-        let message = detail.as_ref().and_then(|d| d.message.as_deref()).unwrap_or("the service refused the token request");
-        match (detail.as_ref().and_then(|d| d.field.as_deref()), detail.as_ref().and_then(|d| d.code.as_deref())) {
+        let ServiceError { code, message, field } = serde_json::from_slice(&body).unwrap_or_default();
+        let message = message.as_deref().unwrap_or("the service refused the token request");
+        match (field.as_deref(), code.as_deref()) {
             (Some(field), _) if !field.is_empty() => eprintln!("error: token request rejected ({field}): {message}"),
             (_, Some(code)) => eprintln!("error: token request rejected ({code}): {message}"),
             _ => eprintln!("error: token request rejected ({status}): {message}"),
@@ -242,6 +185,6 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
         return Ok(1);
     }
 
-    eprintln!("error: the Kynes service at {display_url} answered {status}");
+    eprintln!("error: the service answered {status}");
     Ok(3)
 }

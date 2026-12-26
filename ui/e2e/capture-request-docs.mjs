@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
+import { submitRequest } from "./agent.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
@@ -49,20 +50,18 @@ try {
   await page.getByRole("button", { name: "Create keypair" }).click();
   await page.getByTestId("public-key").waitFor();
 
-  // Submit a synthetic agent token request via the public endpoint.
+  // Submit a synthetic token request as an agent does.
   const expiresAt = new Date(Date.now() + 24 * 3_600_000).toISOString().replace(/\.\d{3}Z$/, "Z");
-  const resp = await page.request.post(`${baseUrl}/api/public/token-requests`, {
-    data: {
-      label: "Kynes release night",
-      subject: { kind: "t3-thread", id: "lead" },
-      "operator-choice": { delegable: true },
-      grants: [
-        { name: "merge", value: "wyrd-company/kynes", delegable: true },
-        { name: "release", value: "wyrd-company/kynes", delegable: false },
-      ],
-      directives: ["Do not merge until CI is green"],
-      "expires-at": expiresAt,
-    },
+  const resp = await submitRequest(page.request, baseUrl, {
+    label: "Kynes release night",
+    subject: { kind: "t3-thread", id: "lead" },
+    "operator-choice": { delegable: true },
+    grants: [
+      { name: "merge", value: "wyrd-company/kynes", delegable: true },
+      { name: "release", value: "wyrd-company/kynes", delegable: false },
+    ],
+    directives: ["Do not merge until CI is green"],
+    "expires-at": expiresAt,
   });
   if (resp.status() !== 201) throw new Error(`unexpected status ${resp.status()}`);
   const submitted = await resp.json();

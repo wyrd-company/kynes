@@ -12,7 +12,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, any};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router, middleware};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,17 +20,17 @@ use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 
 use super::Service;
-use super::auth::sign_in;
-use super::auth::{Changing, Operator};
+use super::auth::clients::{self, Client};
+use super::auth::{Changing, Operator, sign_in};
 use super::custody::SignError;
 use super::store::{ClaimOutcome, DenyOutcome, OperatorRecord, RequestKind, RequestRecord, StoreError, TokenRecord};
 use crate::identity::{Identity, IdentityError, Kind};
 use crate::token::{self, Grant, GrantEntry, OPERATOR_GRANT, RequestError, TokenRequest};
 
-/// Maximum JSON body size accepted by the unauthenticated token-request submission endpoint.
-const MAX_PUBLIC_REQUEST_BYTES: usize = 64 * 1024;
+/// Maximum JSON body size of a submitted request.
+const MAX_SUBMISSION_BYTES: usize = 64 * 1024;
 
-/// Maximum number of grants or directives accepted in a submitted token request.
+/// Maximum number of grants or directives accepted in a submitted request.
 const MAX_REQUEST_ROWS: usize = 100;
 
 /// An error response: a status and an `Error` body with a `code` and a `message`, and for `invalid-request` the `field`.
@@ -63,6 +63,23 @@ impl ApiError {
 
     pub fn signed_out() -> ApiError {
         ApiError::new(StatusCode::UNAUTHORIZED, "signed-out", "Sign in to Kynes first.")
+    }
+
+    pub fn client_unauthorized() -> ApiError {
+        ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "client-unauthorized",
+            "Send the name and secret of a client that this service is configured with, as HTTP Basic credentials.",
+        )
+    }
+
+    pub fn client_secret_unavailable(detail: impl Into<String>) -> ApiError {
+        ApiError::server_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "client-secret-unavailable",
+            "The client's secret could not be read. Try again, or check the service logs.",
+            detail,
+        )
     }
 
     pub fn cross_origin(origin: &str) -> ApiError {
@@ -150,25 +167,30 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for JsonBody<T> {
         let bytes = Bytes::from_request(request, state)
             .await
             .map_err(|rejection| ApiError::bad_request(format!("The body could not be read: {}", rejection.body_text())))?;
-        let mut deserializer = serde_json::Deserializer::from_slice(&bytes);
-        let value = serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {
-            let path = error.path().to_string();
-            let inner = error.into_inner();
-            let message = without_position(&inner);
-            if !inner.is_data() {
-                return ApiError::bad_request(format!("The body is not JSON: {message}."));
-            }
-            // The path ends at an unknown field, but at the object that lacks a missing one.
-            let mut field = if path == "." { String::new() } else { path };
-            if let Some(name) = message.strip_prefix("missing field `") {
-                let name = name.split('`').next().unwrap_or_default();
-                field = if field.is_empty() { name.to_owned() } else { format!("{field}.{name}") };
-            }
-            ApiError::invalid(field, message)
-        })?;
-        deserializer.end().map_err(|error| ApiError::bad_request(format!("The body is not JSON: {}.", without_position(&error))))?;
-        Ok(JsonBody(value))
+        parse_json(&bytes).map(JsonBody)
     }
+}
+
+/// Reads a JSON body as [`JsonBody`] says.
+fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ApiError> {
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let value = serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {
+        let path = error.path().to_string();
+        let inner = error.into_inner();
+        let message = without_position(&inner);
+        if !inner.is_data() {
+            return ApiError::bad_request(format!("The body is not JSON: {message}."));
+        }
+        // The path ends at an unknown field, but at the object that lacks a missing one.
+        let mut field = if path == "." { String::new() } else { path };
+        if let Some(name) = message.strip_prefix("missing field `") {
+            let name = name.split('`').next().unwrap_or_default();
+            field = if field.is_empty() { name.to_owned() } else { format!("{field}.{name}") };
+        }
+        ApiError::invalid(field, message)
+    })?;
+    deserializer.end().map_err(|error| ApiError::bad_request(format!("The body is not JSON: {}.", without_position(&error))))?;
+    Ok(value)
 }
 
 /// A serde_json error's message without the line and column, which say nothing to a person filling in a form.
@@ -345,16 +367,22 @@ fn operator_body(record: &OperatorRecord) -> Value {
     json!({ "operator": record.handle, "public-key": record.public_key })
 }
 
+/// The path that every agent endpoint is under.
+const AGENT_PATH: &str = "/api/agent/";
+
 /// The routes, and every method and path they serve as the OpenAPI document writes them.
 struct Routes {
     router: Router<Arc<Service>>,
+    /// The routes under [`AGENT_PATH`], which [`router`] puts behind the check of the client's credentials.
+    agent: Router<Arc<Service>>,
     endpoints: Vec<(Method, &'static str)>,
 }
 
 impl Routes {
     fn add(mut self, method: Method, path: &'static str, route: MethodRouter<Arc<Service>>) -> Routes {
         self.endpoints.push((method, path));
-        self.router = self.router.route(path, route);
+        let router = if path.starts_with(AGENT_PATH) { &mut self.agent } else { &mut self.router };
+        *router = std::mem::take(router).route(path, route);
         self
     }
 
@@ -372,12 +400,12 @@ impl Routes {
 }
 
 fn routes() -> Routes {
-    Routes { router: Router::new(), endpoints: Vec::new() }
+    Routes { router: Router::new(), agent: Router::new(), endpoints: Vec::new() }
         .get("/healthz", health)
         .get("/api/public/operators", list_operators)
         .get("/api/public/operators/{operator}", get_operator)
         .get("/api/public/revocations", list_revocations)
-        .post("/api/public/token-requests", submit_token_request)
+        .post("/api/agent/requests", submit_request)
         .get("/auth/login", sign_in::login)
         .get("/auth/callback", sign_in::callback)
         .post("/auth/logout", sign_in::logout)
@@ -401,9 +429,14 @@ pub fn endpoints() -> Vec<(Method, &'static str)> {
     routes().endpoints
 }
 
-/// The HTTP interface's routes. Any other path under `/api/` answers 404, and a route called with a method it does not serve answers 405, both with an `Error` body.
+/// The HTTP interface's routes. Any other path under `/api/` answers 404, and a route called with a method it does not serve answers 405, both with an `Error` body. Under `/api/agent/` even those need a client's credentials.
 pub fn router(service: Arc<Service>) -> Router {
-    routes().router.route("/api/{*rest}", any(unknown_path)).method_not_allowed_fallback(method_not_allowed).with_state(service)
+    let Routes { router, agent, .. } = routes();
+    let agent = agent
+        .route("/api/agent/{*rest}", any(unknown_path))
+        .method_not_allowed_fallback(method_not_allowed)
+        .route_layer(middleware::from_fn_with_state(service.clone(), clients::require));
+    router.route("/api/{*rest}", any(unknown_path)).method_not_allowed_fallback(method_not_allowed).merge(agent).with_state(service)
 }
 
 async fn unknown_path() -> ApiError {
@@ -453,27 +486,53 @@ fn normalize_request_body(body: &mut TokenRequestBody) {
     body.expires_at = body.expires_at.map(|at| at.to_offset(UtcOffset::UTC).replace_nanosecond(0).unwrap_or(at));
 }
 
-async fn submit_token_request(State(service): State<Arc<Service>>, request: Request) -> Result<Response, ApiError> {
+/// The kind of a submitted request, which decides what else it holds.
+#[derive(Deserialize)]
+struct SubmittedKind {
+    kind: RequestKind,
+}
+
+/// A submitted request of the kind `token`: the fields of a token request beside the kind.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct SubmittedToken {
+    #[serde(rename = "kind")]
+    _kind: RequestKind,
+    label: String,
+    subject: SubjectBody,
+    #[serde(default)]
+    operator_choice: Option<OperatorChoiceBody>,
+    #[serde(default)]
+    grants: Vec<GrantRow>,
+    #[serde(default)]
+    directives: Vec<String>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    expires_at: Option<OffsetDateTime>,
+}
+
+impl From<SubmittedToken> for TokenRequestBody {
+    fn from(submitted: SubmittedToken) -> TokenRequestBody {
+        let SubmittedToken { _kind, label, subject, operator_choice, grants, directives, expires_at } = submitted;
+        TokenRequestBody { label, subject, operator_choice, grants, directives, expires_at }
+    }
+}
+
+async fn submit_request(
+    State(service): State<Arc<Service>>,
+    Extension(Client(client)): Extension<Client>,
+    request: Request,
+) -> Result<Response, ApiError> {
     check_json_header(request.headers())?;
-    let bytes = axum::body::to_bytes(request.into_body(), MAX_PUBLIC_REQUEST_BYTES).await.map_err(|_| {
-        ApiError::bad_request(format!("The request body is larger than {MAX_PUBLIC_REQUEST_BYTES} bytes or could not be read."))
+    let bytes = axum::body::to_bytes(request.into_body(), MAX_SUBMISSION_BYTES).await.map_err(|_| {
+        ApiError::bad_request(format!("The request body is larger than {MAX_SUBMISSION_BYTES} bytes or could not be read."))
     })?;
-    let mut deserializer = serde_json::Deserializer::from_slice(&bytes);
-    let mut body: TokenRequestBody = serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {
-        let path = error.path().to_string();
-        let inner = error.into_inner();
-        let message = without_position(&inner);
-        if !inner.is_data() {
-            return ApiError::bad_request(format!("The body is not JSON: {message}."));
+    let SubmittedKind { kind } = parse_json(&bytes)?;
+    let mut body = match kind {
+        RequestKind::Token => TokenRequestBody::from(parse_json::<SubmittedToken>(&bytes)?),
+        RequestKind::Voucher | RequestKind::Template => {
+            return Err(ApiError::invalid("kind", format!("this service does not take {} requests, only token requests", kind.as_str())));
         }
-        let mut field = if path == "." { String::new() } else { path };
-        if let Some(name) = message.strip_prefix("missing field `") {
-            let name = name.split('`').next().unwrap_or_default();
-            field = if field.is_empty() { name.to_owned() } else { format!("{field}.{name}") };
-        }
-        ApiError::invalid(field, message)
-    })?;
-    deserializer.end().map_err(|error| ApiError::bad_request(format!("The body is not JSON: {}.", without_position(&error))))?;
+    };
 
     if body.grants.len() > MAX_REQUEST_ROWS {
         return Err(ApiError::invalid("grants", format!("at most {MAX_REQUEST_ROWS} grants may be requested at once")));
@@ -490,8 +549,8 @@ async fn submit_token_request(State(service): State<Arc<Service>>, request: Requ
     let id = random_id().map_err(ApiError::internal)?;
     let record = RequestRecord {
         id: id.clone(),
-        kind: RequestKind::Token,
-        client: None,
+        kind,
+        client: Some(client),
         status: "pending".to_owned(),
         request: stored,
         created: now.unix_timestamp(),

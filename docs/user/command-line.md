@@ -121,6 +121,7 @@ Submit a token request to the Kynes service for an operator to review.
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
 | `--service-url` | url | The URL of the Kynes service that publishes operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS. | `KYNES_CREDENTIALS` |
 
 ### Output
 
@@ -132,8 +133,8 @@ Text by default; json with `--json`.
 |---|---|
 | `0` | The token request was submitted; its id and review URL are on standard output. |
 | `1` | The service refused the token request; the field and reason are on standard error. |
-| `2` | The command line or the configuration is wrong, --offline was set, or no unambiguous subject identity was detected or given. |
-| `3` | The service could not be reached or failed to accept the request. |
+| `2` | The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, or the client's credentials are missing, cannot be read or were refused. |
+| `3` | The service could not be reached, or it answered with a server error or a redirect. |
 
 ### Examples
 

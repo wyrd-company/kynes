@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { submitRequest } from "./agent";
 import { checkView } from "./check";
 
 // One operator's story through every view, in order: the service keeps its state between the tests.
@@ -307,40 +308,34 @@ test("an agent submits token requests and the operator edits and approves one, d
 }) => {
   const futureExpiry = new Date(Date.now() + 24 * 3_600_000).toISOString().replace(/\.\d{3}Z$/, "Z");
 
-  // 1. Agent submits a token request through the public endpoint (no session or Origin needed).
-  const submitted = await request.post("/api/public/token-requests", {
-    data: {
-      label: "Agent requested deploy",
-      subject: { kind: "t3-thread", id: "agent-thread-1" },
-      "operator-choice": { delegable: true },
-      grants: [
-        { name: "merge", value: "wyrd-company/kynes", delegable: true },
-        { name: "release", value: "wyrd-company/kynes", delegable: false },
-      ],
-      directives: ["Wait for CI"],
-      "expires-at": futureExpiry,
-    },
+  // 1. Agent submits a token request with its client's credentials (no session or Origin needed).
+  const submitted = await submitRequest(request, baseURL ?? "", {
+    label: "Agent requested deploy",
+    subject: { kind: "t3-thread", id: "agent-thread-1" },
+    "operator-choice": { delegable: true },
+    grants: [
+      { name: "merge", value: "wyrd-company/kynes", delegable: true },
+      { name: "release", value: "wyrd-company/kynes", delegable: false },
+    ],
+    directives: ["Wait for CI"],
+    "expires-at": futureExpiry,
   });
   expect(submitted.status()).toBe(201);
   const firstReq = await submitted.json();
   expect(firstReq.status).toBe("pending");
 
   // 2. Agent submits a second request to test denial, plus a third to test repeat-decision conflict.
-  const secondSubmitted = await request.post("/api/public/token-requests", {
-    data: {
-      label: "Too broad\u200B request",
-      subject: { kind: "other", id: "untrusted-agent" },
-      grants: [{ name: "release", value: "wyrd-company/kynes", delegable: true }],
-    },
+  const secondSubmitted = await submitRequest(request, baseURL ?? "", {
+    label: "Too broad\u200B request",
+    subject: { kind: "other", id: "untrusted-agent" },
+    grants: [{ name: "release", value: "wyrd-company/kynes", delegable: true }],
   });
   expect(secondSubmitted.status()).toBe(201);
 
-  const thirdSubmitted = await request.post("/api/public/token-requests", {
-    data: {
-      label: "Concurrent race request",
-      subject: { kind: "t3-thread", id: "agent-thread-3" },
-      grants: [{ name: "merge", value: "wyrd-company/kynes", delegable: false }],
-    },
+  const thirdSubmitted = await submitRequest(request, baseURL ?? "", {
+    label: "Concurrent race request",
+    subject: { kind: "t3-thread", id: "agent-thread-3" },
+    grants: [{ name: "merge", value: "wyrd-company/kynes", delegable: false }],
   });
   expect(thirdSubmitted.status()).toBe(201);
   const thirdReq = await thirdSubmitted.json();
@@ -414,13 +409,11 @@ test("untouched request expiry round-trips, cross-operator conflicts stay visibl
 }) => {
   // 1. Approving an untouched request with seconds during a DST fallback hour preserves the exact instant.
   const exactExpiry = "2031-11-02T09:30:47Z";
-  const dstSubmitted = await request.post("/api/public/token-requests", {
-    data: {
-      label: "Exact DST expiry",
-      subject: { kind: "t3-thread", id: "agent-dst" },
-      grants: [{ name: "merge", value: "wyrd-company/kynes", delegable: false }],
-      "expires-at": exactExpiry,
-    },
+  const dstSubmitted = await submitRequest(request, baseURL ?? "", {
+    label: "Exact DST expiry",
+    subject: { kind: "t3-thread", id: "agent-dst" },
+    grants: [{ name: "merge", value: "wyrd-company/kynes", delegable: false }],
+    "expires-at": exactExpiry,
   });
   expect(dstSubmitted.status()).toBe(201);
   const dstReq = await dstSubmitted.json();
@@ -446,12 +439,10 @@ test("untouched request expiry round-trips, cross-operator conflicts stay visibl
   await expect(alicePage.getByTestId("public-key")).toBeVisible();
 
   for (const staleAction of ["approve", "deny"] as const) {
-    const submitted = await request.post("/api/public/token-requests", {
-      data: {
-        label: `Cross-operator ${staleAction}`,
-        subject: { kind: "t3-thread", id: `race-${staleAction}` },
-        grants: [{ name: "merge", value: "wyrd-company/kynes", delegable: false }],
-      },
+    const submitted = await submitRequest(request, baseURL ?? "", {
+      label: `Cross-operator ${staleAction}`,
+      subject: { kind: "t3-thread", id: `race-${staleAction}` },
+      grants: [{ name: "merge", value: "wyrd-company/kynes", delegable: false }],
     });
     expect(submitted.status()).toBe(201);
     const raced = await submitted.json();
@@ -485,12 +476,10 @@ test("untouched request expiry round-trips, cross-operator conflicts stay visibl
 
   // 3. A 64-character unbroken label fits inside a 390px phone viewport denial dialog without clipping buttons.
   const longLabel = "A".repeat(64);
-  const longSubmitted = await request.post("/api/public/token-requests", {
-    data: {
-      label: longLabel,
-      subject: { kind: "other", id: "mobile-dialog" },
-      grants: [],
-    },
+  const longSubmitted = await submitRequest(request, baseURL ?? "", {
+    label: longLabel,
+    subject: { kind: "other", id: "mobile-dialog" },
+    grants: [],
   });
   expect(longSubmitted.status()).toBe(201);
   const longReq = await longSubmitted.json();

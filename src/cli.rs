@@ -6,6 +6,7 @@
 
 use clap::{Args, Parser, Subcommand};
 
+pub mod agent;
 pub mod config;
 pub mod health;
 pub mod holder;
@@ -104,9 +105,9 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
             (1, "The service refused the token request; the field and reason are on standard error."),
             (
                 2,
-                "The command line or the configuration is wrong, --offline was set, or no unambiguous subject identity was detected or given.",
+                "The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, or the client's credentials are missing, cannot be read or were refused.",
             ),
-            (3, "The service could not be reached or failed to accept the request."),
+            (3, "The service could not be reached, or it answered with a server error or a redirect."),
         ],
     ),
     (&["whoami"], &[(0, "The identities were printed; there may be none."), (2, "The command line is wrong.")]),
