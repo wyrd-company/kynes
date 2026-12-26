@@ -56,6 +56,7 @@ test("reviews an agent's revision against the current one and holds the editor w
   await expect(page.getByText(/Saved revision 4 of/)).toBeVisible();
   await expect(page.getByRole("link", { name: "proposal-team" })).toHaveAttribute("href", `/templates/${id}`);
   await checkView(page, "proposal-approved-team");
+  await call(page, "DELETE", `/api/templates/${id}`);
   await context.close();
 });
 
@@ -85,6 +86,14 @@ test("a same-name replacement never becomes the destination of an open revision 
   await expect(page.getByRole("link", { name: "destination-owner/proposal-personal" })).toBeVisible();
   await expect(page.getByText("The agent can see that it was approved.")).toBeVisible();
   await checkView(page, "proposal-approved-personal");
+  const coworker = await signedIn(browser, baseURL ?? "", "other-reviewer");
+  await coworker.page.goto(page.url());
+  await expect(coworker.page.getByText("Request not found")).toBeVisible();
+  await expect(coworker.page.getByText("destination-owner/proposal-personal")).toHaveCount(0);
+  await coworker.context.close();
+  await call(page, "DELETE", `/api/templates/${fresh}`);
+  await call(page, "DELETE", `/api/templates/${personal}`);
+
   await context.close();
 });
 
@@ -116,5 +125,8 @@ test("sets the name and scope of a new proposal, or denies it", async ({ browser
     ),
   ).toBe(false);
   await checkView(page, "proposal-denied");
+  const { templates } = await call(page, "GET", "/api/templates");
+  const made = templates.find(({ name }: { name: string }) => name === "approved-new-template");
+  await call(page, "DELETE", `/api/templates/${made.id}`);
   await context.close();
 });

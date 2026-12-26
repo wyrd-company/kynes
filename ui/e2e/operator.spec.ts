@@ -347,7 +347,7 @@ test("an agent submits token requests and the operator edits and approves one, d
   await requestsNav.click();
   await expect(page).toHaveURL(/\/requests$/);
   await expect(page.getByRole("heading", { level: 1, name: "Requests" })).toBeVisible();
-  const list = page.getByRole("list", { name: "Token requests waiting for you" });
+  const list = page.getByRole("list", { name: "Requests waiting for you" });
   await expect(list).toContainText("Agent requested deploy");
   await expect(marks(list, "U+200B").first()).toBeVisible();
   await expect(list.getByText("From client development")).toHaveCount(3);
@@ -378,7 +378,7 @@ test("an agent submits token requests and the operator edits and approves one, d
   // Operator denies the second request via the confirmation dialog (Cancel focused by default).
   await page.getByRole("link", { name: "Back to requests" }).click();
   await expect(page).toHaveURL(/\/requests$/);
-  const secondRow = page.getByRole("list", { name: "Token requests waiting for you" }).getByRole("listitem").filter({
+  const secondRow = page.getByRole("list", { name: "Requests waiting for you" }).getByRole("listitem").filter({
     hasText: "Too broad",
   });
   await secondRow.getByRole("link", { name: "Review" }).click();
@@ -595,7 +595,7 @@ test("untouched request expiry round-trips, cross-operator conflicts stay visibl
     }
     await expect(alicePage.getByText("This request was already decided")).toBeVisible();
     await expect(alicePage.getByText("This request has already been decided.")).toBeVisible();
-    await expect(alicePage.getByText("Token request not found")).toHaveCount(0);
+    await expect(alicePage.getByText("Request not found")).toHaveCount(0);
   }
   await aliceContext.close();
 

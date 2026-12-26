@@ -112,19 +112,14 @@ export function RequestDetailView({ id }: { id: string }) {
       <BackLink to="/requests">Back to requests</BackLink>
 
       {query.isPending ? (
-        <div
-          role="status"
-          aria-busy="true"
-          aria-label="Loading token request"
-          className="bg-card rounded-lg border p-6"
-        >
+        <div role="status" aria-busy="true" aria-label="Loading request" className="bg-card rounded-lg border p-6">
           <div className="bg-muted mb-3 h-6 w-64 animate-pulse rounded" />
           <div className="bg-muted h-4 w-96 animate-pulse rounded" />
         </div>
       ) : query.isError ? (
         conflictMessage && query.error instanceof ApiError && query.error.status === 404 ? (
           <>
-            <PageHeading title="Token request" />
+            <PageHeading title="Request" />
             <Alert variant="warning">
               <CircleAlertIcon aria-hidden />
               <AlertTitle>This request was already decided</AlertTitle>
@@ -138,8 +133,8 @@ export function RequestDetailView({ id }: { id: string }) {
             <CircleAlertIcon aria-hidden />
             <AlertTitle>
               {query.error instanceof ApiError && query.error.status === 404
-                ? "Token request not found"
-                : "The token request could not be loaded"}
+                ? "Request not found"
+                : "The request could not be loaded"}
             </AlertTitle>
             <AlertDescription>
               <p>{describeError(query.error)}</p>
