@@ -216,7 +216,7 @@ test("fixed dates become a choice when the operator saves a voucher as a templat
   await page.getByRole("link", { name: "Save as template" }).click();
   await expect(page.getByLabel("Label", { exact: true })).toHaveValue("Backup window");
   await expect(page.getByLabel("Most tokens it yields")).toHaveValue("5");
-  await expect(page.getByText("The voucher ended at a fixed time.", { exact: false })).toBeVisible();
+  await expect(page.getByText("This voucher has a fixed deadline.", { exact: false })).toBeVisible();
   await expect(limits(page).getByRole("radio", { checked: true })).toHaveCount(0);
   await checked(page, "voucher-save-template");
   await page.getByLabel("Name", { exact: true }).fill("backup-window");
