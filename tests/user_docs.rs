@@ -1026,7 +1026,7 @@ const CLIENT_SECRET_FILES: [&str; 2] = ["service/secrets/kynes-client-build-serv
 /// Programs that a documented command runs, each with what its stand-in does. Every stand-in records its call first, and fails when it is the
 /// one that should. `bao` answers as OpenBao 2.7.4 does: `Success!` for a secret id it does not know, and an error for an accessor it does not
 /// know or for an empty input.
-const STAND_INS: [(&str, &str); 14] = [
+const STAND_INS: [(&str, &str); 20] = [
     ("openssl", r#"printf 'fixture-secret-%s-of-at-least-32-characters\n' "$(wc -l < "$STATE/calls")""#),
     (
         "bao",
@@ -1048,7 +1048,18 @@ esac"#,
         r#"case "$1" in
   stop) [ -e "$STATE/container" ] || { echo 'No such container' >&2; exit 1; } ;;
   rm) rm "$STATE/container" ;;
-  run) case "$*" in *--rm*) ;; *) [ ! -e "$STATE/container" ] && : > "$STATE/container" ;; esac ;;
+  run)
+    for arg do
+      case "$arg" in *:/backup:ro) backup=${arg%:/backup:ro} ;; esac
+    done
+    case "$*" in
+      *'busybox cat /data/kynes.db') cat "$STATE/kynes.db" ;;
+      *'busybox sh -ec '*)
+        script=$(printf '%s' "$arg" | sed -e "s|/backup/|$backup/|g" -e "s|/data/|$STATE/|g")
+        PATH=$STAND_INS:$REAL_PATH sh -ec "$script" ;;
+      *--rm*) ;;
+      *) [ ! -e "$STATE/container" ] && printf '%s' "$arg" > "$STATE/container" ;;
+    esac ;;
 esac"#,
     ),
     ("curl", r#"echo '{"status":"ok"}'"#),
@@ -1060,6 +1071,12 @@ esac"#,
     ("ls", r#"exec ls "$@""#),
     ("cat", r#"exec cat "$@""#),
     ("tr", r#"exec tr "$@""#),
+    ("cp", r#"exec cp "$@""#),
+    ("chmod", r#"exec chmod "$@""#),
+    ("chown", ":"),
+    ("test", r#"exec test "$@""#),
+    ("umask", ":"),
+    ("echo", r#"printf '%s\n' "$*""#),
 ];
 
 /// The machine that runs the service and a client's, as the documented commands leave them, with the OpenBao they talk to.
@@ -1090,7 +1107,8 @@ impl Machines {
         for (name, body) in STAND_INS {
             let record =
                 r#"printf '%s\n' "$call" >> "$STATE/calls"; [ "$call" != "$FAILING" ] || { echo "$call: stand-in failure" >&2; exit 1; }"#;
-            let script = format!("#!/bin/sh\nPATH=$REAL_PATH\ncall=\"{name} $*\"\n{record}\n{body}\n");
+            // Docker's restore command takes a multiline script. Keep its call on one line.
+            let script = format!("#!/bin/sh\nPATH=$REAL_PATH\ncall=$(printf '%s' \"{name} $*\" | tr '\\n' ' ')\n{record}\n{body}\n");
             std::fs::write(machines.path("bin").join(name), script).unwrap();
             std::fs::set_permissions(machines.path("bin").join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -1319,7 +1337,6 @@ fn a_documented_block_stops_at_a_failed_command_and_can_be_finished_afterwards()
     for (what, blocks, files) in [
         ("Replace the secret id", documented_blocks(openbao, Some(CHECK_SECRET_ID), Some(WRITE_POLICY)), &old[..]),
         ("Set up OpenBao", fresh, &[]),
-        // Upgrade and rollback require a pre-existing database and a saved service configuration.
         ("Set up the service", documented_blocks("run-the-service", None, Some("Upgrade")), &[]),
         ("A client's secret again", documented_blocks("run-the-service", Some("Let agents submit requests"), Some("Upgrade")), &earlier),
         ("Install Kynes", documented_blocks("install", None, None), &[]),
@@ -1374,6 +1391,79 @@ fn a_documented_block_stops_at_a_failed_command_and_can_be_finished_afterwards()
     }
     println!("{walked} failures");
     assert!(walked >= 40, "only {walked} failures were walked");
+}
+
+/// Walk the upgrade with a running service and the same shell variables as the
+/// guide, then roll back after the service configuration and database changed.
+#[test]
+fn the_documented_upgrade_and_rollback_stop_at_each_failed_command() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let blocks = documented_blocks("run-the-service", Some("Upgrade"), None);
+    let [backup, start, cli, rollback] = blocks.as_slice() else {
+        panic!("check every shell block in the Upgrade section");
+    };
+    let (variables, backup) = backup.split_once("\n\n").expect("the guide sets the variables before backing up");
+    let phases = [backup, start, cli, rollback];
+    let run = |machines: &Machines, block: &str, failing: Option<&str>| {
+        // Record builtins too, applying the real umask in the calling shell.
+        let shell = r#"
+          test() { "$STAND_INS/test" "$@"; }
+          umask() { "$STAND_INS/umask" "$@" && command umask "$@"; }
+          echo() { "$STAND_INS/echo" "$@"; }
+        "#;
+        machines.run(&format!("{shell}\n{variables}\n{block}"), failing)
+    };
+    let before = |phase: usize| {
+        let machines = Machines::new(&[
+            ("service/server.yml", "old configuration"),
+            ("state/container", "old container"),
+            ("state/kynes.db", "old database"),
+        ]);
+        for (index, block) in phases[..phase].iter().enumerate() {
+            let ran = run(&machines, block, None);
+            assert!(ran.succeeded, "{}\n{block}", ran.shown);
+            // Between the guide's blocks the operator adds clients and
+            // the new service migrates the database.
+            match index {
+                0 => std::fs::write(machines.path("service/server.yml"), "upgraded configuration").unwrap(),
+                1 => std::fs::write(machines.path("state/kynes.db"), "upgraded database").unwrap(),
+                _ => {}
+            }
+        }
+        machines
+    };
+
+    for (phase, block) in phases.iter().enumerate() {
+        let success = run(&before(phase), block, None);
+        assert!(success.succeeded && !success.calls.is_empty(), "{}\n{block}", success.shown);
+        for (index, failing) in success.calls.iter().enumerate() {
+            let machines = before(phase);
+            let ran = run(&machines, block, Some(failing));
+            assert!(!ran.succeeded, "the block hides the failure of {failing}\n{block}");
+            assert_eq!(ran.calls, success.calls[..=index], "the block runs another command after {failing}\n{block}");
+
+            let recovery = if phase == 0 {
+                // A partial backup is kept. Start the backup over in a fresh directory.
+                format!("backup_dir=\"$PWD/backup-retry\"\n{block}")
+            } else if failing.starts_with("docker run -d ") {
+                // The previous container was removed. Retry starting its replacement.
+                block[block.find("docker run -d ").unwrap()..].to_owned()
+            } else {
+                block.to_string()
+            };
+            let resumed = run(&machines, &recovery, None);
+            assert!(resumed.succeeded, "recovery after {failing} failed: {}", resumed.shown);
+        }
+    }
+
+    let restored = before(phases.len());
+    let backup = restored.path("service/kynes-before-upgrade");
+    assert_eq!(backup.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(backup.join("kynes.db").metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read_to_string(restored.path("service/server.yml")).unwrap(), "old configuration");
+    assert_eq!(std::fs::read_to_string(restored.path("state/kynes.db")).unwrap(), "old database");
+    assert!(run(&restored, r#"test "$(cat "$STATE/container")" = "$old_image""#, None).succeeded);
 }
 
 #[test]
