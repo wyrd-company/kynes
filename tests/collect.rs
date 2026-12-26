@@ -834,11 +834,7 @@ fn a_command_killed_after_the_service_stored_the_request_is_resumed_from_the_id_
 fn a_command_stopped_before_its_result_is_read_leaves_the_review_url_to_the_command_that_resumes() {
     let world = World::new();
     let agent = world.agent();
-    // A full pipe that nobody reads.
-    let (reader, writer) = std::io::pipe().unwrap();
-    let mut filler = writer.try_clone().unwrap();
-    std::thread::spawn(move || while filler.write_all(&[b'x'; 1024]).is_ok() {});
-    std::thread::sleep(Duration::from_millis(300));
+    let (reader, writer) = full_pipe();
     let mut child = agent.command(REQUEST).stdout(writer).stderr(Stdio::null()).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let id = loop {
@@ -860,6 +856,44 @@ fn a_command_stopped_before_its_result_is_read_leaves_the_review_url_to_the_comm
     assert_eq!(resumed.json(), json!({ "id": id, "status": "pending" }));
     assert!(resumed.stderr.contains(&format!("An operator reviews it at {}/requests/{id}\n", world.gate.url)), "{}", resumed.stderr);
     assert_eq!(world.gate.submissions().len(), 1, "the submission is not sent again for it");
+
+    // Stopped between the two, it leaves both, and the submission is sent again and stored once.
+    std::fs::write(agent.dir(&id).join("submission.json"), &world.gate.submissions()[0]).unwrap();
+    let resumed = agent.run(&["collect", &id], 5);
+    assert!(resumed.stderr.contains("An operator reviews it at"), "{}", resumed.stderr);
+    assert_eq!((agent.files(&id), world.gate.submissions().len(), world.requests().len()), (names(SENT), 2, 1));
+}
+
+/// A pipe that is full and that nobody reads, so that whoever writes to it waits.
+fn full_pipe() -> (std::io::PipeReader, std::io::PipeWriter) {
+    let (reader, writer) = std::io::pipe().unwrap();
+    let mut filler = writer.try_clone().unwrap();
+    std::thread::spawn(move || while filler.write_all(&[b'x'; 1024]).is_ok() {});
+    std::thread::sleep(Duration::from_millis(300));
+    (reader, writer)
+}
+
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| name.to_string()).collect()
+}
+
+#[test]
+fn a_command_stopped_before_it_has_said_why_there_is_no_token_says_it_the_next_time() {
+    let world = World::new();
+    let agent = world.agent();
+    let id = submit(&agent);
+    world.deny(&id);
+    let (reader, writer) = full_pipe();
+    let mut child = agent.command(&["collect", &id, "--json"]).stdout(writer).stderr(Stdio::null()).spawn().unwrap();
+    world.gate.await_arrival("/pickup");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(child.try_wait().unwrap().is_none(), "it cannot say what it has learned");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    drop(reader);
+    assert_eq!(agent.files(&id), SENT);
+    assert_eq!(agent.run(&["collect", &id, "--json"], 1).json(), json!({ "id": id, "status": "denied" }));
+    assert!(agent.kept().is_empty());
 }
 
 #[test]
@@ -1394,7 +1428,7 @@ fn a_token_that_cannot_be_written_whole_leaves_the_one_that_was_there() {
     // Then the write fails half way, and then the command is killed there.
     let ended = agent.check(agent.run_on_a_full_disk(&["collect", &id], false), 2);
     assert!(ended.stderr.contains("cannot be used"), "{}", ended.stderr);
-    assert_eq!((agent.files(&id), agent.file(&id, "token")), (COLLECTED.iter().map(|name| name.to_string()).collect(), token.clone()));
+    assert_eq!((agent.files(&id), agent.file(&id, "token")), (names(COLLECTED), token.clone()));
     let killed = agent.run_on_a_full_disk(&["collect", &id], true);
     assert_eq!(killed.code, None, "{killed:?}");
     assert_eq!(agent.file(&id, "token"), token);
@@ -1452,7 +1486,7 @@ fn no_answer_makes_the_command_print_a_secret_or_a_token() {
         world.gate.then([At::Answer(200, answer.to_string())]);
         let ended = agent.run(&["collect", &id, "--wait", "--json"], 3);
         assert!(ended.stderr.contains("holds a secret of this client"), "{}", ended.stderr);
-        assert_eq!((ended.stdout.as_str(), agent.files(&id)), ("", SENT.iter().map(|name| name.to_string()).collect()));
+        assert_eq!((ended.stdout.as_str(), agent.files(&id)), ("", names(SENT)));
     }
     // Something that is not what Kynes answers is no answer: a status it does not have, and an approval without its token.
     for answer in [json!({ "status": "lost" }), json!({ "status": "approved" }), json!({ "status": "denied", "token": "x" }), json!([])] {
