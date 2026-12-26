@@ -487,17 +487,24 @@ fn an_unmodified_biscuit_authorizer_accepts_an_issued_token() {
     let key = PrivateKey::new();
     let token = issue(&release_request(), "alice", &key, NOW).unwrap();
     let biscuit = Biscuit::from_base64(biscuit_part(token.as_str()), key.public()).unwrap();
+    // Allow for scheduling delays while keeping Biscuit's normal fact and iteration limits.
+    let limits = biscuit_auth::AuthorizerLimits { max_time: std::time::Duration::from_secs(1), ..Default::default() };
     let mut authorizer = biscuit_auth::AuthorizerBuilder::new()
         .code(r#"time(2026-06-01T13:00:00Z); allow if grant("merge", "kynes");"#)
         .unwrap()
+        .set_limits(limits.clone())
         .build(&biscuit)
         .unwrap();
     assert!(authorizer.authorize().is_ok());
 
     // And refuses it once it has expired, so the check is really there.
-    let mut late =
-        biscuit_auth::AuthorizerBuilder::new().code("time(2026-06-03T00:00:00Z); allow if true;").unwrap().build(&biscuit).unwrap();
-    assert!(late.authorize().is_err());
+    let mut late = biscuit_auth::AuthorizerBuilder::new()
+        .code("time(2026-06-03T00:00:00Z); allow if true;")
+        .unwrap()
+        .set_limits(limits.clone())
+        .build(&biscuit)
+        .unwrap();
+    assert!(matches!(late.authorize(), Err(biscuit_auth::error::Token::FailedLogic(_))));
 
     // And a delegated token verifies the same way.
     let keys = HashMap::from([("alice".to_owned(), key.public())]);
@@ -508,8 +515,12 @@ fn an_unmodified_biscuit_authorizer_accepts_an_issued_token() {
     )
     .unwrap();
     let biscuit = Biscuit::from_base64(biscuit_part(delegated.as_str()), key.public()).unwrap();
-    let mut authorizer =
-        biscuit_auth::AuthorizerBuilder::new().code("time(2026-06-01T13:00:00Z); allow if true;").unwrap().build(&biscuit).unwrap();
+    let mut authorizer = biscuit_auth::AuthorizerBuilder::new()
+        .code("time(2026-06-01T13:00:00Z); allow if true;")
+        .unwrap()
+        .set_limits(limits)
+        .build(&biscuit)
+        .unwrap();
     assert!(authorizer.authorize().is_ok());
 }
 
