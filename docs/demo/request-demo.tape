@@ -11,7 +11,7 @@ Require python3
 Set Shell "bash"
 Set FontSize 15
 Set Width 1400
-Set Height 680
+Set Height 740
 Set Theme "Catppuccin Mocha"
 Set Padding 24
 Set Margin 12
