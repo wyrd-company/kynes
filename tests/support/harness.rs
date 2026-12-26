@@ -1,0 +1,298 @@
+//! The service under test: its router on a clock the test moves, with keys in memory and a database in a scratch directory. Every exchange a test makes is held to `docs/specifications/http-api.openapi.yml`.
+
+#![allow(dead_code)]
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use http_body_util::BodyExt;
+use kynes::config::secret::{Secret, SecretSource, SecretString};
+use kynes::server::auth::Sessions;
+use kynes::server::auth::clients::Clients;
+use kynes::server::custody::{Custody, Memory};
+use kynes::server::store::{FILE_NAME, Store};
+use kynes::server::{Service, router};
+use kynes::token::PublicKey;
+use reqwest::Url;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use time::OffsetDateTime;
+use time::macros::datetime;
+use tower::ServiceExt;
+
+use crate::support::OpenApi;
+
+pub const PUBLIC_URL: &str = "https://kynes.example.com";
+pub const COOKIE_KEY: &str = "a cookie key for the tests, at least 32 bytes";
+
+/// A service on a clock the test moves, with its keys in memory and its database in a scratch directory.
+pub struct Harness {
+    pub router: Router,
+    pub service: Arc<Service>,
+    pub custody: Arc<Memory>,
+    pub clock: Arc<Mutex<OffsetDateTime>>,
+    pub openapi: OpenApi,
+    pub state_dir: TempDir,
+}
+
+/// A response, already checked against the OpenAPI document.
+#[derive(Debug)]
+pub struct Answer {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub text: String,
+    pub body: Value,
+}
+
+impl Answer {
+    pub fn code(&self) -> &str {
+        self.body["code"].as_str().unwrap_or_default()
+    }
+}
+
+/// A signed-in operator's cookie.
+#[derive(Clone)]
+pub struct Session(pub String);
+
+/// The clients of the services under test, and the secret each has.
+pub const WORKSPACE: (&str, &str) = ("workspace", "the-workspace-client-secret-at-least-32-characters");
+pub const OTHER: (&str, &str) = ("other", "the-other-client-secret-of-at-least-32-characters");
+
+pub fn clients() -> Clients {
+    Clients::new([WORKSPACE, OTHER].map(|(name, secret)| (name.to_owned(), key_secret(secret))).into())
+}
+
+pub fn basic((name, secret): (&str, &str)) -> String {
+    format!("Basic {}", STANDARD.encode(format!("{name}:{secret}")))
+}
+
+pub fn key_secret(text: &str) -> Secret {
+    Secret { source: SecretSource::Value(SecretString::new(text.to_owned())), dir: Default::default() }
+}
+
+impl Harness {
+    pub fn new() -> Harness {
+        Harness::open(tempfile::tempdir().unwrap())
+    }
+
+    /// A service on the state in `state_dir`.
+    pub fn open(state_dir: TempDir) -> Harness {
+        let custody = Arc::new(Memory::new());
+        Harness { custody: custody.clone(), ..Harness::with_custody(state_dir, custody) }
+    }
+
+    /// A service on the state in `state_dir` that signs with `custody`.
+    pub fn with_custody(state_dir: TempDir, signer: Arc<dyn Custody>) -> Harness {
+        let store = Store::open(state_dir.path()).unwrap();
+        let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap());
+        let clock = Arc::new(Mutex::new(datetime!(2026-12-16 08:00 UTC)));
+        let read = clock.clone();
+        let service =
+            Arc::new(Service::new(store, signer, sessions).with_clients(clients()).with_clock(Arc::new(move || *read.lock().unwrap())));
+        let custody = Arc::new(Memory::new());
+        Harness { router: router(service.clone()), service, custody, clock, openapi: OpenApi::load(), state_dir }
+    }
+
+    /// The state directory, once this service has stopped.
+    pub fn stop(self) -> TempDir {
+        let Harness { router, service, state_dir, .. } = self;
+        drop((router, service));
+        state_dir
+    }
+
+    pub fn now(&self) -> OffsetDateTime {
+        *self.clock.lock().unwrap()
+    }
+
+    pub fn advance(&self, by: time::Duration) {
+        *self.clock.lock().unwrap() += by;
+    }
+
+    /// Acts as a signed-in operator, the way the sign-in callback starts a session.
+    pub async fn sign_in(&self, operator: &str) -> Session {
+        let set_cookie = self.service.sessions().start(operator, self.now()).await.unwrap();
+        Session(set_cookie.to_str().unwrap().split(';').next().unwrap().to_owned())
+    }
+
+    /// Sends a request as the web interface does: a changing request from the service's own origin with a JSON body.
+    pub async fn call(&self, method: Method, uri: &str, session: Option<&Session>, body: Option<Value>) -> Answer {
+        let mut request = Request::builder().method(method.clone()).uri(uri);
+        if let Some(Session(cookie)) = session {
+            request = request.header(header::COOKIE, cookie);
+        }
+        if method != Method::GET {
+            request = request.header(header::ORIGIN, PUBLIC_URL).header(header::CONTENT_TYPE, "application/json");
+        }
+        let body_text = body.as_ref().map(Value::to_string).unwrap_or_default();
+        self.send(request.body(Body::from(body_text)).unwrap(), body.as_ref()).await
+    }
+
+    pub async fn get(&self, uri: &str, session: Option<&Session>) -> Answer {
+        self.call(Method::GET, uri, session, None).await
+    }
+
+    pub async fn post(&self, uri: &str, session: &Session, body: Value) -> Answer {
+        self.call(Method::POST, uri, Some(session), Some(body)).await
+    }
+
+    /// Calls an agent endpoint with an `Authorization` header, as the command line does.
+    pub async fn agent_call(&self, method: Method, uri: &str, authorization: Option<&str>, body: Option<Value>) -> Answer {
+        let mut request = Request::builder().method(method).uri(uri).header(header::CONTENT_TYPE, "application/json");
+        if let Some(authorization) = authorization {
+            request = request.header(header::AUTHORIZATION, authorization);
+        }
+        let body_text = body.as_ref().map(Value::to_string).unwrap_or_default();
+        self.send(request.body(Body::from(body_text)).unwrap(), body.as_ref()).await
+    }
+
+    /// Submits a request for the token that `proposed` describes, from the client `workspace`.
+    pub async fn submit(&self, proposed: &Value) -> Answer {
+        self.agent_call(Method::POST, "/api/agent/requests", Some(&basic(WORKSPACE)), Some(submission(proposed))).await
+    }
+
+    /// Submits a request for the token that `proposed` describes, and returns what collects it.
+    pub async fn submit_to_collect(&self, proposed: &Value) -> Pickup {
+        let pickup = Pickup::new();
+        let submitted = self.submit_body(&pickup.submission(proposed)).await;
+        assert_eq!((submitted.status, &submitted.body["id"]), (StatusCode::CREATED, &json!(pickup.id())), "{}", submitted.text);
+        pickup
+    }
+
+    /// Submits exactly `body`, from the client `workspace`.
+    pub async fn submit_body(&self, body: &Value) -> Answer {
+        self.agent_call(Method::POST, "/api/agent/requests", Some(&basic(WORKSPACE)), Some(body.clone())).await
+    }
+
+    /// Collects what `pickup` is for, waiting for up to `wait` seconds, from the client `workspace`.
+    pub async fn collect(&self, pickup: &Pickup, wait: u64) -> Answer {
+        let body = json!({ "pickup-secret": pickup.secret, "wait-seconds": wait });
+        self.agent_call(Method::POST, &pickup.uri(), Some(&basic(WORKSPACE)), Some(body)).await
+    }
+
+    pub async fn approve(&self, pickup: &Pickup, session: &Session, content: &Value) -> Answer {
+        self.post(&format!("/api/requests/{}/approve", pickup.id()), session, content.clone()).await
+    }
+
+    pub async fn deny(&self, pickup: &Pickup, session: &Session) -> Answer {
+        self.call(Method::POST, &format!("/api/requests/{}/deny", pickup.id()), Some(session), None).await
+    }
+
+    /// Makes storing a token fail, or work again.
+    pub fn fail_storing(&self, fail: bool) {
+        let connection = rusqlite::Connection::open(self.state_dir.path().join(FILE_NAME)).unwrap();
+        let sql = if fail {
+            "CREATE TRIGGER fail_token_insert BEFORE INSERT ON tokens BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+        } else {
+            "DROP TRIGGER fail_token_insert;"
+        };
+        connection.execute_batch(sql).unwrap();
+    }
+
+    /// Sends any request and checks the exchange against the OpenAPI document.
+    pub async fn send(&self, request: Request<Body>, sent: Option<&Value>) -> Answer {
+        let (method, uri) = (request.method().clone(), request.uri().to_string());
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let (parts, body) = response.into_parts();
+        let bytes = body.collect().await.unwrap().to_bytes();
+        let content_type = parts.headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok());
+        if let Err(error) = self.openapi.check(method.as_str(), &uri, sent, parts.status.as_u16(), content_type, &bytes) {
+            panic!("the exchange differs from the OpenAPI document: {error}");
+        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        Answer { status: parts.status, headers: parts.headers, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null), text }
+    }
+
+    /// Signs `operator` in and creates their keypair.
+    pub async fn operator_with_keypair(&self, operator: &str) -> Session {
+        let session = self.sign_in(operator).await;
+        let created = self.call(Method::POST, "/api/key", Some(&session), None).await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.text);
+        session
+    }
+
+    /// Every row of every table in the database, as text.
+    pub fn database_text(&self) -> String {
+        let connection = rusqlite::Connection::open(self.state_dir.path().join(FILE_NAME)).unwrap();
+        let tables: Vec<String> = connection
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let mut text = String::new();
+        for table in tables {
+            let mut statement = connection.prepare(&format!("SELECT * FROM {table}")).unwrap();
+            let columns = statement.column_count();
+            let mut rows = statement.query([]).unwrap();
+            while let Some(row) = rows.next().unwrap() {
+                for column in 0..columns {
+                    let value: rusqlite::types::Value = row.get(column).unwrap();
+                    text.push_str(&format!("{value:?}\n"));
+                }
+            }
+        }
+        text
+    }
+}
+
+/// The token request of the issue's acceptance scenario.
+pub fn release_night(expires_at: &str) -> Value {
+    json!({
+        "label": "Kynes release night",
+        "subject": { "kind": "t3-thread", "id": "lead-thread" },
+        "operator-choice": { "delegable": true },
+        "grants": [
+            { "name": "merge", "value": "wyrd-company/kynes", "delegable": true },
+            { "name": "release", "value": "wyrd-company/kynes", "delegable": false }
+        ],
+        "directives": ["Do not merge until CI is green"],
+        "expires-at": expires_at
+    })
+}
+
+/// A token request as an agent submits it, with a pickup secret of its own.
+pub fn submission(proposed: &Value) -> Value {
+    Pickup::new().submission(proposed)
+}
+
+/// The pickup secret that a client makes for one request.
+pub struct Pickup {
+    pub secret: String,
+}
+
+impl Pickup {
+    pub fn new() -> Pickup {
+        static MADE: AtomicUsize = AtomicUsize::new(0);
+        Pickup { secret: format!("pickup-secret-{}", MADE.fetch_add(1, Ordering::SeqCst)) }
+    }
+
+    pub fn hash(&self) -> String {
+        let digest = ring::digest::digest(&ring::digest::SHA256, self.secret.as_bytes());
+        digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    pub fn id(&self) -> String {
+        self.hash()[..32].to_owned()
+    }
+
+    pub fn uri(&self) -> String {
+        format!("/api/agent/requests/{}/pickup", self.id())
+    }
+
+    pub fn submission(&self, proposed: &Value) -> Value {
+        let mut submission = proposed.clone();
+        submission["kind"] = json!("token");
+        submission["pickup-hash"] = json!(self.hash());
+        submission
+    }
+}
+
+pub fn public_key(text: &str) -> PublicKey {
+    text.parse().unwrap()
+}
