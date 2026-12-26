@@ -34,7 +34,7 @@ Open the template and click **Edit**. Saving adds a revision. Earlier revisions 
 
 ![The template release at revision 2, with what it holds, and a comparison of revisions 1 and 2 that shows a removed grant, an added one and a changed time to live.](assets/template-revisions.png)
 
-- To see what changed, choose any two revisions under **Compare revisions**.
+- To see what changed, choose any two revisions under **Compare revisions**. A difference that the eye would miss, such as a space at the end of a grant's value, is marked with its code point: `U+0020` is a space.
 - To go back to an earlier revision, click **Restore** beside it. The form opens with its content, which you can save as it is or change first, and shows above the save button what that changes in the current revision. This adds a revision too.
 
 When someone else saved a revision while you were editing, yours is not saved yet. The form shows what they changed and what your version changes in that. Change your version, save it as the next revision, or click **Drop my changes**. When the template was deleted meanwhile, you can save what you wrote as a new one.
