@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { CopyButton } from "@/components/copy-button";
 import { Field } from "@/components/field";
 import { PageHeading, Section } from "@/components/page";
+import { SteadyLabel } from "@/components/steady-label";
 import { SummaryRow } from "@/components/summary-row";
 import { TemplatePicker } from "@/components/template-picker";
 import {
@@ -394,8 +395,11 @@ export function TokenEditor({
             )}
             <div className="flex flex-wrap items-center gap-3">
               <Button type="submit" variant={current ? "outline" : "default"} disabled={preview.isPending}>
-                <FileTextIcon aria-hidden />
-                {preview.isPending ? "Previewing…" : current ? "Preview again" : "Preview"}
+                <SteadyLabel
+                  icon={<FileTextIcon aria-hidden />}
+                  labels={["Preview", "Preview again", "Previewing…"]}
+                  shown={preview.isPending ? "Previewing…" : current ? "Preview again" : "Preview"}
+                />
               </Button>
               {secondaryActions}
               <Button
@@ -446,8 +450,11 @@ export function TokenEditor({
           )}
           <div className="mt-4 flex flex-wrap items-center gap-3">
             <Button onClick={() => sign.mutate(current.request)} disabled={sign.isPending || locked || !hasKeypair}>
-              <PenLineIcon aria-hidden />
-              {sign.isPending ? "Signing…" : signLabel}
+              <SteadyLabel
+                icon={<PenLineIcon aria-hidden />}
+                labels={[signLabel, "Signing…"]}
+                shown={sign.isPending ? "Signing…" : signLabel}
+              />
             </Button>
             {!hasKeypair && (
               <p className="text-muted-foreground text-sm">

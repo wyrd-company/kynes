@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { BackLink } from "@/components/back-link";
 import { Field } from "@/components/field";
 import { PageHeading, Section } from "@/components/page";
+import { SteadyLabel } from "@/components/steady-label";
 import { RevisedBy, ScopeBadge, TermsDifference, TermsSummary } from "@/components/template-contents";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -156,7 +157,7 @@ function RevisionItem({ id, revision, isCurrent }: { id: string; revision: Templ
             aria-label={`${open ? "Hide" : "Show"} what revision ${number} holds`}
             onClick={() => setOpen(!open)}
           >
-            {open ? "Hide" : "Show"}
+            <SteadyLabel labels={["Show", "Hide"]} shown={open ? "Hide" : "Show"} />
           </Button>
           {!isCurrent && (
             <Button asChild variant="outline" size="sm">
@@ -256,8 +257,11 @@ function DeleteButton({ template, name }: { template: Template; name: string }) 
     <AlertDialog open={asking} onOpenChange={setAsking}>
       <AlertDialogTrigger asChild>
         <Button variant="outline" className="text-destructive" disabled={remove.isPending}>
-          <Trash2Icon aria-hidden />
-          {remove.isPending ? "Deleting…" : "Delete"}
+          <SteadyLabel
+            icon={<Trash2Icon aria-hidden />}
+            labels={["Delete", "Deleting…"]}
+            shown={remove.isPending ? "Deleting…" : "Delete"}
+          />
         </Button>
       </AlertDialogTrigger>
       <AlertDialogContent>

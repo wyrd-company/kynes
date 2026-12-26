@@ -4,6 +4,7 @@ import { type FocusEvent, type ReactNode, type RefObject, useId, useState } from
 import { toast } from "sonner";
 import { Field } from "@/components/field";
 import { Section } from "@/components/page";
+import { SteadyLabel } from "@/components/steady-label";
 import { SCOPE_MEANS, WHOEVER_SIGNS } from "@/components/template-contents";
 import { DurationChoice, Hidden, OperatorChoice, rowOrder, TermsRows, useFieldErrors } from "@/components/terms-fields";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -16,6 +17,8 @@ import { useMe } from "@/lib/queries";
 import { useStillHere } from "@/lib/still-here";
 import { type TemplateForm, templateErrorKey, templateErrors, templateName } from "@/lib/template-form";
 import { type Errors, sentence } from "@/lib/token-form";
+
+const SAVING = "Saving…";
 
 const SCOPES = [
   { value: "personal", label: "Personal" },
@@ -336,8 +339,11 @@ export function TemplateEditor({
           )}
           <div className="flex flex-wrap items-center gap-3">
             <Button type="submit" disabled={nothingToSave !== null}>
-              <SaveIcon aria-hidden />
-              {saving.isPending ? "Saving…" : saveLabel}
+              <SteadyLabel
+                icon={<SaveIcon aria-hidden />}
+                labels={[saveLabel, SAVING]}
+                shown={saving.isPending ? SAVING : saveLabel}
+              />
             </Button>
             {secondaryAction}
             {nothingToSave !== null ? (

@@ -1,6 +1,7 @@
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { SteadyLabel } from "@/components/steady-label";
 import { Button } from "@/components/ui/button";
 
 /** Copies `value` to the clipboard, and says so. `label` names what is copied, such as "token". */
@@ -36,8 +37,11 @@ export function CopyButton({
 
   return (
     <Button type="button" size="sm" variant={variant} className={className} onClick={copy}>
-      {copied ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
-      {copied ? "Copied" : `Copy ${label}`}
+      <SteadyLabel
+        icon={copied ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
+        labels={[`Copy ${label}`, "Copied"]}
+        shown={copied ? "Copied" : `Copy ${label}`}
+      />
     </Button>
   );
 }
