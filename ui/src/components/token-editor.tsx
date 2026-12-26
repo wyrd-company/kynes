@@ -7,6 +7,7 @@ import { CopyButton } from "@/components/copy-button";
 import { Field } from "@/components/field";
 import { PageHeading, Section } from "@/components/page";
 import { SetApart } from "@/components/set-apart";
+import { SourceMark } from "@/components/source-mark";
 import { SteadyLabel } from "@/components/steady-label";
 import { SummaryRow } from "@/components/summary-row";
 import { TemplatePicker } from "@/components/template-picker";
@@ -31,7 +32,6 @@ import {
   api,
   describeError,
   type ProposedToken,
-  type RequestTemplate,
   type SubjectKind,
   type Template,
   type TokenEntry,
@@ -88,7 +88,6 @@ export interface Previewed {
 
 export interface TokenEditorProps {
   initialForm: TokenForm;
-  requestTemplate?: RequestTemplate;
   /** What an earlier editor for the same token or request held, in place of the initial form. */
   draft?: TokenDraft;
   /** The template that fills the form in at first. */
@@ -138,7 +137,6 @@ function begin(initialForm: TokenForm, initialTemplate?: Template): TokenDraft {
 /** Shared token editor, Datalog preview, and signing flow used by New Token and Review Token Request. */
 export function TokenEditor({
   initialForm,
-  requestTemplate,
   draft,
   initialTemplate,
   offersTemplates = false,
@@ -175,15 +173,6 @@ export function TokenEditor({
     }
   }, [current, previewed]);
 
-  function source(...fields: string[]) {
-    if (!requestTemplate) return null;
-    return (
-      <p className="text-muted-foreground text-sm">
-        {fields.some((field) => requestTemplate.supplied.includes(field)) ? "From agent" : "From template"}
-      </p>
-    );
-  }
-
   function show(found: Errors) {
     const order = [
       "label",
@@ -197,8 +186,13 @@ export function TokenEditor({
     return fieldErrors.show(found, order);
   }
 
-  function update(change: Partial<TokenForm>) {
-    setForm((old) => ({ ...old, ...change }));
+  function update(change: Partial<TokenForm>, field: keyof NonNullable<TokenForm["source"]>) {
+    setForm((old) => {
+      if (!old.source) return { ...old, ...change };
+      const source = { ...old.source };
+      delete source[field];
+      return { ...old, ...change, source };
+    });
   }
 
   const left = (key: string, event: FocusEvent) => fieldErrors.left(key, event, localErrors(form, new Date()));
@@ -308,7 +302,11 @@ export function TokenEditor({
           <Section title="What it is for">
             <div className="grid max-w-3xl gap-5">
               <Field
-                label="Label"
+                label={
+                  <>
+                    Label <SourceMark source={form.source?.label} />
+                  </>
+                }
                 hint="Your name for the token, shown in your tokens and to every holder."
                 error={errors.label}
               >
@@ -320,23 +318,24 @@ export function TokenEditor({
                     autoComplete="off"
                     placeholder="Kynes release night"
                     onChange={(event) => {
-                      update({ label: event.target.value });
+                      update({ label: event.target.value }, "label");
                       fieldErrors.changing("label");
                     }}
                     onBlur={(event) => left("label", event)}
                   />
                 )}
               </Field>
-              {source("label")}
               <Hidden text={form.label} />
               <fieldset className="grid gap-4 sm:grid-cols-[14rem_1fr]">
-                <legend className="mb-2 text-sm font-medium">Subject</legend>
+                <legend className="mb-2 text-sm font-medium">
+                  Subject <SourceMark source={form.source?.subject} />
+                </legend>
                 <Field label="Kind" error={errors["subject.kind"]}>
                   {(control) => (
                     <Select
                       value={form.kind}
                       onValueChange={(kind) => {
-                        update({ kind: kind as SubjectKind });
+                        update({ kind: kind as SubjectKind }, "subject");
                         fieldErrors.changing("subject.kind", "subject.id");
                       }}
                     >
@@ -367,14 +366,13 @@ export function TokenEditor({
                       spellCheck={false}
                       className="font-mono"
                       onChange={(event) => {
-                        update(subjectFromInput(form.kind, event.target.value));
+                        update(subjectFromInput(form.kind, event.target.value), "subject");
                         fieldErrors.changing("subject.kind", "subject.id");
                       }}
                       onBlur={(event) => left("subject.id", event)}
                     />
                   )}
                 </Field>
-                {source("subject")}
                 <Hidden text={form.id} />
               </fieldset>
             </div>
@@ -389,12 +387,12 @@ export function TokenEditor({
               </p>
             }
           >
-            {initialForm.choice && source("operator-choice")}
             <OperatorChoice
               operator={me.data?.operator ?? "your handle"}
               form={form}
+              source={form.source?.choice}
               update={(change) => {
-                update(change);
+                update(change, "choice");
                 fieldErrors.changing("operator-choice");
               }}
               error={errors["operator-choice"]}
@@ -411,11 +409,10 @@ export function TokenEditor({
           </Section>
 
           <Section title="How long it lasts">
-            {source("expires-at", "lifetime-seconds")}
             <TimeToLive
               form={form}
               update={(change) => {
-                update(change);
+                update(change, "lifetime");
                 fieldErrors.changing("expires-at");
               }}
               now={now}
@@ -533,7 +530,11 @@ function TimeToLive({
   const byDate = form.ttl === "date";
   return (
     <DurationChoice
-      legend="Time to live"
+      legend={
+        <>
+          Time to live <SourceMark source={form.source?.lifetime} />
+        </>
+      }
       value={form.ttl}
       other={form.otherDuration}
       others={[
@@ -586,26 +587,36 @@ function TimeToLive({
 
 export function PreviewSummary({ request, operator }: { request: ProposedToken; operator: string }) {
   const [expires, lifetime] = [request["expires-at"], request["lifetime-seconds"]];
+  const supplied = request.template ? new Set(request.template.supplied) : undefined;
+  const agent = (...fields: string[]) =>
+    fields.some((field) => supplied?.has(field)) ? <SourceMark source="agent" /> : null;
   return (
     <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-[8rem_1fr]">
       <SummaryRow term="Label">
-        <VisibleText text={request.label} />
+        <VisibleText text={request.label} /> {agent("label")}
       </SummaryRow>
       <SummaryRow term="Subject">
-        {subjectKindLabel(request.subject.kind)}: <VisibleText text={request.subject.id} className="font-mono" />
+        {subjectKindLabel(request.subject.kind)}: <VisibleText text={request.subject.id} className="font-mono" />{" "}
+        {agent("subject")}
       </SummaryRow>
       <SummaryRow term="Grants">
-        <GrantList operator={operator} choice={request["operator-choice"] ?? null} grants={request.grants ?? []} />
+        <GrantList
+          operator={operator}
+          choice={request["operator-choice"] ?? null}
+          grants={request.grants ?? []}
+          supplied={supplied}
+        />
       </SummaryRow>
       {(request.directives ?? []).length > 0 && (
         <SummaryRow term="Directives">
-          <DirectiveList directives={request.directives ?? []} />
+          <DirectiveList directives={request.directives ?? []} supplied={supplied} />
         </SummaryRow>
       )}
       <SummaryRow term="Expires">
         {expires && formatDateTime(expires)}
         {expires && lifetime ? ", " : ""}
-        {lifetime ? `${formatDuration(lifetime)} from signing` : !expires && "Never"}
+        {lifetime ? `${formatDuration(lifetime)} from signing` : !expires && "Never"}{" "}
+        {agent("expires-at", "lifetime-seconds")}
       </SummaryRow>
     </dl>
   );

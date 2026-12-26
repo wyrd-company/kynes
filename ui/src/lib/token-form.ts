@@ -4,7 +4,11 @@ import type { ProposedToken, SubjectKind, Terms, TokenRequest } from "@/lib/api"
 import { SUBJECT_KINDS } from "@/lib/terms";
 import { DEFAULT_DURATION, DURATIONS, expiryFor, type Ttl, toLocalInput, toWire } from "@/lib/time";
 
-export type Row = { source?: "agent" | "template" | "value" } & (
+export type TermSource = "agent" | "template";
+type RowSources = Partial<Record<"name" | "value" | "delegable" | "text", TermSource>>;
+type TokenSources = Partial<Record<"label" | "subject" | "choice" | "lifetime", TermSource>>;
+
+export type Row = { source?: RowSources } & (
   | {
       key: string;
       type: "grant";
@@ -26,6 +30,7 @@ export interface TermsForm {
 }
 
 export interface TokenForm extends TermsForm {
+  source?: TokenSources;
   kind: SubjectKind;
   id: string;
   ttl: Ttl;
@@ -109,17 +114,32 @@ export function formFromRequest(request: ProposedToken): TokenForm {
   const parsedExpiry = expiresAt ? new Date(expiresAt) : null;
   const validExpiry = parsedExpiry && !Number.isNaN(parsedExpiry.getTime()) ? parsedExpiry : null;
   const terms = termsForm(request);
+  const source: TokenSources = { subject: "agent" };
   if (request.template) {
     const supplied = new Set(request.template.supplied);
+    const from = (field: string): TermSource => (supplied.has(field) ? "agent" : "template");
+    source.label = from("label");
+    if (request["operator-choice"]) source.choice = from("operator-choice");
+    source.lifetime = from(expiresAt ? "expires-at" : "lifetime-seconds");
     let grant = 0;
     let directive = 0;
     for (const row of terms.rows) {
-      const path = row.type === "grant" ? `grants[${grant++}]` : `directives[${directive++}]`;
-      row.source = supplied.has(path) ? "agent" : supplied.has(`${path}.value`) ? "value" : "template";
+      if (row.type === "grant") {
+        const path = `grants[${grant++}]`;
+        const whole = from(path);
+        row.source = {
+          name: whole,
+          value: row.leftBlank ? undefined : supplied.has(`${path}.value`) ? "agent" : whole,
+          delegable: whole,
+        };
+      } else {
+        row.source = { text: from(`directives[${directive++}]`) };
+      }
     }
   }
   return {
     ...terms,
+    source,
     kind: request.subject.kind,
     id: request.subject.id,
     ttl: request["lifetime-seconds"] ?? (validExpiry ? "date" : "none"),

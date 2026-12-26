@@ -66,7 +66,7 @@ export function formFromTokenForm(form: TokenForm): TemplateForm {
     label,
     choice,
     choiceDelegable,
-    rows,
+    rows: rows.map(({ source: _source, ...row }) => row),
     lifetime: ttl === "date" ? null : ttl,
     otherLifetime: form.otherDuration,
   };

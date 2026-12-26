@@ -580,13 +580,15 @@ test("a long name, a long label and hidden characters fit and show", async () =>
   await call(page, "DELETE", `/api/templates/${id}`);
 });
 
-test("a personal template request shows each source and requires the remaining blank before signing", async ({
+test("a long personal template request ties sources to their fields through editing, saving and deciding", async ({
   request,
 }) => {
   const page = carol.page;
+  const name = `agent-release-${"long".repeat(17)}`;
+  const sourceText = `Started from carol/${name}, revision 1.`;
   const id = await createTemplate(
     page,
-    "agent-release",
+    name,
     {
       grants: [
         { name: "merge", value: null, delegable: false },
@@ -596,7 +598,7 @@ test("a personal template request shows each source and requires the remaining b
     "personal",
   );
   const receipt = await submitRequest(request, origin, {
-    template: "carol/agent-release",
+    template: `carol/${name}`,
     subject: { kind: "t3-thread", id: "release-agent" },
     grants: [
       { name: "merge", value: "wyrd-company/kynes\u200b", delegable: true },
@@ -609,33 +611,84 @@ test("a personal template request shows each source and requires the remaining b
   await dave.page.goto(url);
   await expect(dave.page.getByText("Token request not found")).toBeVisible();
   await page.goto(url);
-  await expect(page.getByText("Started from carol/agent-release, revision 1.")).toBeVisible();
+  await expect(page.getByText(sourceText)).toBeVisible();
   await expect(page.getByText(/agent can collect the token and read the terms you signed/)).toBeVisible();
+  await expect(page.getByLabel("Label From template", { exact: true })).toHaveValue("Kynes release");
+  await expect(page.getByRole("group", { name: "Subject From agent", exact: true }).getByLabel("Id")).toHaveValue(
+    "release-agent",
+  );
+  await expect(page.getByRole("group", { name: "Operator choice From template", exact: true })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Time to live From template", exact: true })).toBeVisible();
   const filled = page.getByRole("group", { name: "Grant 1" });
-  await expect(filled.getByText("Value from agent. Name and delegability from template.")).toBeVisible();
-  await expect(filled.getByLabel("Delegable")).not.toBeChecked();
+  const suppliedValue = filled.getByLabel("Value From agent", { exact: true });
+  await expect(suppliedValue).toHaveValue("wyrd-company/kynes\u200b");
+  await expect(filled.getByText("From agent", { exact: true })).toHaveCSS("font-weight", "600");
+  await expect(filled.getByText("From agent", { exact: true })).toHaveCSS("border-top-style", "solid");
+  await expect(filled.getByLabel("Name From template", { exact: true })).toHaveValue("merge");
+  await expect(filled.getByLabel("Delegable From template", { exact: true })).not.toBeChecked();
   await expect(marks(filled, "U+200B")).toBeVisible();
   const blank = page.getByRole("group", { name: "Grant 2" });
-  await expect(blank.getByText("From template", { exact: true })).toBeVisible();
-  await expect(blank.getByLabel("Value")).toHaveValue("");
-  await expect(blank.getByLabel("Value")).toHaveAttribute("required", "");
-  await expect(page.getByRole("group", { name: "Grant 3" }).getByText("From agent")).toBeVisible();
-  await expect(page.getByRole("group", { name: "Directive 1" }).getByText("From template")).toBeVisible();
-  await expect(page.getByRole("group", { name: "Directive 2" }).getByText("From agent")).toBeVisible();
+  const requiredValue = blank.getByLabel("Value (required)", { exact: true });
+  await expect(requiredValue).toHaveValue("");
+  await expect(requiredValue).toHaveAttribute("required", "");
+  await expect(page.getByRole("group", { name: "Grant 3" }).getByLabel("Name From agent")).toHaveValue("report");
+  await expect(page.getByRole("group", { name: "Directive 1" }).getByLabel("Text From template")).toBeVisible();
+  await expect(page.getByRole("group", { name: "Directive 2" }).getByLabel("Text From agent")).toBeVisible();
+  await fitsAPhone(page);
   await checkView(page, "agent-template-request");
 
+  await page.getByRole("button", { name: "Save as template" }).click();
+  await expect(heading(page, "Save as template")).toBeVisible();
+  await expect(page.getByText(/^(From agent|From template)$/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Back to the request" }).click();
+  await expect(suppliedValue).toBeVisible();
+
+  await suppliedValue.fill("wyrd-company/public");
+  await expect(suppliedValue).toHaveCount(0);
+  await expect(filled.getByLabel("Value", { exact: true })).toHaveValue("wyrd-company/public");
+  await expect(filled.getByLabel("Name From template", { exact: true })).toHaveValue("merge");
+  await page.getByLabel("Label From template").fill("Release amended by Carol");
+  await expect(page.getByLabel("Label From template")).toHaveCount(0);
+  await page.getByRole("group", { name: "Subject From agent" }).getByLabel("Id").fill("release-operator");
+  await expect(page.getByRole("group", { name: "Subject From agent" })).toHaveCount(0);
+  await filled.getByLabel("Delegable From template").check();
+  await expect(filled.getByLabel("Delegable From template")).toHaveCount(0);
+  await page
+    .getByRole("group", { name: "Time to live From template", exact: true })
+    .getByRole("radio", { name: "1 hour", exact: true })
+    .check();
+  await expect(page.getByRole("group", { name: "Time to live From template", exact: true })).toHaveCount(0);
+  const directive = page.getByRole("group", { name: "Directive 2" });
+  await directive.getByLabel("Text From agent").fill("Notify after deployment");
+  await expect(directive.getByLabel("Text From agent")).toHaveCount(0);
+
   await page.getByRole("button", { name: "Preview", exact: true }).click();
-  await expect(blank.getByLabel("Value")).toBeFocused();
+  await expect(requiredValue).toBeFocused();
   await expect(page.getByRole("button", { name: "Approve and sign token" })).toHaveCount(0);
   await blank.getByLabel("Name").fill("");
   await page.getByRole("button", { name: "Preview", exact: true }).click();
   await expect(blank.getByLabel("Name")).toBeFocused();
   await blank.getByLabel("Name").fill("release");
   await call(page, "DELETE", `/api/templates/${id}`);
-  await blank.getByLabel("Value").fill("wyrd-company/kynes");
+  await requiredValue.fill("wyrd-company/kynes");
   await page.getByRole("button", { name: "Preview", exact: true }).press("Enter");
   await expect(page.getByRole("heading", { name: "Preview", exact: true })).toBeFocused();
   await expect(page.getByTestId("preview")).toContainText('grant("release", "wyrd-company/kynes")');
-  await page.getByRole("button", { name: "Approve and sign token" }).click();
+  const original = page
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: "Original request", exact: true }) });
+  await page.request.get("/dev/storing?works=false");
+  try {
+    await page.getByRole("button", { name: "Approve and sign token" }).click();
+    await expect(page.getByText("The token is signed but not stored")).toBeVisible();
+    await expect(original.getByText(sourceText)).toBeVisible();
+    await expect(original.getByText("Value from agent", { exact: true })).toBeVisible();
+  } finally {
+    await page.request.get("/dev/storing?works=true");
+  }
+  await page.getByRole("button", { name: "Store the token" }).click();
   await expect(heading(page, "Token signed")).toBeVisible();
+  await page.goto(url);
+  await expect(original.getByText(sourceText)).toBeVisible();
+  await expect(original.getByText("Value from agent", { exact: true })).toBeVisible();
 });
