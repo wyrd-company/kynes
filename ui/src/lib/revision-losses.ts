@@ -39,7 +39,6 @@ function listLosses<Item>(
   found: (index: number, change: ListChange<Item>) => void,
 ) {
   const history = revisions.map((revision) => occurrences(list(revision), identify));
-  const basis = history[0];
   const latest = history[history.length - 1];
   const approval = occurrences(list(draft), identify);
   const changes = new Map<number, ListChange<Item>>();
@@ -49,11 +48,14 @@ function listLosses<Item>(
     return current;
   }
   for (const [key, { item }] of latest) {
-    if (!basis.has(key) && !approval.has(key))
-      at(lastChange(history, (version) => version.has(key))).removed.push(item);
+    if (approval.has(key)) continue;
+    const introduced = lastChange(history, (version) => version.has(key));
+    if (introduced > 0) at(introduced).removed.push(item);
   }
   for (const [key, { item }] of approval) {
-    if (basis.has(key) && !latest.has(key)) at(lastChange(history, (version) => !version.has(key))).added.push(item);
+    if (latest.has(key)) continue;
+    const removed = lastChange(history, (version) => !version.has(key));
+    if (removed > 0) at(removed).added.push(item);
   }
 
   // A move is lost only when approval reverses the same pair that a newer revision moved.
@@ -61,13 +63,14 @@ function listLosses<Item>(
   const moved = new Map<number, Set<string>>();
   for (const [index, left] of shared.entries()) {
     for (const right of shared.slice(index + 1)) {
-      const inLatestOrder = (version: typeof basis) => {
+      const inLatestOrder = (version: typeof latest) => {
         const a = version.get(left);
         const b = version.get(right);
         return a !== undefined && b !== undefined && a.position < b.position;
       };
-      if (inLatestOrder(basis) || inLatestOrder(approval)) continue;
+      if (inLatestOrder(approval)) continue;
       const author = lastChange(history, inLatestOrder);
+      if (author === 0) continue;
       const keys = moved.get(author) ?? new Set<string>();
       keys.add(left);
       keys.add(right);
@@ -104,9 +107,9 @@ export function revisionLosses(revisions: TemplateRevision[], draft: Terms) {
     const history = revisions.map(display);
     const latest = history[history.length - 1];
     const proposed = display(draft);
-    if (history[0] !== latest && proposed !== latest) {
-      changes[lastChange(history, (value) => value === latest)].terms.push({ part, before: latest, after: proposed });
-    }
+    if (proposed === latest) continue;
+    const introduced = lastChange(history, (value) => value === latest);
+    if (introduced > 0) changes[introduced].terms.push({ part, before: latest, after: proposed });
   }
   return changes.filter(({ terms }) => terms.length > 0).reverse();
 }

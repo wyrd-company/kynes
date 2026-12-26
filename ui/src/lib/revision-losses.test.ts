@@ -61,6 +61,22 @@ describe("what an approval would undo", () => {
     expect(revisionLosses([first, latest], draft)).toEqual([]);
   });
 
+  it("credits a newer revision that restored an earlier value", () => {
+    const first = revision(1, "alice", { directives: ["Check backups."] });
+    const second = revision(2, "bob", { label: "Nightly", directives: [] });
+    const latest = revision(3, "charlie", { directives: first.directives });
+    const draft = { ...original, label: "New label" };
+    expect(revisionLosses([first, second, latest], draft)).toEqual([
+      {
+        revision: latest,
+        terms: [
+          { part: "Directives", directives: { removed: ["Check backups."], added: [], reordered: null } },
+          { part: "Label", before: "Release", after: "New label" },
+        ],
+      },
+    ]);
+  });
+
   it("warns only about the ordering that approval would undo", () => {
     const first = revision(1, "alice", { directives: ["One", "Two", "Three", "Four"] });
     const latest = revision(2, "bob", { directives: ["Two", "One", "Three", "Four"] });
