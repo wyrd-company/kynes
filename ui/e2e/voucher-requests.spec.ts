@@ -813,6 +813,7 @@ for (const kind of ["token", "voucher"] as const) {
         await expect(name).toHaveValue(templateName);
         await expect(scope).toBeChecked();
         await expect(warning).toBeVisible();
+        await expect(warning.locator("[data-slot=alert-title]")).toHaveCSS("-webkit-line-clamp", "none");
         await checked(page, `template-reopening-${suffix}-newer-terms`);
         await label.fill("Terms edited since reopening");
         await restore.click();

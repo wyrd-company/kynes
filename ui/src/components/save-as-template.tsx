@@ -149,7 +149,7 @@ function TemplateDraftEditor({
         return (
           <Alert ref={notice} tabIndex={-1} variant={alternative.action === "restore" ? "warning" : "info"}>
             <CircleAlertIcon aria-hidden />
-            <AlertTitle>{DRAFT_NOTICE[alternative.action]}</AlertTitle>
+            <AlertTitle className="line-clamp-none">{DRAFT_NOTICE[alternative.action]}</AlertTitle>
             <AlertDescription>
               <Button
                 type="button"
