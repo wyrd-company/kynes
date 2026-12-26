@@ -657,32 +657,35 @@ fn receipt(service: &Service, status: StatusCode, record: &RequestRecord) -> Res
     (status, Json(body)).into_response()
 }
 
-/// Answers a submission whose request `known` is stored already: the same one with that request once no attempt to sign its token is running, and any other with a conflict. A token that was signed and could not be stored is stored now.
-async fn submitted_again(service: &Arc<Service>, known: RequestRecord, submission_hash: &str) -> Result<Response, ApiError> {
-    if known.submission_hash.as_deref() != Some(submission_hash) {
+/// Answers a submission whose request is stored already, as `record` was read: the same one with that request once no attempt to sign its token is running, and any other with a conflict. A token that was signed and could not be stored is stored now.
+async fn submitted_again(service: &Arc<Service>, mut record: RequestRecord, submission_hash: &str) -> Result<Response, ApiError> {
+    if record.submission_hash.as_deref() != Some(submission_hash) {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "pickup-hash-in-use",
             "Another request has this pickup-hash. Generate a new pickup secret, and submit again with its hash.",
         ));
     }
-    let id = known.id;
+    let id = record.id.clone();
     let mut progress = service.progress();
+    let mut nothing_ran = false;
     loop {
-        // Asked before the request is read, so that an attempt that ends in between shows in what is read.
-        let attempted = service.is_attempted(&id);
-        let record = service.store().submitted_request(&id).await?.ok_or_else(no_request)?;
         if record.status != RequestStatus::Issuing {
             return Ok(receipt(service, StatusCode::OK, &record));
         }
         if let Some((unstored, attempt)) = service.take_unstored(&id, |_| true) {
             store_held(attempt, unstored).await?;
-        } else if attempted || service.is_attempted(&id) {
+        } else if service.is_attempted(&id) {
+            nothing_ran = false;
             progress.changed().await.map_err(|error| ApiError::internal(format!("Waiting for the token failed: {error}.")))?;
-        } else {
+        } else if nothing_ran {
             // Signing failed and its claim could not be undone, so there is nothing to wait for before the next start.
             return Err(StoreError(format!("the request {id} stays claimed until the next start, which interrupts it")).into());
+        } else {
+            // The attempt may have ended after the request was read. Only what is read from here on says what it left.
+            nothing_ran = true;
         }
+        record = service.store().submitted_request(&id).await?.ok_or_else(no_request)?;
     }
 }
 
@@ -1098,4 +1101,59 @@ async fn set_grant_names(
     }
     service.store().set_grant_names(body.names.clone()).await?;
     Ok(Json(json!({ "names": body.names })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::secret::{Secret, SecretSource, SecretString};
+    use crate::server::auth::Sessions;
+    use crate::server::custody::Memory;
+    use crate::server::store::Store;
+
+    /// The request was read while its token was being signed, and by the time that is looked at the attempt has ended.
+    #[tokio::test]
+    async fn a_submission_sent_again_is_answered_by_how_the_request_stands_and_not_by_how_it_was_read() {
+        let state_dir = tempfile::tempdir().unwrap();
+        let key = SecretSource::Value(SecretString::new("a cookie key for the tests, at least 32 bytes".to_owned()));
+        let sessions = Sessions::new(Secret { source: key, dir: Default::default() }, &"https://kynes.example.com".parse().unwrap());
+        let service = Arc::new(Service::new(Store::open(state_dir.path()).unwrap(), Arc::new(Memory::new()), sessions));
+        let public_key = service.custody().create("alice").await.unwrap().to_string();
+        service.store().add_operator(OperatorRecord { handle: "alice".to_owned(), public_key, created: 1 }).await.unwrap();
+        for (id, ends) in [("signed", true), ("stranded", false)] {
+            let pending = RequestRecord {
+                id: id.to_owned(),
+                kind: RequestKind::Token,
+                status: RequestStatus::Pending,
+                client: None,
+                request: "{}".to_owned(),
+                pickup_hash: None,
+                submission_hash: Some("the submission".to_owned()),
+                created: 1,
+                decided_by: None,
+                decided_at: None,
+                token_id: None,
+                final_request: None,
+            };
+            service.store().add_request(pending).await.unwrap();
+            assert_eq!(service.store().claim_request(id, "alice", 2, "{}").await.unwrap(), ClaimOutcome::Claimed);
+            let read = service.store().submitted_request(id).await.unwrap().unwrap();
+            assert_eq!(read.status, RequestStatus::Issuing);
+            if ends {
+                let subject = Identity::new(Kind::Other, "x").unwrap();
+                let label = "x".to_owned();
+                let request =
+                    TokenRequest { label, subject, operator_choice: None, grants: Vec::new(), directives: Vec::new(), expires: None };
+                let attempt = service.attempt(id);
+                issue_token(&service, id, "a-token".to_owned(), "alice", request, "{}".to_owned(), service.now()).await.unwrap();
+                drop(attempt);
+            }
+            let answer = submitted_again(&service, read, "the submission").await;
+            match (ends, answer) {
+                (true, Ok(answer)) => assert_eq!(answer.status(), StatusCode::OK),
+                (false, Err(error)) => assert_eq!(error.code(), "storage-unavailable"),
+                (_, answer) => panic!("{id}: {answer:?}"),
+            }
+        }
+    }
 }
