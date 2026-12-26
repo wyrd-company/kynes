@@ -306,6 +306,53 @@ test("coming back from saving a template leaves the request as it was reviewed",
   await call(page, "POST", `/api/requests/${id}/deny`);
 });
 
+test("coming back from saving a template leaves what was said about the token as it was", async () => {
+  const { page } = grace;
+  const name = unique("gone");
+  const id = await createTemplate(page, name);
+  await page.goto("/tokens/new");
+  await page.getByLabel("Label").fill("My own draft");
+  await page.getByLabel("Id").fill("x");
+  const thereAndBack = async () => {
+    await page.getByRole("button", { name: "Save as template" }).click();
+    await expect(heading(page, "Save as template")).toBeVisible();
+    await page.getByRole("button", { name: "Back to the token" }).click();
+    await expect(heading(page, "New token")).toBeVisible();
+  };
+
+  // The template is deleted while it is in the list.
+  await page.getByRole("combobox", { name: "Start from a template" }).click();
+  await call(heidi.page, "DELETE", `/api/templates/${id}`);
+  await page.getByRole("option", { name, exact: true }).click();
+  const gone = page.getByText("That template has been deleted. Your form is as it was.");
+  await expect(gone).toBeVisible();
+  await thereAndBack();
+  await expect(gone).toBeVisible();
+
+  // The preview fails, and later the signing.
+  const refuse = (url: RegExp, message: string) =>
+    page.route(url, (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({ status: 503, json: { code: "custody-unavailable", message } })
+        : route.continue(),
+    );
+  await refuse(/\/api\/tokens\/preview$/, "Not now.");
+  await page.getByRole("button", { name: "Preview" }).click();
+  await expect(page.getByText("The token was not previewed")).toBeVisible();
+  await thereAndBack();
+  await expect(page.getByText("The token was not previewed")).toBeVisible();
+  await page.unroute(/\/api\/tokens\/preview$/);
+  await page.getByRole("button", { name: "Preview" }).click();
+  await refuse(/\/api\/tokens$/, "Not now.");
+  await page.getByRole("button", { name: "Sign token" }).click();
+  const reason = page.getByText(/Kynes cannot reach its key store/);
+  await expect(page.getByText("The token was not signed")).toBeVisible();
+  await expect(reason).toBeVisible();
+  await thereAndBack();
+  await expect(page.getByText("The token was not signed")).toBeVisible();
+  await expect(reason).toBeVisible();
+});
+
 // Buttons stay where they are.
 
 const width = async (button: Locator) => (await button.boundingBox())?.width;
