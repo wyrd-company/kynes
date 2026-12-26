@@ -1,4 +1,4 @@
-//! `kynes request`: submits a token request to the Kynes service for an operator to review, edit, approve or deny.
+//! `kynes request`: submits a token request to the Kynes service, for an operator to review, edit, approve or deny, or for a voucher to approve at once.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -12,13 +12,16 @@ use time::format_description::well_known::Rfc3339;
 use super::agent::AgentArgs;
 use super::holder::{self, Stop, usage};
 use super::pickup::{self, WaitArgs};
+use super::voucher::{Voucher, VoucherSource};
 use crate::identity::{self, Identity};
 use crate::token::{self, Grant, LABEL_MAX, OPERATOR_GRANT};
 
 #[derive(Debug, Args)]
 pub struct RequestArgs {
-    /// Short name explaining what the token is for (at most 200 characters). Required unless a template is named.
-    #[arg(long, value_name = "TEXT", required_unless_present = "template", value_parser = NonEmptyStringValueParser::new())]
+    #[command(flatten)]
+    pub voucher: VoucherSource,
+    /// Short name for the requested token explaining what it is for (at most 200 characters). Required without a template or a voucher, and an error with a voucher, which states it.
+    #[arg(long, value_name = "TEXT", value_parser = NonEmptyStringValueParser::new())]
     pub label: Option<String>,
     /// Start from a team template (NAME) or a personal template (OPERATOR/NAME).
     #[arg(long, value_name = "NAME")]
@@ -32,19 +35,22 @@ pub struct RequestArgs {
     /// Ask for the operator choice grant (`operator=<handle>`) as delegable; implies --operator-choice.
     #[arg(long)]
     pub operator_choice_delegable: bool,
-    /// Ask for a non-delegable grant, written <name>=<value>. May repeat.
+    /// Ask for a non-delegable grant, written <name>=<value>. May repeat. With a voucher, the token holds what the grant and operator choice flags name and nothing else, or without any of them all that the voucher does.
     #[arg(long, value_name = "NAME=VALUE")]
     pub grant: Vec<Grant>,
     /// Ask for a delegable grant, written <name>=<value>. May repeat.
     #[arg(long, value_name = "NAME=VALUE")]
     pub delegable_grant: Vec<Grant>,
-    /// Suggest a directive that binds every holder. May repeat.
+    /// Ask for a token with none of the voucher's grants. Needs a voucher.
+    #[arg(long, conflicts_with_all = ["grant", "delegable_grant", "operator_choice", "operator_choice_delegable"])]
+    pub no_grants: bool,
+    /// Suggest a directive that binds every holder. May repeat. An error with a voucher, which states its own.
     #[arg(long, value_name = "TEXT", value_parser = NonEmptyStringValueParser::new())]
     pub directive: Vec<String>,
-    /// Request a token that lasts this long, counted from when it is signed, such as 90m, 2h or 1d.
+    /// Request a token that lasts this long, counted from when it is signed, such as 90m, 2h or 1d. With a voucher, no longer than its tokens last.
     #[arg(long, value_name = "DURATION", value_parser = holder::parse_ttl, conflicts_with = "expires_at")]
     pub ttl: Option<Duration>,
-    /// Request an expiry at this RFC 3339 timestamp, such as 2026-12-25T08:00:00Z.
+    /// Request an expiry at this RFC 3339 timestamp, such as 2026-12-25T08:00:00Z. With a voucher, no later than its tokens expire.
     #[arg(long, value_name = "TIME", value_parser = parse_rfc3339, conflicts_with = "ttl")]
     pub expires_at: Option<OffsetDateTime>,
     #[command(flatten)]
@@ -60,6 +66,29 @@ fn parse_rfc3339(text: &str) -> Result<OffsetDateTime, String> {
     OffsetDateTime::parse(text, &Rfc3339).map_err(|_| format!("{text:?} is not an RFC 3339 timestamp such as 2026-12-25T08:00:00Z"))
 }
 
+/// Checks the flags that depend on whether a voucher is presented. It may come from a variable that an earlier command left behind, so the message says where from.
+fn check_flags(args: &RequestArgs, voucher: Option<&Voucher>) -> Result<(), Stop> {
+    let given = [("--label", args.label.is_some()), ("--directive", !args.directive.is_empty())];
+    match (voucher, &args.label) {
+        (Some(Voucher { source, .. }), _) => match given.iter().find(|(_, given)| *given) {
+            Some((flag, _)) => Err(usage(format_args!(
+                "{flag} cannot be given with a voucher, which states it for every token, and {source} gives one: leave out {flag}, or \
+                 the voucher to ask an operator instead"
+            ))),
+            None => Ok(()),
+        },
+        (None, _) if args.no_grants => Err(usage("--no-grants is for a request that presents a voucher: without one, name no grant")),
+        (None, None) if args.template.is_some() => Ok(()),
+        (None, None) => Err(usage(
+            "say what the token is for with --label or --template, or present a voucher with --voucher-file, --voucher-stdin or KYNES_VOUCHER",
+        )),
+        (None, Some(label)) if label.chars().count() > LABEL_MAX => {
+            Err(usage(format_args!("the label is longer than {LABEL_MAX} characters")))
+        }
+        (None, Some(_)) => Ok(()),
+    }
+}
+
 /// `kynes request`.
 pub async fn run(args: RequestArgs) -> u8 {
     match run_inner(args).await {
@@ -68,14 +97,13 @@ pub async fn run(args: RequestArgs) -> u8 {
 }
 
 async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
+    let voucher = args.voucher.read()?;
+    check_flags(&args, voucher.as_ref())?;
     if let Some(template) = &args.template {
         let (owner, name) = template.split_once('/').map_or((None, template.as_str()), |(owner, name)| (Some(owner), name));
         if !token::is_grant_name(name) || owner.is_some_and(|owner| !token::is_handle(owner)) {
             return Err(usage("give a template name, or operator/name for a personal template"));
         }
-    }
-    if args.label.as_ref().is_some_and(|label| label.chars().count() > LABEL_MAX) {
-        return Err(usage(format_args!("the label is longer than {LABEL_MAX} characters")));
     }
     let env = holder::environment();
     let subject = match args.subject {
@@ -138,17 +166,21 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
         None
     };
 
-    let content = [
-        ("subject", json!({ "kind": subject.kind().as_str(), "id": subject.id() })),
-        ("operator-choice", json!(operator_choice)),
-        ("grants", json!(grants)),
-        ("directives", json!(args.directive)),
-        ("expires-at", json!(expires_at)),
-    ];
+    let names_grants = !grants.is_empty() || operator_choice.is_some() || args.no_grants;
+    let mut content = vec![("subject", json!({ "kind": subject.kind().as_str(), "id": subject.id() })), ("expires-at", json!(expires_at))];
+    if let Some(voucher) = &voucher {
+        content.push(("voucher", json!(voucher.text.expose())));
+    } else {
+        content.push(("directives", json!(args.directive)));
+        content.extend(args.label.map(|label| ("label", json!(label))));
+        content.extend(args.template.map(|template| ("template", json!(template))));
+    }
+    // To a voucher, either field says that the token is to hold what the two name and nothing else.
+    if voucher.is_none() || names_grants {
+        content.extend([("operator-choice", json!(operator_choice)), ("grants", json!(grants))]);
+    }
     // Without a time to live the field is left out, because a service that has no lifetimes yet refuses it.
-    let lifetime = args.ttl.map(|ttl| ("lifetime-seconds", json!(ttl.as_secs())));
-    let label = args.label.map(|label| ("label", json!(label)));
-    let template = args.template.map(|template| ("template", json!(template)));
-    let content = content.into_iter().chain(lifetime).chain(label).chain(template).map(|(name, value)| (name.to_owned(), value)).collect();
+    content.extend(args.ttl.map(|ttl| ("lifetime-seconds", json!(ttl.as_secs()))));
+    let content = content.into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
     Ok(pickup::submit("token", content, &args.agent, &args.wait, args.json).await)
 }

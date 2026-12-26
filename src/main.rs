@@ -3,7 +3,7 @@ use kynes::cli::{self, Cli, Command};
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let code = match Cli::parse().command {
+    let code = match Cli::try_parse().unwrap_or_else(|error| cli::voucher::refuse(error)).command {
         Command::Serve(args) => cli::serve::run(args).await,
         Command::Health(args) => cli::health::run(args).await,
         Command::Config { command } => cli::config::run(command),

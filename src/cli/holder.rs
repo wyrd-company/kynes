@@ -11,7 +11,7 @@ use serde_json::json;
 use time::OffsetDateTime;
 
 use super::config::{ClientModes, FlagModes, SettingFlags};
-use super::render;
+use super::{render, voucher};
 use crate::config::{self, ClientConfig, Inputs};
 use crate::identity::{self, Identity};
 use crate::keys::{self, KeysError, Lookup};
@@ -129,7 +129,8 @@ pub(super) fn environment() -> HashMap<String, String> {
 pub(super) struct Stop(pub(super) u8);
 
 pub(super) fn usage(message: impl std::fmt::Display) -> Stop {
-    eprintln!("error: {message}");
+    // What was given in the wrong place may be a voucher.
+    eprintln!("error: {}", voucher::redacted(&message.to_string()));
     Stop(2)
 }
 

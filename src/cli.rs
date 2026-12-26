@@ -17,6 +17,7 @@ pub mod request;
 pub mod serve;
 pub mod spec;
 pub mod templates;
+pub mod voucher;
 
 /// Kynes: a delegated security system.
 ///
@@ -38,7 +39,7 @@ pub enum Command {
     /// Pass a token on: append a delegation to a recipient and print the new token alone.
     #[command(after_long_help = help_tail(&["attenuate"]))]
     Attenuate(holder::AttenuateArgs),
-    /// Submit a token request to the Kynes service for an operator to review, and with --wait collect the token.
+    /// Submit a token request to the Kynes service for an operator to review, and with --wait collect the token. With a voucher it is approved at once, and the token is collected.
     #[command(after_long_help = help_tail(&["request"]))]
     Request(request::RequestArgs),
     /// Collect the token of a request that was submitted from this machine, as often as needed while it is live.
@@ -110,14 +111,14 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
     (
         &["request"],
         &[
-            (0, "The request is stored; with --wait, the token was collected and its file is named in the output."),
+            (0, "The request is stored; with --wait or a voucher, the token was collected and its file is named in the output."),
             (
                 1,
-                "The service refused the request, an operator denied it, or the service stopped while it was signing the token; with --wait also when the token has already expired or been revoked, or the service no longer knows the request. Standard error says which.",
+                "The service refused the request or its voucher, an operator denied the request or cancelled the voucher, or the service stopped while it was signing the token; with --wait or a voucher also when the token has already expired or been revoked, or the service no longer knows the request. Standard error says which.",
             ),
             (
                 2,
-                "The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the state directory cannot be used, or the client's credentials are missing, cannot be read or were refused. When they were refused, kynes collect resumes.",
+                "The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the voucher cannot be read or is given with a flag it rules out, the state directory cannot be used, or the client's credentials are missing, cannot be read or were refused. When they were refused, kynes collect resumes.",
             ),
             (
                 3,
@@ -144,7 +145,7 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
             (0, "The token was collected; its file is named in the output."),
             (
                 1,
-                "There is no token to collect: an operator denied the request, the service stopped while it was signing the token, the token has expired or been revoked, or the service refused or does not know the request. Standard error says which.",
+                "There is no token to collect: an operator denied the request or cancelled its voucher, the service stopped while it was signing the token, the token has expired or been revoked, or the service refused or does not know the request. Standard error says which.",
             ),
             (
                 2,
@@ -200,6 +201,8 @@ pub const EXAMPLES: &[(CommandPath, &[&str])] = &[
             "kynes request --label \"Kynes 0.2.0 release\" --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h",
             "kynes request --label \"Review PR\" --as t3-thread:4f1c --grant merge=wyrd-company/kynes --json",
             "kynes request --label \"Review PR\" --grant merge=wyrd-company/kynes --ttl 2h --wait --timeout 10m",
+            "KYNES_VOUCHER=\"$voucher\" kynes request",
+            "kynes request --voucher-file voucher.txt --as t3-thread:4f1c --grant merge=wyrd-company/kynes --ttl 2h",
         ],
     ),
     (&["templates"], &["kynes templates", "kynes templates release --json"]),

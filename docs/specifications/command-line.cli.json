@@ -452,13 +452,47 @@
         "kynes request --template release --grant merge=wyrd-company/kynes --wait",
         "kynes request --label \"Kynes 0.2.0 release\" --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h",
         "kynes request --label \"Review PR\" --as t3-thread:4f1c --grant merge=wyrd-company/kynes --json",
-        "kynes request --label \"Review PR\" --grant merge=wyrd-company/kynes --ttl 2h --wait --timeout 10m"
+        "kynes request --label \"Review PR\" --grant merge=wyrd-company/kynes --ttl 2h --wait --timeout 10m",
+        "KYNES_VOUCHER=\"$voucher\" kynes request",
+        "kynes request --voucher-file voucher.txt --as t3-thread:4f1c --grant merge=wyrd-company/kynes --ttl 2h"
       ],
       "mode": "non-interactive",
       "name": "request",
       "options": [
         {
-          "description": "Short name explaining what the token is for (at most 200 characters). Required unless a template is named",
+          "conflicts-with": [
+            "voucher-stdin"
+          ],
+          "description": "Present the voucher in this file, which approves the request at once. Without this flag or --voucher-stdin, the one in KYNES_VOUCHER is presented, if any",
+          "env-vars": [
+            "KYNES_VOUCHER"
+          ],
+          "flags": [
+            "--voucher-file"
+          ],
+          "kind": "option",
+          "name": "voucher-file",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Present the voucher on standard input, which approves the request at once. Without this flag or --voucher-file, the one in KYNES_VOUCHER is presented, if any",
+          "env-vars": [
+            "KYNES_VOUCHER"
+          ],
+          "flags": [
+            "--voucher-stdin"
+          ],
+          "kind": "flag",
+          "name": "voucher-stdin",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Short name for the requested token explaining what it is for (at most 200 characters). Required without a template or a voucher, and an error with a voucher, which states it",
           "flags": [
             "--label"
           ],
@@ -522,7 +556,7 @@
           "required": false
         },
         {
-          "description": "Ask for a non-delegable grant, written <name>=<value>. May repeat",
+          "description": "Ask for a non-delegable grant, written <name>=<value>. May repeat. With a voucher, the token holds what the grant and operator choice flags name and nothing else, or without any of them all that the voucher does",
           "flags": [
             "--grant"
           ],
@@ -548,7 +582,23 @@
           }
         },
         {
-          "description": "Suggest a directive that binds every holder. May repeat",
+          "conflicts-with": [
+            "grant",
+            "delegable-grant",
+            "operator-choice",
+            "operator-choice-delegable"
+          ],
+          "description": "Ask for a token with none of the voucher's grants. Needs a voucher",
+          "flags": [
+            "--no-grants"
+          ],
+          "kind": "flag",
+          "name": "no-grants",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Suggest a directive that binds every holder. May repeat. An error with a voucher, which states its own",
           "flags": [
             "--directive"
           ],
@@ -564,7 +614,7 @@
           "conflicts-with": [
             "expires-at"
           ],
-          "description": "Request a token that lasts this long, counted from when it is signed, such as 90m, 2h or 1d",
+          "description": "Request a token that lasts this long, counted from when it is signed, such as 90m, 2h or 1d. With a voucher, no longer than its tokens last",
           "flags": [
             "--ttl"
           ],
@@ -580,7 +630,7 @@
           "conflicts-with": [
             "ttl"
           ],
-          "description": "Request an expiry at this RFC 3339 timestamp, such as 2026-12-25T08:00:00Z",
+          "description": "Request an expiry at this RFC 3339 timestamp, such as 2026-12-25T08:00:00Z. With a voucher, no later than its tokens expire",
           "flags": [
             "--expires-at"
           ],
@@ -716,15 +766,15 @@
         "exit-codes": [
           {
             "code": 0,
-            "meaning": "The request is stored; with --wait, the token was collected and its file is named in the output."
+            "meaning": "The request is stored; with --wait or a voucher, the token was collected and its file is named in the output."
           },
           {
             "code": 1,
-            "meaning": "The service refused the request, an operator denied it, or the service stopped while it was signing the token; with --wait also when the token has already expired or been revoked, or the service no longer knows the request. Standard error says which."
+            "meaning": "The service refused the request or its voucher, an operator denied the request or cancelled the voucher, or the service stopped while it was signing the token; with --wait or a voucher also when the token has already expired or been revoked, or the service no longer knows the request. Standard error says which."
           },
           {
             "code": 2,
-            "meaning": "The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the state directory cannot be used, or the client's credentials are missing, cannot be read or were refused. When they were refused, kynes collect resumes."
+            "meaning": "The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the voucher cannot be read or is given with a flag it rules out, the state directory cannot be used, or the client's credentials are missing, cannot be read or were refused. When they were refused, kynes collect resumes."
           },
           {
             "code": 3,
@@ -746,7 +796,7 @@
           }
         ]
       },
-      "summary": "Submit a token request to the Kynes service for an operator to review, and with --wait collect the token"
+      "summary": "Submit a token request to the Kynes service for an operator to review, and with --wait collect the token. With a voucher it is approved at once, and the token is collected"
     },
     {
       "examples": [
@@ -868,7 +918,7 @@
           },
           {
             "code": 1,
-            "meaning": "There is no token to collect: an operator denied the request, the service stopped while it was signing the token, the token has expired or been revoked, or the service refused or does not know the request. Standard error says which."
+            "meaning": "There is no token to collect: an operator denied the request or cancelled its voucher, the service stopped while it was signing the token, the token has expired or been revoked, or the service refused or does not know the request. Standard error says which."
           },
           {
             "code": 2,
@@ -3473,6 +3523,7 @@
   "notes": [
     "Generated from the command line's definitions in src/cli. `KYNES_BLESS=1 cargo test --test command_line` rewrites it; a test fails when it and the binary differ.",
     "No command takes a token as an argument or a flag value: verify and attenuate read it from KYNES_TOKEN, --token-file or --token-stdin, and a flag wins over the variable.",
+    "No command takes a voucher as an argument or a flag value: request reads it from KYNES_VOUCHER, --voucher-file or --voucher-stdin, and a flag wins over the variable.",
     "The settings' flags and environment variables are derived from docs/specifications/configuration.client.schema.json and configuration.server.schema.json, as docs/specifications/configuration.yml says."
   ],
   "tool": {

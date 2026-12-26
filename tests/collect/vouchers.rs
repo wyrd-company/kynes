@@ -1,0 +1,342 @@
+//! `kynes request` with a voucher: it ends with a token without an operator, at whatever point the command, the service or what is between them stops. Each test counts the tokens there are and how much of the voucher is used.
+
+use super::*;
+
+/// The terms of the acceptance scenario, for `max_tokens` tokens within an hour.
+fn release(max_tokens: i64) -> Value {
+    json!({
+        "label": "Kynes release night",
+        "operator-choice": { "delegable": true },
+        "grants": [{ "name": "merge", "value": "wyrd-company/kynes", "delegable": true }],
+        "directives": ["Do not merge until CI is green"],
+        "lifetime-seconds": 28_800,
+        "limits": { "valid-for-seconds": 3600, "max-tokens": max_tokens },
+    })
+}
+
+impl World {
+    /// Creates a voucher, and returns its id and its text.
+    fn voucher(&self, max_tokens: i64) -> (String, String) {
+        let (status, created) = self.operate(Method::POST, "/api/vouchers", Some(&release(max_tokens)));
+        assert_eq!(status, 201, "{created}");
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        (text(&created["voucher"]["id"]), text(&created["text"]))
+    }
+
+    /// How much of the voucher is used, and the state of each token it produced.
+    fn standing(&self, id: &str) -> (i64, Vec<String>) {
+        let (status, entry) = self.operate(Method::GET, &format!("/api/vouchers/{id}"), None);
+        assert_eq!(status, 200, "{entry}");
+        let states = entry["tokens"].as_array().unwrap().iter().map(|token| token["state"].as_str().unwrap().to_owned());
+        (entry["tokens-used"].as_i64().unwrap(), states.collect())
+    }
+
+    fn cancel(&self, id: &str) {
+        let (status, body) = self.operate(Method::POST, &format!("/api/vouchers/{id}/cancel"), Some(&json!({ "revoke-tokens": true })));
+        assert_eq!(status, 200, "{body}");
+    }
+
+    /// Waits until a request with one of `statuses` is stored.
+    fn await_status(&self, statuses: &[&str]) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !self.requests().values().any(|status| statuses.contains(&status.as_str())) {
+            assert!(Instant::now() < deadline, "{:?}", self.requests());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// An agent that was handed the voucher `text`, in a file outside the state directory.
+    fn agent_with(&self, text: &str) -> Agent {
+        let agent = self.agent();
+        std::fs::write(agent.home.path().join("voucher.txt"), format!("{text}\n")).unwrap();
+        agent.vouchers.lock().unwrap().insert(text.strip_prefix("kynes-voucher.").unwrap().to_owned());
+        agent
+    }
+
+    /// Nothing in the service's state directory holds the voucher `text`.
+    fn assert_kept_out(&self, text: &str) {
+        assert!(!holds(self.state.path(), text), "the service stored it");
+    }
+}
+
+/// Whether a file under `dir` holds the secret of the voucher `text`.
+fn holds(dir: &Path, text: &str) -> bool {
+    let secret = text.strip_prefix("kynes-voucher.").unwrap().as_bytes();
+    std::fs::read_dir(dir).into_iter().flatten().map(|entry| entry.unwrap().path()).any(|path| {
+        if path.is_dir() { holds(&path, text) } else { std::fs::read(&path).unwrap().windows(secret.len()).any(|part| part == secret) }
+    })
+}
+
+const PRESENT: &[&str] = &["request", "--voucher-file", "voucher.txt"];
+
+fn one(state: &str) -> (i64, Vec<String>) {
+    (1, vec![state.to_owned()])
+}
+
+#[test]
+fn a_voucher_gives_a_thread_a_token_for_itself_and_for_another_until_it_is_used_up() {
+    let world = World::new();
+    let (id, text) = world.voucher(3);
+    let agent = world.agent_with(&text);
+    let merge = "merge=wyrd-company/kynes";
+
+    // For itself. It does not wait, and collects all the same.
+    let ended = agent.run(PRESENT, 0);
+    let request = agent.kept().pop().unwrap();
+    let file = agent.dir(&request).join("token");
+    let printed = format!(
+        "Token collected.\nId:         {request}\nStatus:     approved\nReview URL: {}/requests/{request}\nToken file: {}\n",
+        world.gate.url,
+        file.display()
+    );
+    assert_eq!(ended.stdout, printed);
+    assert_eq!(agent.files(&request), COLLECTED, "the submission, which holds the voucher, is gone");
+    let verified = agent.run(&["verify", "--token-file", file.to_str().unwrap(), "--grant", merge], 0);
+    assert!(verified.stdout.contains("operator=alice"), "{}", verified.stdout);
+
+    // For a second thread, with less, from the variable and with --json.
+    let mut presenting = agent.command(&["request", "--as", "t3-thread:helper", "--grant", merge, "--ttl", "2h", "--json"]);
+    let ended = agent.check(presenting.env("KYNES_VOUCHER", &text).output().unwrap().into(), 0).json();
+    let (_, entry) = world.operate(Method::GET, &format!("/api/requests/{}", ended["id"].as_str().unwrap()), None);
+    let file = ended["token-file"].as_str().unwrap();
+    let expected = json!({
+        "id": ended["id"], "status": "approved", "created-at": entry["created-at"],
+        "review-url": format!("{}/requests/{}", world.gate.url, ended["id"].as_str().unwrap()), "token-file": file,
+    });
+    assert_eq!(ended, expected);
+    let mut helper = world.agent();
+    helper.env.insert("T3CODE_THREAD_ID".to_owned(), "helper".to_owned());
+    let token = helper.run(&["verify", "--token-file", file, "--json"], 0).json();
+    assert_eq!(token["grants"], json!([{ "name": "merge", "value": "wyrd-company/kynes", "delegable": false }]));
+    let time = |field: &str| OffsetDateTime::parse(token[field].as_str().unwrap(), &Rfc3339).unwrap();
+    assert_eq!(time("expires") - time("issued"), time::Duration::hours(2));
+    assert!(agent.run(&["verify", "--token-file", file], 1).stdout.contains("not-holder"));
+
+    // More than it covers is refused, and nobody is asked for it. Then the third token, and no fourth.
+    for beyond in [&["--grant", "release=wyrd-company/kynes"][..], &["--delegable-grant", "deploy=x"], &["--ttl", "9h"]] {
+        let ended = agent.run(&with(PRESENT, beyond), 1);
+        assert!(ended.stderr.contains("token request rejected"), "{}", ended.stderr);
+    }
+    assert_eq!((agent.kept().len(), world.standing(&id).0), (2, 2), "a refused request leaves nothing and uses nothing");
+    agent.run(&with(PRESENT, &["--no-grants", "--wait", "--timeout", "1m"]), 0);
+    let ended = agent.run(&with(PRESENT, &["--wait"]), 1);
+    assert!(ended.stderr.contains("rejected (voucher-used-up)"), "{}", ended.stderr);
+    assert_eq!(world.standing(&id), (3, vec!["live".to_owned(); 3]));
+    assert_eq!(world.operate(Method::GET, "/api/requests", None).1, json!({ "requests": [] }), "no operator had to decide anything");
+
+    // Each is collected again while it is live, whatever became of the voucher, and none once the voucher's tokens are revoked.
+    let again = agent.run(&["collect", &request, "--json"], 0).json();
+    assert_eq!(again["token-file"], json!(agent.dir(&request).join("token")));
+    world.cancel(&id);
+    assert!(agent.run(&["collect", &request], 1).stderr.contains("the operator revoked the token"));
+    assert!(agent.run(PRESENT, 1).stderr.contains("rejected (voucher-cancelled)"));
+    world.assert_kept_out(&text);
+    assert!(!holds(&agent.home.path().join(".local"), &text));
+}
+
+/// The service stops at a step of signing, while the command that presents the voucher waits for its answer. The command sends the same submission again, and ends as the request does.
+#[test]
+fn a_stop_of_the_service_at_each_step_yields_one_token_or_none_and_uses_the_voucher_once() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum StopAt {
+        /// Before the submission arrives.
+        Unsent,
+        Step(Step),
+        /// The token was signed and could not be stored.
+        NotStored,
+        /// The token is stored, and the answer has not arrived.
+        Stored,
+    }
+    std::thread::scope(|scope| {
+        for at in [StopAt::Unsent, StopAt::Step(Step::Signing), StopAt::Step(Step::Signed), StopAt::NotStored, StopAt::Stored] {
+            scope.spawn(move || {
+                let world = World::new();
+                let (id, text) = world.voucher(1);
+                let agent = world.agent_with(&text);
+                let reached = match at {
+                    StopAt::Step(step) => Some(world.keys.stop_at(step)),
+                    _ => None,
+                };
+                match at {
+                    StopAt::Unsent => world.stop(),
+                    StopAt::NotStored => world.fail_storing(true),
+                    StopAt::Stored => world.gate.then([At::LoseAnswer]),
+                    StopAt::Step(_) => {}
+                }
+                let running = agent.start(&with(PRESENT, &["--json"]));
+                let request = running.id.clone();
+                world.gate.await_arrival("/requests");
+                match at {
+                    StopAt::Unsent => {}
+                    StopAt::Step(_) => {
+                        reached.unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
+                        assert_eq!(world.requests()[&request], "issuing", "{at:?}: the use is stored before the key is used");
+                    }
+                    // Sent once more, it is still signed once.
+                    StopAt::NotStored => world.gate.await_arrival("/requests"),
+                    StopAt::Stored => world.await_status(&["approved"]),
+                }
+                if at != StopAt::Unsent {
+                    world.stop();
+                }
+                assert_eq!(agent.files(&request), UNSENT, "{at:?}: the submission is kept until it is answered");
+                if at == StopAt::NotStored {
+                    world.fail_storing(false);
+                }
+                world.start();
+                let signed = world.keys.signed.load(Ordering::SeqCst);
+                let yields = matches!(at, StopAt::Unsent | StopAt::Stored);
+                let ended = agent.check(running.wait(), if yields { 0 } else { 1 });
+                let (status, tokens) = if yields { ("approved", 1) } else { ("interrupted", 0) };
+                assert_eq!((&ended.json()["id"], &ended.json()["status"]), (&json!(request), &json!(status)), "{at:?}");
+                assert_eq!(ended.stderr.contains("one use of the voucher is spent"), !yields, "{at:?}: {}", ended.stderr);
+                assert_eq!(world.requests(), BTreeMap::from([(request.clone(), status.to_owned())]), "{at:?}");
+                assert_eq!((world.tokens(), world.standing(&id).0), (tokens, 1), "{at:?}");
+                assert_eq!(agent.kept().len(), tokens as usize, "{at:?}: the directory of a request without a token goes");
+                // Sent again once more, it says the same and signs nothing.
+                let (code, again) = world.submit_again();
+                assert_eq!((code, &again["status"]), (200, &json!(status)), "{at:?}");
+                let once = if at == StopAt::Unsent { 1 } else { signed };
+                assert_eq!((world.tokens(), world.keys.signed.load(Ordering::SeqCst)), (tokens, once), "{at:?}");
+                assert!(once <= 1, "{at:?}");
+                // The interrupted use is spent.
+                assert!(agent.run(PRESENT, 1).stderr.contains("voucher-used-up"), "{at:?}");
+                world.assert_kept_out(&text);
+            });
+        }
+    });
+}
+
+/// The command is stopped at each point, and `kynes collect` goes on with the id that it had printed.
+#[test]
+fn a_command_stopped_at_each_point_is_resumed_to_one_token_with_one_use() {
+    std::thread::scope(|scope| {
+        // Before its submission arrives; while the token is signed; once the request is stored and before the answer arrives; and before it collects.
+        for (at, statuses) in [
+            (vec![At::HoldRequest], &[][..]),
+            (vec![At::Pass], &["issuing"]),
+            (vec![At::HoldAnswer], &["approved"]),
+            (vec![At::Pass, At::HoldRequest], &["approved"]),
+            (vec![At::Pass, At::HoldAnswer], &["approved"]),
+        ] {
+            scope.spawn(move || {
+                let world = World::new();
+                let (id, text) = world.voucher(1);
+                let agent = world.agent_with(&text);
+                let signing = (*statuses == ["issuing"]).then(|| world.keys.hold());
+                world.gate.then(at.clone());
+                let running = agent.start(PRESENT);
+                for (index, _) in at.iter().enumerate() {
+                    world.gate.await_arrival(if index == 0 { "/requests" } else { "/pickup" });
+                }
+                if !statuses.is_empty() {
+                    world.await_status(statuses);
+                }
+                let request = running.kill();
+                let answered = at.len() == 2;
+                assert_eq!(agent.files(&request), if answered { SENT } else { UNSENT }, "{at:?}");
+                let holds_voucher = holds(&agent.dir(&request), &text);
+                assert_eq!(holds_voucher, !answered, "{at:?}: it is kept for as long as it may have to be sent again");
+                if let Some(signing) = signing {
+                    signing.send(()).unwrap();
+                }
+                // Without the voucher at hand, and without --wait.
+                std::fs::remove_file(agent.home.path().join("voucher.txt")).unwrap();
+                let collected = agent.run(&["collect", &request, "--json"], 0).json();
+                assert_eq!(collected["token-file"], json!(agent.dir(&request).join("token")), "{at:?}");
+                assert!(!holds(&agent.dir(&request), &text), "{at:?}");
+                assert_eq!((world.standing(&id), world.tokens()), (one("live"), 1), "{at:?}");
+                assert_eq!(world.keys.signed.load(Ordering::SeqCst), 1, "{at:?}");
+                world.assert_kept_out(&text);
+            });
+        }
+    });
+}
+
+#[test]
+fn a_submission_that_is_lost_or_not_answered_is_sent_again_and_uses_the_voucher_once() {
+    let unavailable = || At::Answer(503, r#"{"code":"custody-unavailable","message":"Not now."}"#.to_owned());
+    std::thread::scope(|scope| {
+        for losses in
+            [vec![At::LoseRequest], vec![At::LoseAnswer], vec![unavailable(), At::LoseAnswer], vec![At::Answer(502, String::new())]]
+        {
+            scope.spawn(move || {
+                let world = World::new();
+                let (id, text) = world.voucher(2);
+                let agent = world.agent_with(&text);
+                world.gate.then(losses.clone());
+                agent.run(PRESENT, 0);
+                let submissions = world.gate.submissions();
+                assert_eq!(submissions.len(), losses.len() + 1, "{losses:?}");
+                assert!(submissions.iter().all(|body| *body == submissions[0]), "{losses:?}: the same body, byte for byte");
+                assert_eq!((world.standing(&id), agent.kept().len()), (one("live"), 1), "{losses:?}");
+            });
+        }
+        // The pickup is tried again too, also when the command was not told to wait.
+        scope.spawn(move || {
+            let world = World::new();
+            let (id, text) = world.voucher(2);
+            let agent = world.agent_with(&text);
+            world.gate.then([At::Pass, At::LoseAnswer, unavailable()]);
+            agent.run(PRESENT, 0);
+            assert_eq!((world.standing(&id), world.gate.submissions().len()), (one("live"), 1));
+        });
+    });
+}
+
+#[test]
+fn a_command_that_ends_without_the_answer_keeps_what_collect_needs() {
+    let refused = || At::Answer(401, r#"{"code":"client-unauthorized","message":"No."}"#.to_owned());
+    std::thread::scope(|scope| {
+        for (attempts, more, code, files) in [
+            (vec![refused()], &[][..], 2, UNSENT),
+            (vec![At::LoseAnswer, refused()], &[], 2, UNSENT),
+            (vec![At::Pass, refused()], &[], 2, SENT),
+            (vec![At::HoldAnswer], &["--wait", "--timeout", "2s"], 3, UNSENT),
+            (vec![At::Pass, At::HoldAnswer], &["--wait", "--timeout", "2s"], 5, SENT),
+        ] {
+            scope.spawn(move || {
+                let world = World::new();
+                let (id, text) = world.voucher(1);
+                let agent = world.agent_with(&text);
+                world.gate.then(attempts.clone());
+                let ended = agent.run(&with(PRESENT, more), code);
+                let request = agent.kept().pop().unwrap();
+                assert!(ended.stderr.contains(&format!("`kynes collect {request} --wait` goes on from here.")), "{}", ended.stderr);
+                assert_eq!(agent.files(&request), files, "{attempts:?}");
+                agent.run(&["collect", &request], 0);
+                assert_eq!((world.standing(&id), world.tokens()), (one("live"), 1), "{attempts:?}");
+            });
+        }
+    });
+}
+
+#[test]
+fn a_voucher_cancelled_while_the_token_is_signed_ends_the_command_and_the_one_that_resumes_it() {
+    std::thread::scope(|scope| {
+        for resumed in [false, true] {
+            scope.spawn(move || {
+                let world = World::new();
+                let (id, text) = world.voucher(1);
+                let agent = world.agent_with(&text);
+                let signing = world.keys.hold();
+                let running = agent.start(&with(PRESENT, &["--json"]));
+                world.await_status(&["issuing"]);
+                world.cancel(&id);
+                let request = running.id.clone();
+                let ended = if resumed {
+                    running.kill();
+                    signing.send(()).unwrap();
+                    agent.run(&["collect", &request, "--json"], 1)
+                } else {
+                    signing.send(()).unwrap();
+                    agent.check(running.wait(), 1)
+                };
+                assert_eq!(ended.json()["status"], "denied");
+                assert!(ended.stderr.contains("the operator cancelled the voucher while the token was being signed"), "{}", ended.stderr);
+                assert!(agent.kept().is_empty());
+                assert_eq!((world.tokens(), world.standing(&id)), (0, (0, vec![])));
+            });
+        }
+    });
+}
