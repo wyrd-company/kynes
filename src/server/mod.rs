@@ -186,7 +186,7 @@ pub async fn serve(config: &ServerConfig) -> Result<(), ServeError> {
         .map_err(|error| ServeError(format!("the service stopped: {error}")))
 }
 
-/// Resolves on an interrupt or a terminate signal, which a container runtime sends to stop the service.
+/// Resolves on an interrupt or a terminate signal, which a container runtime sends to stop the service. Call it before the service says it is listening, because a signal that arrives before the call kills the process.
 fn stopped() -> Result<impl std::future::Future<Output = ()>, ServeError> {
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
         .map_err(|error| ServeError(format!("cannot register interrupt handler: {error}")))?;
