@@ -13,6 +13,8 @@ const SIZES = [
 export async function checkView(page: Page, name: string) {
   const folder = process.env.KYNES_SCREENSHOTS;
   const original = page.viewportSize();
+  // A success goes by itself after a few seconds, and until then it covers part of the view.
+  await expect(page.locator('[data-sonner-toast][data-type="success"]')).toHaveCount(0, { timeout: 10_000 });
   for (const size of SIZES) {
     await page.setViewportSize({ width: size.width, height: size.height });
     for (const scheme of ["light", "dark"] as const) {
