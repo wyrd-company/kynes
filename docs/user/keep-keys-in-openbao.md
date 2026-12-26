@@ -44,10 +44,10 @@ The second path is for the secrets the service reads from OpenBao, such as the c
 
 ## Store the service's own secrets
 
-Keep the cookie key in OpenBao, and the OIDC client secret too if you like, at the path the policy names. The cookie key is random text of at least 32 bytes:
+Keep the cookie key in OpenBao, and the OIDC client secret too if you like, at the path the policy names. The cookie key is random text of at least 32 bytes. `cookie-key=-` reads it from standard input, so it is in no program's arguments, which other users of the machine can list:
 
 ```sh
-bao kv put -mount=secret kynes/service cookie-key="$(openssl rand -base64 48)"
+openssl rand -base64 48 | tr -d '\n' | bao kv put -mount=secret kynes/service cookie-key=-
 ```
 
 The configuration then names it by path and key:
@@ -61,10 +61,10 @@ cookie-key:
 
 ## Store the secret of each client
 
-A [client](run-the-service.md#let-agents-submit-requests) and the service read the same secret. Keep each client's at a path of its own:
+A [client](run-the-service.md#let-agents-submit-requests) and the service read the same secret. Keep each client's at a path of its own, and give it on standard input as the cookie key above:
 
 ```sh
-bao kv put -mount=secret kynes/clients/my-workspace secret="$(openssl rand -base64 48)"
+openssl rand -base64 48 | tr -d '\n' | bao kv put -mount=secret kynes/clients/my-workspace secret=-
 ```
 
 The service's configuration names it for that client:
