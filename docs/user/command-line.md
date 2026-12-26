@@ -110,7 +110,7 @@ Submit a token request to the Kynes service for an operator to review, and with 
 | `--voucher-file` | path | Present the voucher in this file, which approves the request at once. Without this flag or --voucher-stdin, the one in KYNES_VOUCHER is presented, if any. Not with `--voucher-stdin`. | `KYNES_VOUCHER` |
 | `--voucher-stdin` |  | Present the voucher on standard input, which approves the request at once. Without this flag or --voucher-file, the one in KYNES_VOUCHER is presented, if any. | `KYNES_VOUCHER` |
 | `--label` | string | Short name for the requested token explaining what it is for (at most 200 characters). Required without a template or a voucher, and an error with a voucher, which states it. |  |
-| `--template` | string | Start from a team template (NAME) or a personal template (OPERATOR/NAME) |  |
+| `--template` | string | Start from a team template (NAME) or a personal template (OPERATOR/NAME). An error with a voucher, which has terms of its own. |  |
 | `--as` | string | Subject identity to request the token for, written &lt;kind&gt;:&lt;id&gt;, in place of the one detected from the environment. | `T3CODE_THREAD_ID`, `DAG_NAME`, `DAG_RUN_ID` |
 | `--operator-choice` |  | Ask for the operator choice grant (`operator=<handle>`) |  |
 | `--operator-choice-delegable` |  | Ask for the operator choice grant (`operator=<handle>`) as delegable; implies --operator-choice. |  |

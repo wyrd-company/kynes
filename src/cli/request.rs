@@ -23,7 +23,7 @@ pub struct RequestArgs {
     /// Short name for the requested token explaining what it is for (at most 200 characters). Required without a template or a voucher, and an error with a voucher, which states it.
     #[arg(long, value_name = "TEXT", value_parser = NonEmptyStringValueParser::new())]
     pub label: Option<String>,
-    /// Start from a team template (NAME) or a personal template (OPERATOR/NAME).
+    /// Start from a team template (NAME) or a personal template (OPERATOR/NAME). An error with a voucher, which has terms of its own.
     #[arg(long, value_name = "NAME")]
     pub template: Option<String>,
     /// Subject identity to request the token for, written <kind>:<id>, in place of the one detected from the environment.
@@ -68,12 +68,12 @@ fn parse_rfc3339(text: &str) -> Result<OffsetDateTime, String> {
 
 /// Checks the flags that depend on whether a voucher is presented. It may come from a variable that an earlier command left behind, so the message says where from.
 fn check_flags(args: &RequestArgs, voucher: Option<&Voucher>) -> Result<(), Stop> {
-    let given = [("--label", args.label.is_some()), ("--directive", !args.directive.is_empty())];
+    let given = [("--label", args.label.is_some()), ("--directive", !args.directive.is_empty()), ("--template", args.template.is_some())];
     match (voucher, &args.label) {
         (Some(Voucher { source, .. }), _) => match given.iter().find(|(_, given)| *given) {
             Some((flag, _)) => Err(usage(format_args!(
-                "{flag} cannot be given with a voucher, which states it for every token, and {source} gives one: leave out {flag}, or \
-                 the voucher to ask an operator instead"
+                "{flag} cannot be given with a voucher, which states the terms of every token, and {source} gives one: leave out {flag}, \
+                 or the voucher to ask an operator instead"
             ))),
             None => Ok(()),
         },

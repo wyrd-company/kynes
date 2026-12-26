@@ -48,12 +48,15 @@ impl Bench {
             "kind": "token", "pickup-hash": Pickup::new().hash(), "voucher": created.body["text"], "subject": { "kind": "other", "id": "x" },
             "operator-choice": { "delegable": true }, "grants": grants, "directives": [], "lifetime-seconds": 60,
         });
+        let named = with(with(terms(Value::Null), "scope", json!("team")), "name", json!("named"));
+        assert_eq!(harness.post("/api/templates", &alice, named).await.status, StatusCode::CREATED);
         let row = |endpoint: &'static str, body: Value| {
             let id = if endpoint.contains("requests") { pending.id() } else { "0".repeat(32) };
             Row { endpoint, uri: endpoint.split_once(' ').unwrap().1.replace("{id}", &id), body }
         };
         let rows = vec![
             row("POST /api/agent/requests", Pickup::new().submission(&token)),
+            row("POST /api/agent/requests", with(Pickup::new().submission(&token), "template", json!("named"))),
             row("POST /api/agent/requests", presented),
             row("POST /api/agent/requests/{id}/pickup", json!({ "pickup-secret": "not it", "wait-seconds": 0 })),
             row("POST /auth/logout", json!({})),

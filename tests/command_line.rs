@@ -1425,8 +1425,8 @@ fn what_a_voucher_rules_out_and_what_is_no_voucher_exit_2_and_send_nothing() {
         assert!(printed.contains(says), "{args:?}: {printed}");
         assert!(!printed.contains("AAAA"), "nor is another text shown: {printed}");
     };
-    // The voucher states the label and the directives, wherever it comes from, and the message says where that is.
-    for flag in [&["--label", "x"][..], &["--directive", "x"]] {
+    // The voucher states the terms, wherever it comes from, and the message says where that is.
+    for flag in [&["--label", "x"][..], &["--directive", "x"], &["--template", "release"], &["--template", "alice/release"]] {
         refused(Some(VOUCHER), flag, "", "KYNES_VOUCHER gives one");
         refused(None, &[&["--voucher-file", &good], flag].concat(), "", "--voucher-file gives one");
         refused(None, &[&["--voucher-stdin"], flag].concat(), VOUCHER, "--voucher-stdin gives one");
@@ -1442,7 +1442,7 @@ fn what_a_voucher_rules_out_and_what_is_no_voucher_exit_2_and_send_nothing() {
     refused(None, &["--voucher-stdin", "--voucher-file", &good], VOUCHER, "cannot be used with");
     // A source that is named and gives no voucher is never taken for none, also when it would leave a request for an operator.
     for args in [&["--voucher-file", &empty][..], &["--voucher-file", &token], &["--voucher-file", &two], &["--voucher-stdin"]] {
-        for label in [&[][..], &["--label", "x"]] {
+        for label in [&[][..], &["--label", "x"], &["--template", "release"]] {
             refused(Some(VOUCHER), &[args, label].concat(), "kynes.alice.AAAA", "is not a voucher");
         }
     }
