@@ -180,16 +180,12 @@ export function RequestDetailView({ id }: { id: string }) {
                   Review every field below—agent-submitted text is untrusted. You can edit any field before previewing
                   and signing, or deny the request.
                 </p>
-                {query.data.requested.template && (
-                  <>
-                    <RequestSource template={query.data.requested.template} />
-                    {query.data.requested.template.owner && (
-                      <p className="mt-2">
-                        If you approve, the agent can collect the token and read the terms you signed, including any
-                        kept from your personal template.
-                      </p>
-                    )}
-                  </>
+                <RequestSource template={query.data.requested.template} />
+                {query.data.requested.template?.owner && (
+                  <p className="mt-2">
+                    If you approve, the agent can collect the token and read the terms you signed, including any kept
+                    from your personal template.
+                  </p>
                 )}
               </>
             }
@@ -320,7 +316,7 @@ function UnstoredRequest({
           <PreviewSummary request={approved} operator={operator} />
         </Section>
         <Section title="Original request">
-          {entry.requested.template && <RequestSource template={entry.requested.template} />}
+          <RequestSource template={entry.requested.template} />
           <PreviewSummary request={entry.requested} operator={operator} />
         </Section>
       </div>
@@ -410,7 +406,7 @@ function DecidedRequest({
         )}
 
         <Section title="Original request">
-          {entry.requested.template && <RequestSource template={entry.requested.template} />}
+          <RequestSource template={entry.requested.template} />
           <PreviewSummary request={entry.requested} operator={decidedBy} />
         </Section>
       </div>
@@ -418,10 +414,16 @@ function DecidedRequest({
   );
 }
 
-function RequestSource({ template }: { template: RequestTemplate }) {
+function RequestSource({ template }: { template?: RequestTemplate }) {
   return (
     <p className="my-2 wrap-anywhere">
-      Started from <VisibleText text={template.name} className="font-mono" />, revision {template.revision}.
+      {template ? (
+        <>
+          Started from <VisibleText text={template.name} className="font-mono" />, revision {template.revision}.
+        </>
+      ) : (
+        "The agent supplied every field in this request."
+      )}
     </p>
   );
 }

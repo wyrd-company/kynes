@@ -1,4 +1,4 @@
-import { type BrowserContext, expect, type Page, test } from "@playwright/test";
+import { type BrowserContext, expect, type Locator, type Page, test } from "@playwright/test";
 import { submitRequest } from "./agent";
 import { checkView, marks } from "./check";
 import { call, comeBack, createTemplate, revise, signedIn } from "./session";
@@ -580,6 +580,45 @@ test("a long name, a long label and hidden characters fit and show", async () =>
   await call(page, "DELETE", `/api/templates/${id}`);
 });
 
+const whollyFromAgent = "The agent supplied every field in this request.";
+
+test("an ordinary request attributes all fields together before and after a decision", async ({ request }) => {
+  const page = carol.page;
+  const receipt = await submitRequest(request, origin, {
+    label: "Prepare the deployment",
+    subject: { kind: "t3-thread", id: "deployment-agent" },
+    "operator-choice": { delegable: false },
+    grants: [{ name: "deploy", value: "staging", delegable: true }],
+    directives: ["Check CI before deploying"],
+    "lifetime-seconds": 3600,
+  });
+  expect(receipt.status()).toBe(201);
+  const { id, "review-url": url } = await receipt.json();
+  await page.goto(url);
+  await expect(heading(page, "Review token request")).toBeVisible();
+  await expect(page.getByText(whollyFromAgent, { exact: true })).toHaveCount(1);
+  await expect(page.getByRole("group", { name: "Subject", exact: true }).getByLabel("Id")).toHaveValue(
+    "deployment-agent",
+  );
+  const mark = page.getByText(/^(?:(?:Grant|Value|Operator choice) )?From (?:agent|template)$/);
+  await expect(mark).toHaveCount(0);
+  await checkView(page, "ordinary-request-pending");
+
+  await call(page, "POST", `/api/requests/${id}/deny`, {});
+  await page.goto(url);
+  await expect(page.getByText("Denied", { exact: true })).toBeVisible();
+  await expect(page.getByText(whollyFromAgent, { exact: true })).toHaveCount(1);
+  await expect(mark).toHaveCount(0);
+  await checkView(page, "ordinary-request-decided");
+});
+
+async function documentRect(element: Locator) {
+  return element.evaluate((node) => {
+    const { left, top, width, height } = node.getBoundingClientRect();
+    return { x: left + window.scrollX, y: top + window.scrollY, width, height };
+  });
+}
+
 test("a long personal template request ties sources to their fields through editing, saving and deciding", async ({
   request,
 }) => {
@@ -602,7 +641,7 @@ test("a long personal template request ties sources to their fields through edit
     subject: { kind: "t3-thread", id: "release-agent" },
     grants: [
       { name: "merge", value: "wyrd-company/kynes\u200b", delegable: true },
-      { name: "report", value: "deployment", delegable: false },
+      { name: "report", value: "deployment-report-for-production", delegable: false },
     ],
     directives: ["Notify the operator"],
   });
@@ -612,6 +651,7 @@ test("a long personal template request ties sources to their fields through edit
   await expect(dave.page.getByText("Token request not found")).toBeVisible();
   await page.goto(url);
   await expect(page.getByText(sourceText)).toBeVisible();
+  await expect(page.getByText(whollyFromAgent, { exact: true })).toHaveCount(0);
   await expect(page.getByText(/agent can collect the token and read the terms you signed/)).toBeVisible();
   await expect(page.getByLabel("Label From template", { exact: true })).toHaveValue("Kynes release");
   await expect(page.getByRole("group", { name: "Subject From agent", exact: true }).getByLabel("Id")).toHaveValue(
@@ -635,7 +675,37 @@ test("a long personal template request ties sources to their fields through edit
   await expect(page.getByRole("group", { name: "Directive 1" }).getByLabel("Text From template")).toBeVisible();
   await expect(page.getByRole("group", { name: "Directive 2" }).getByLabel("Text From agent")).toBeVisible();
   await fitsAPhone(page);
-  await checkView(page, "agent-template-request");
+  await checkView(page, "template-request-pending");
+
+  const viewport = page.viewportSize();
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.reload();
+    const plain = page.getByRole("group", { name: "Grant 3" });
+    const nameInput = plain.getByRole("combobox", { name: /^Name/ });
+    const valueInput = plain.getByRole("textbox", { name: /^Value/ });
+    const checkbox = plain.getByRole("checkbox", { name: /^Delegable/ });
+    const next = page.getByRole("group", { name: "Directive 1" });
+    const layout = () => Promise.all([nameInput, valueInput, checkbox, next].map(documentRect));
+    await expect(plain.getByLabel("Value From agent", { exact: true })).toBeVisible();
+    if (width === 1280) {
+      for (const group of [filled, blank, plain]) {
+        const name = await documentRect(group.getByRole("combobox"));
+        const value = await documentRect(group.getByRole("textbox"));
+        expect(name.y).toBe(value.y);
+      }
+    }
+    const before = await layout();
+    await valueInput.press("End");
+    await valueInput.press("x");
+    await expect(plain.getByLabel("Value", { exact: true })).toHaveValue("deployment-report-for-productionx");
+    expect(await layout()).toEqual(before);
+    await checkbox.check();
+    await expect(plain.getByLabel("Delegable", { exact: true })).toBeChecked();
+    expect(await layout()).toEqual(before);
+  }
+  if (viewport) await page.setViewportSize(viewport);
+  await page.reload();
 
   await page.getByRole("button", { name: "Save as template" }).click();
   await expect(heading(page, "Save as template")).toBeVisible();
@@ -690,5 +760,29 @@ test("a long personal template request ties sources to their fields through edit
   await expect(heading(page, "Token signed")).toBeVisible();
   await page.goto(url);
   await expect(original.getByText(sourceText)).toBeVisible();
-  await expect(original.getByText("Value from agent", { exact: true })).toBeVisible();
+  await expect(original.getByText(whollyFromAgent, { exact: true })).toHaveCount(0);
+  const valueGrant = original.getByRole("listitem").filter({ has: page.getByText("merge", { exact: true }) });
+  const wholeGrant = original.getByRole("listitem").filter({ has: page.getByText("report", { exact: true }) });
+  await expect(valueGrant.getByText("Value from agent", { exact: true })).toBeVisible();
+  await expect(wholeGrant.getByText("Grant from agent", { exact: true })).toBeVisible();
+  await expect(original.getByRole("listitem").filter({ hasText: "Notify the operator" })).toHaveText(
+    "Notify the operator From agent",
+  );
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    for (const grant of [valueGrant, wholeGrant]) {
+      const mark = await documentRect(grant.getByText(/^(?:Grant|Value) from agent$/));
+      const flag = await documentRect(grant.getByText("not delegable", { exact: true }));
+      const item = await documentRect(grant);
+      expect(mark.y + mark.height).toBeLessThan(flag.y);
+      expect(mark.x + mark.width).toBeLessThanOrEqual(item.x + item.width);
+    }
+    const current = await documentRect(valueGrant);
+    const nextGrant = await documentRect(
+      original.getByRole("listitem").filter({ has: page.getByText("release", { exact: true }) }),
+    );
+    expect(nextGrant.y - current.y - current.height).toBeGreaterThanOrEqual(12);
+  }
+  if (viewport) await page.setViewportSize(viewport);
+  await checkView(page, "template-request-decided");
 });
