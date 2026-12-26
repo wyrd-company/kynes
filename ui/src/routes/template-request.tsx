@@ -2,13 +2,14 @@ import { queryOptions, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CircleAlertIcon } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { ApprovalLosses } from "@/components/approval-losses";
 import { Field } from "@/components/field";
 import { LoadedNow } from "@/components/loaded-now";
 import { PageHeading, Section } from "@/components/page";
 import { RequestClient } from "@/components/request-client";
 import { decisionWord, RequestStatusBadge } from "@/components/request-status";
 import { SetApart } from "@/components/set-apart";
-import { RevisedBy, TermsChanges, TermsDifference, TermsSummary } from "@/components/template-contents";
+import { RevisedBy, TermsDifference, TermsSummary } from "@/components/template-contents";
 import { TemplateEditor } from "@/components/template-editor";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -256,7 +257,7 @@ function ReviewProposal({
     const changes = losses(form);
     if (changes.length && acceptedLoss !== lossKey(changes)) return "Review what approval would undo.";
     if (selected && differences(selected, toTerms(form)).length === 0) {
-      return `Revision ${selected.revision} already holds these terms. Edit the proposal or choose another destination.`;
+      return `Revision ${selected.revision} already holds these terms. Edit the terms or choose another destination.`;
     }
     return null;
   }
@@ -320,7 +321,7 @@ function ReviewProposal({
                 {losing && selected ? (
                   <>
                     <p>
-                      Approving these terms would undo the changes below in revision {selected.revision} of{" "}
+                      Approving would make the following changes to revision {selected.revision} of{" "}
                       <VisibleText text={destinationName} />.
                     </p>
                     <section
@@ -329,17 +330,10 @@ function ReviewProposal({
                       tabIndex={0}
                       className="text-foreground bg-card grid max-h-[36vh] w-full min-w-0 gap-4 overflow-auto rounded-md border p-3 [scrollbar-gutter:stable] [scrollbar-width:thin]"
                     >
-                      {changes.map(({ revision, terms }) => (
-                        <div key={revision.revision} className="grid min-w-0 gap-2">
-                          <p>
-                            Revision {revision.revision}, saved by <VisibleText text={revision["revised-by"]} />.
-                          </p>
-                          <TermsChanges changes={terms} />
-                        </div>
-                      ))}
+                      <ApprovalLosses changes={changes} />
                     </section>
                     {kept ? (
-                      <p>You chose to keep these terms. Approval will undo the changes shown above.</p>
+                      <p>You chose to keep these terms. Approval will make the changes listed above.</p>
                     ) : (
                       <Button
                         type="button"
@@ -371,14 +365,16 @@ function ReviewProposal({
                     </div>
                   </>
                 ) : (
-                  refusal && (
+                  refusal &&
+                  loaded?.revision !== refusal.latest.revision && (
                     <p>Revision {refusal.latest.revision} was saved during your review. Your terms keep its changes.</p>
                   )
                 )}
                 {loaded && (
                   <>
                     <p>
-                      Revision {loaded.revision} replaced the terms in the editor. The agent’s proposal is still above.
+                      Revision {loaded.revision} replaced the terms in the editor. Apply the changes you want from the
+                      agent’s proposal above, then approve.
                     </p>
                     <Button
                       type="button"

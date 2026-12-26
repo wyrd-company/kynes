@@ -52,10 +52,12 @@ test("reviews an agent's revision against the current one and holds the editor w
   const keep = page.getByRole("button", { name: "Keep these terms and accept the losses" });
   const label = page.getByLabel("Label", { exact: true });
   const losses = page.getByRole("region", { name: "Changes approval would undo" });
-  const lostBackup = losses.getByText("Reviewers must check backups.", { exact: true });
+  const lostBackup = losses.getByText(
+    'Approving removes "Reviewers must check backups.", which revision-colleague added in revision 2.',
+    { exact: true },
+  );
   await expect(approve).toBeDisabled();
   await keep.scrollIntoViewIfNeeded();
-  await expect(losses.getByText(/Revision 2, saved by revision-colleague/)).toBeVisible();
   await expect(lostBackup).toBeVisible();
   await checkView(page, "proposal-review");
 
@@ -63,6 +65,12 @@ test("reviews an agent's revision against the current one and holds the editor w
   await expect(label).toHaveValue("Changed before review");
   await expect(page.getByRole("textbox", { name: "Text" }).last()).toHaveValue("Reviewers must check backups.");
   await expect(fromAgent.getByText("Publish the change log.", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText(
+      "Revision 2 replaced the terms in the editor. Apply the changes you want from the agent’s proposal above, then approve.",
+      { exact: true },
+    ),
+  ).toBeVisible();
   await expect(losses).toHaveCount(0);
   await page.getByRole("button", { name: "Add directive" }).click();
   await page.getByRole("textbox", { name: "Text" }).last().fill("My addition to their revision.");
@@ -99,19 +107,29 @@ test("reviews an agent's revision against the current one and holds the editor w
   await release();
 
   const warning = page.getByRole("alert").filter({ hasText: "Approval was not saved" });
-  const lostWindow = losses.getByText("Keep the maintenance window.", { exact: true });
+  const lostWindow = losses.getByText(
+    'Approving removes "Keep the maintenance window.", which reviewer added in revision 3.',
+    { exact: true },
+  );
   await expect(warning).toBeFocused();
   await expect(warning).toBeInViewport();
   await expect(approve).toBeInViewport();
   await expect(approve).toBeDisabled();
-  await expect(losses.getByText(/Revision 2, saved by revision-colleague/)).toBeVisible();
-  await expect(losses.getByText(/Revision 3, saved by reviewer/)).toBeVisible();
+  await expect(lostBackup).toBeVisible();
   await expect(lostWindow).toBeVisible();
   await expect(label).toHaveValue("Approved release");
   expect((await call(page, "GET", `/api/requests/${request}`)).status).toBe("pending");
   await checkView(page, "proposal-stale-revision");
 
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Load revision 3 into the editor" }).click();
+  await expect(label).toHaveValue("Changed while reviewing");
+  await expect(warning).toContainText(
+    "Revision 3 replaced the terms in the editor. Apply the changes you want from the agent’s proposal above, then approve.",
+  );
+  await expect(warning).not.toContainText("Your terms keep its changes.");
+  await expect(approve).toBeDisabled();
+  await page.getByRole("button", { name: "Undo loading revision 3" }).click();
   await keep.click();
   await expect(warning).toBeFocused();
   await expect(lostWindow).toBeInViewport();
@@ -126,7 +144,12 @@ test("reviews an agent's revision against the current one and holds the editor w
   await expect(approve).toBeInViewport();
   await expect(approve).toBeDisabled();
   await keep.click();
-  await expect(losses.getByText("One more change", { exact: true })).toBeInViewport();
+  await expect(
+    losses.getByText(
+      'Approving sets the label to "Approved release", replacing "One more change" that revision-colleague set in revision 4.',
+      { exact: true },
+    ),
+  ).toBeInViewport();
   await expect(approve).toBeInViewport();
   await approve.click();
 
@@ -140,6 +163,85 @@ test("reviews an agent's revision against the current one and holds the editor w
   await call(page, "DELETE", `/api/templates/${id}`);
   await coworker.context.close();
   await context.close();
+});
+
+test("each loss sentence says what approval does and what the colleague did", async ({ browser, baseURL }) => {
+  const operator = await signedIn(browser, baseURL ?? "", "wording-reviewer");
+  const coworker = await signedIn(browser, baseURL ?? "", "bob");
+  const { page } = operator;
+  const first = {
+    label: "Release",
+    "operator-choice": { delegable: false },
+    grants: [
+      { name: "merge", value: "example/release", delegable: false },
+      { name: "release", value: null, delegable: true },
+    ],
+    directives: ["Notify release owners.", "Run checks.", "Review logs."],
+    "lifetime-seconds": 28_800,
+    limits: { "valid-for-seconds": 43_200, "max-tokens": 2 },
+  };
+  const second = {
+    label: "Nightly release",
+    "operator-choice": { delegable: true },
+    grants: [
+      { name: "merge", value: "example/release", delegable: true },
+      { name: "publish", value: "example/nightly", delegable: false },
+    ],
+    directives: ["Never release on a Friday.", "Review logs.", "Run checks."],
+    "lifetime-seconds": 14_400,
+    limits: { "valid-for-seconds": 86_400, "max-tokens": 3 },
+  };
+  const cases = [
+    {
+      name: "wording-forward",
+      draft: first,
+      newer: second,
+      sentences: [
+        'Approving removes "Never release on a Friday.", which bob added in revision 2.',
+        'Approving brings back "Notify release owners.", which bob removed in revision 2.',
+        'Approving puts the affected directives in the order "Run checks.", "Review logs.", replacing the order "Review logs.", "Run checks." that bob set in revision 2.',
+        'Approving makes the grant "merge=example/release" non-delegable, reversing the flag that bob set to delegable in revision 2.',
+        'Approving removes the non-delegable grant "publish=example/nightly", which bob added in revision 2.',
+        'Approving brings back the delegable grant "release" with a blank value, which bob removed in revision 2.',
+        'Approving sets the label to "Release", replacing "Nightly release" that bob set in revision 2.',
+        'Approving sets the operator choice to "Included, not delegable", replacing "Included, delegable" that bob set in revision 2.',
+        'Approving sets the lifetime to "8 hours from signing", replacing "4 hours from signing" that bob set in revision 2.',
+        'Approving sets the voucher validity to "Usable for 12 hours", replacing "Usable for 24 hours" that bob set in revision 2.',
+        'Approving sets the voucher token limit to "2 tokens at most", replacing "3 tokens at most" that bob set in revision 2.',
+      ],
+    },
+    {
+      name: "wording-reverse",
+      draft: second,
+      newer: first,
+      sentences: [
+        'Approving removes "Notify release owners.", which bob added in revision 2.',
+        'Approving brings back "Never release on a Friday.", which bob removed in revision 2.',
+        'Approving puts the affected directives in the order "Review logs.", "Run checks.", replacing the order "Run checks.", "Review logs." that bob set in revision 2.',
+        'Approving makes the grant "merge=example/release" delegable, reversing the flag that bob set to non-delegable in revision 2.',
+        'Approving removes the delegable grant "release" with a blank value, which bob added in revision 2.',
+        'Approving brings back the non-delegable grant "publish=example/nightly", which bob removed in revision 2.',
+        'Approving sets the label to "Nightly release", replacing "Release" that bob set in revision 2.',
+        'Approving sets the operator choice to "Included, delegable", replacing "Included, not delegable" that bob set in revision 2.',
+        'Approving sets the lifetime to "4 hours from signing", replacing "8 hours from signing" that bob set in revision 2.',
+        'Approving sets the voucher validity to "Usable for 24 hours", replacing "Usable for 12 hours" that bob set in revision 2.',
+        'Approving sets the voucher token limit to "3 tokens at most", replacing "2 tokens at most" that bob set in revision 2.',
+      ],
+    },
+  ];
+  for (const { name, draft, newer, sentences } of cases) {
+    const id = await createTemplate(page, name, draft);
+    const sent = await submitRequest(page.request, baseURL ?? "", { ...proposal, ...draft, revises: id, replaces: 1 });
+    expect(sent.status()).toBe(201);
+    await revise(coworker.page, id, 1, newer);
+    await page.goto(`/requests/${(await sent.json()).id}`);
+    const losses = page.getByRole("region", { name: "Changes approval would undo" });
+    await expect(losses.getByRole("listitem")).toHaveText(sentences);
+    await expect(page.getByRole("button", { name: "Approve revision" })).toBeDisabled();
+    await call(page, "DELETE", `/api/templates/${id}`);
+  }
+  await coworker.context.close();
+  await operator.context.close();
 });
 
 test("a newer revision that the draft preserves needs no acceptance of losses", async ({ browser, baseURL }) => {
