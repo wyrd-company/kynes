@@ -37,7 +37,7 @@ In the recording, a T3 Code thread submits a request with `kynes request` and re
 
 - Use `--grant <name>=<value>` for a grant that counts only for the subject, and `--delegable-grant <name>=<value>` for one the holder may pass on.
 - Use `--operator-choice` or `--operator-choice-delegable` to ask for the `operator=<handle>` grant; `--grant operator=...` is refused.
-- Use `--ttl <duration>` (such as `90m`, `2h` or `1d`) or `--expires-at <RFC 3339 timestamp>` to propose an expiry, or omit both to propose no expiry.
+- Use `--ttl <duration>` (such as `90m`, `2h` or `1d`) to propose how long the token lasts, counted from when the operator signs it, so the time they take to review it does not shorten it. Use `--expires-at <RFC 3339 timestamp>` to propose a fixed end, or omit both to propose no expiry.
 - The [command-line reference](command-line.md) lists every flag.
 
 ## Collect the token
@@ -99,7 +99,7 @@ What a request needs is kept in `$XDG_STATE_HOME/kynes/requests/<id>`, or under 
 ![The Requests view listing a pending agent-submitted token request with its subject, the client it came from, proposed grants, directive, submission time and Review action.](assets/requests-pending.png)
 
 2. Open a pending request to inspect its label, subject, operator choice, grants, directives and expiry. The request names the client it came from, such as a workspace. Every agent there shares that client's secret and can name any subject with `--as`, so the client's name does not show which thread sent the request. Agent-submitted text is untrusted: characters that would otherwise be invisible appear as Unicode marks. Confirm the subject and requested authority with the intended recipient over a trusted channel before signing.
-3. Edit any field to narrow or adjust what you are willing to grant, then click **Preview** to review the subject, grants, directives and expiry that Kynes will write into the token (Kynes sets the `issued` timestamp at the moment you sign).
+3. Edit any field to narrow or adjust what you are willing to grant, then click **Preview** to review the subject, grants, directives and time to live that Kynes will write into the token. Kynes sets the `issued` timestamp when you sign, and counts a time to live given as a duration from there, so for those the preview shows an example. To keep what the request asks for, click **Save as template**: the request stays as it is.
 
 ![The Review token request view prefilled from an agent proposal, showing the client it came from, the editable fields, Deny request button, Datalog preview and Approve and sign token button.](assets/request-review.png)
 

@@ -14,13 +14,15 @@ A token is issued by one **operator**, a person known by a handle such as `bobla
 - **The operator choice.** The grant `operator=<handle>` says the holder works for that operator: it may register that operator for its commits and pushes, and act on their behalf within the token's other grants and directives. It is not leave to make decisions for them.
 - **Delegable marks.** Each grant is marked as one the holder may pass on, or one that counts only for the subject.
 - **Directives.** Rules of engagement in prose, such as "Do not merge until CI is green". Every directive binds every holder of the token.
-- **A time to live.** A token may expire, and once it has, it is invalid.
+- **A time to live.** A token may expire, a set time after it is signed or at a date, and once it has, it is invalid.
 
 A token is written `kynes.<operator>.<biscuit>` and holds no whitespace, so it survives being pasted into a prompt. The handle at the front tells a verifier whose public key to use.
 
 ## Signing, delegating and verifying
 
 The operator signs in to the Kynes service, creates a keypair once, and signs each token in the web interface. An agent can also propose a token with `kynes request`, creating a pending request that an operator reviews, edits, signs or denies in the web interface. A request grants no authority. Once it is signed, `kynes collect` brings the token to the agent that asked, which holds a secret for that request alone, so nobody copies it by hand and knowing the request's id or link is not enough to get it. The service takes requests only from the clients it is configured with, such as a workspace, each with a secret its agents share. That secret shows the operator which client a request came from, and not which thread. The private key stays in OpenBao, and only the service uses it.
+
+An operator who signs similar tokens again and again saves what they grant as a [template](use-templates.md), for themselves or for the team, and starts the next token from it. A template carries no authority: a token made from it takes a copy, which the operator signs, so changing or deleting the template never changes a token.
 
 A holder delegates with `kynes attenuate`. It appends a block that names the holder and the recipient and keeps a subset of the grants the holder may pass on. It may add directives and shorten the time to live. It cannot add a grant, lengthen the time to live, or remove a directive, so authority only narrows as it travels. A holder may also seal the token, after which no one can delegate it further.
 
