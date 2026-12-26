@@ -35,6 +35,15 @@ impl OpenApi {
             .collect()
     }
 
+    /// Every documented method and path that takes a request body, also one that says it is empty.
+    pub fn endpoints_with_a_body(&self) -> BTreeSet<String> {
+        let has_body = |endpoint: &String| {
+            let (method, path) = endpoint.split_once(' ').unwrap();
+            self.paths()[path][method.to_lowercase()].get("requestBody").is_some()
+        };
+        self.endpoints().into_iter().filter(has_body).collect()
+    }
+
     /// The documented paths.
     pub fn path_templates(&self) -> Vec<String> {
         self.paths().keys().cloned().collect()

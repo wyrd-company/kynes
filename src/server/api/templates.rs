@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
-use super::{ApiError, BodyWithTerms, OwnFields, Segment, random_id, rfc3339};
+use super::{ApiError, BodyWithTerms, NoInput, OwnFields, Segment, random_id, rfc3339};
 use crate::server::Service;
 use crate::server::auth::{Changing, Operator};
 use crate::server::store::templates::{NewRevision, ReviseOutcome, RevisionRecord, TemplateRecord};
@@ -184,6 +184,7 @@ pub(super) async fn delete(
     State(service): State<Arc<Service>>,
     Changing(operator): Changing,
     Segment(id): Segment,
+    _: NoInput,
 ) -> Result<StatusCode, ApiError> {
     if !service.store().delete_template(&operator, &id).await? {
         return Err(no_template());

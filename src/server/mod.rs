@@ -38,6 +38,8 @@ fn to_the_second(clock: &Clock) -> OffsetDateTime {
 /// A token that was signed for an approved request, or for one that presented a voucher, and could not be stored yet. It is held in memory, so that storing it again signs nothing.
 #[derive(Clone, Debug)]
 pub(crate) struct Unstored {
+    /// By which the submission that the token is for is recognised, for as long as the request's id is no proof of it.
+    pub submission_hash: Option<String>,
     /// What was approved, as the request records it.
     pub approved: String,
     pub token: TokenRecord,

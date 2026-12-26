@@ -14,6 +14,8 @@ info:
     Changing requests. A session request to `/api/` or `/auth/logout` whose method is not GET is accepted only from the service's own origin and only with a JSON body: its `Origin` header must equal the origin of the configured public URL, or it answers 403 `cross-origin`, and its `Content-Type` must be `application/json`, or it answers 415 `not-json`. A request that changes state but takes no input sends `Content-Type: application/json` with an empty body or `{}`. On a session endpoint these checks follow the session check, so a request without a session answers 401 first.
 
     Agents. A path under `/api/agent/` takes HTTP Basic credentials: the name of a client in the service's `clients` setting, and its secret. They are checked before anything else about the request, for a path or a method that does not exist too. Without them it answers 401 `client-unauthorized` with a `WWW-Authenticate` header, and the answer is the same when the header is missing, the name is unknown and the secret is wrong. When the service cannot read the client's secret it answers 503 `client-secret-unavailable`. A session does not open an agent endpoint, and a client's credentials open nothing else. An agent endpoint needs no `Origin` header, and a request that sends a body needs `Content-Type: application/json`.
+
+    Bodies. Every request body is a JSON object. An error about one names the field in `field` and the reason in `message`, and repeats nothing that the body holds. Whoever reads the text of a voucher can use it, so a body that holds one anywhere but in the `voucher` of a request that presents it answers 422 `invalid-request` for the field that holds it, and stores nothing. That includes an endpoint that takes no input.
 servers:
   - url: /
 tags:
@@ -123,7 +125,7 @@ paths:
 
         The request's id is the first 32 characters of its `pickup-hash`. A submission whose id is stored already is recognised before its content is checked. The same body, byte for byte, answers 200 with the request as it is now, so a client that got no answer sends it again. While the token is being signed, that answer waits until the attempt has ended. A token that was signed and could not be stored is stored first, and answers 503 `token-not-stored` when that fails again. Any other body answers 409 `pickup-hash-in-use`.
 
-        A request of the kind `token` that presents a `voucher` is never pending. The token is signed with the key of the voucher's operator before this answers `approved`, and a request beyond the voucher's terms answers 422 for the field that is. When the voucher was cancelled while the token was being signed, there is no token and this answers `denied`. A refused request is not stored and uses nothing of the voucher. Neither does one whose token could not be signed, which answers a 5xx: sent again, it is a new submission. One whose token was signed counts as a use, and so does one that a stop of the service interrupted while it was being signed.
+        A request of the kind `token` that presents a `voucher` is never pending. The token is signed with the key of the voucher's operator before this answers `approved`, and a request beyond the voucher's terms answers 422 for the field that is. When the voucher was cancelled while the token was being signed, there is no token and this answers `denied`. A refused request is not stored and uses nothing of the voucher. Neither does one whose token could not be signed: sent again, it is a new submission. That answers a 5xx, also to a copy of the submission that was waiting for it, or 422 for an `expires-at` that passed meanwhile. One whose token was signed counts as a use, and so does one that a stop of the service interrupted, or that the database could not take back.
       security:
         - client: []
       requestBody:
@@ -308,6 +310,8 @@ paths:
           $ref: "#/components/responses/CrossOrigin"
         "415":
           $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
   /api/me:
     get:
       operationId: me
@@ -355,6 +359,8 @@ paths:
                 $ref: "#/components/schemas/Error"
         "415":
           $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
         default:
           $ref: "#/components/responses/Unavailable"
   /api/tokens:
@@ -502,6 +508,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "415":
           $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
         default:
           $ref: "#/components/responses/Unavailable"
   /api/requests:
@@ -632,6 +640,8 @@ paths:
                 $ref: "#/components/schemas/Error"
         "415":
           $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
         default:
           $ref: "#/components/responses/Unavailable"
   /api/templates:
@@ -742,6 +752,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "415":
           $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
         default:
           $ref: "#/components/responses/Unavailable"
   /api/templates/{id}/revisions:
@@ -944,7 +956,7 @@ paths:
       operationId: cancelVoucher
       tags: [session]
       summary: Cancel one of the operator's vouchers, and revoke its tokens when asked to.
-      description: The voucher produces no token from then on. One that is being signed at that moment is discarded and its request denied. With `revoke-tokens` every token it produced is revoked too, and both take effect or neither does. Cancelling a cancelled voucher keeps the first time and is not an error, so its tokens can still be revoked this way.
+      description: The voucher produces no token from then on. One that is being signed at that moment is discarded and its request denied. With `revoke-tokens` every token it produced is revoked too, and both take effect or neither does. Cancelling a cancelled voucher keeps the first time and is not an error, so its tokens can still be revoked this way. The answer is the voucher once the tokens that were signed and not stored yet are discarded, so their uses are no longer counted.
       security:
         - session: []
       parameters:
@@ -1068,7 +1080,7 @@ components:
         type: string
   requestBodies:
     Empty:
-      description: No input. The body is empty or `{}`, sent as `application/json`.
+      description: No input. The body is empty or `{}`, sent as `application/json`. One that holds the text of a voucher answers 422.
       required: false
       content:
         application/json:
@@ -1815,7 +1827,7 @@ components:
           description: What was asked for. For a request that presented a voucher, this is the voucher's terms as the request narrowed them.
           $ref: "#/components/schemas/ProposedToken"
         approved:
-          description: What the operator approved, or null when they approved nothing. For a request that presented a voucher it is the same as what was asked for.
+          description: What the operator approved, or null when they approved nothing. For a request that presented a voucher it is the same as what was asked for, or null when cancelling the voucher denied it.
           oneOf:
             - $ref: "#/components/schemas/TokenRequest"
             - type: "null"

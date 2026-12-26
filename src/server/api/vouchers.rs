@@ -15,14 +15,14 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use super::{
-    ApiError, GrantRow, Issued, JsonBody, MAX_REQUEST_ROWS, PickupHash, Segment, SubjectBody, TokenEntry, TokenRequestBody, entry, finish,
-    in_utc, issue_token, no_keypair, parse_json, random_bytes, random_id, read_body, receipt, refused, rfc3339, sha256, stated_expiry,
-    store_held, submitted_again, wants_all,
+    ApiError, Claim, GrantRow, Issued, JsonBody, MAX_REQUEST_ROWS, PickupHash, Segment, SubjectBody, TokenEntry, TokenRequestBody,
+    deserialize, entry, finish, in_utc, issue_token, no_keypair, parse_json, random_bytes, random_id, read_body, receipt, refused, rfc3339,
+    sha256, stated_expiry, store_held, submitted_again, wants_all,
 };
 use crate::identity::{Identity, Kind};
 use crate::server::Service;
 use crate::server::auth::{Changing, Operator};
-use crate::server::store::vouchers::{Ended, LookUp, PresentOutcome, VoucherRecord};
+use crate::server::store::vouchers::{CreateOutcome, Ended, PresentOutcome, VoucherRecord};
 use crate::server::store::{RequestKind, RequestRecord, RequestStatus, TokenRecord};
 use crate::server::terms::{End, Held, NO_LIMIT, Narrowing, OperatorChoice, Terms, TermsGrant, VOUCHER_PREFIX};
 use crate::token;
@@ -130,8 +130,8 @@ pub(super) async fn list(
     RawQuery(query): RawQuery,
 ) -> Result<Json<Value>, ApiError> {
     let all = wants_all(query.as_deref())?;
-    let now = service.now();
     let mut vouchers = service.store().vouchers(&operator).await?;
+    let now = service.now();
     vouchers.retain(|(record, _)| all || record.usable(now.unix_timestamp()).is_ok());
     let entries = vouchers.into_iter().map(|voucher| voucher_entry(voucher, now)).collect::<Result<Vec<_>, _>>()?;
     Ok(Json(json!({ "vouchers": entries })))
@@ -160,26 +160,33 @@ pub(super) async fn create(
     Changing(operator): Changing,
     JsonBody(mut terms): JsonBody<Terms>,
 ) -> Result<Response, ApiError> {
-    let now = service.now();
-    let Checked { expires, .. } = checked(&mut terms, &operator, now)?;
-    if service.store().operator(&operator).await?.is_none() {
-        return Err(no_keypair());
-    }
     let secret: [u8; 32] = random_bytes().map_err(ApiError::internal)?;
     let text = format!("{VOUCHER_PREFIX}{}", URL_SAFE_NO_PAD.encode(secret));
-    let record = VoucherRecord {
-        id: random_id().map_err(ApiError::internal)?,
-        operator,
-        secret_hash: sha256(text.as_bytes()),
-        content: serde_json::to_string(&terms).map_err(|error| ApiError::internal(format!("The voucher could not be stored: {error}.")))?,
-        created: now.unix_timestamp(),
-        expires: expires.map(OffsetDateTime::unix_timestamp),
-        max_tokens: terms.limits.and_then(|limits| limits.max_tokens),
-        cancelled: None,
-        used: 0,
+    let (id, secret_hash) = (random_id().map_err(ApiError::internal)?, sha256(text.as_bytes()));
+    let make = {
+        let operator = operator.clone();
+        move |now: OffsetDateTime| {
+            let Checked { expires, .. } = checked(&mut terms, &operator, now)?;
+            Ok(VoucherRecord {
+                id,
+                operator,
+                secret_hash,
+                content: serde_json::to_string(&terms)
+                    .map_err(|error| ApiError::internal(format!("The voucher could not be stored: {error}.")))?,
+                created: now.unix_timestamp(),
+                expires: expires.map(OffsetDateTime::unix_timestamp),
+                max_tokens: terms.limits.and_then(|limits| limits.max_tokens),
+                cancelled: None,
+                used: 0,
+            })
+        }
     };
-    service.store().add_voucher(record.clone()).await?;
-    let body = json!({ "voucher": voucher_entry((record, Vec::new()), now)?, "text": text });
+    let record = match service.store().create_voucher(&operator, service.clock(), make).await? {
+        CreateOutcome::Created(record) => record,
+        CreateOutcome::NoKeypair => return Err(no_keypair()),
+        CreateOutcome::Refused(refused) => return Err(refused),
+    };
+    let body = json!({ "voucher": voucher_entry((record, Vec::new()), service.now())?, "text": text });
     let no_store = [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))];
     Ok((StatusCode::CREATED, no_store, Json(body)).into_response())
 }
@@ -199,15 +206,18 @@ pub(super) async fn cancel(
 ) -> Result<Response, ApiError> {
     let body = read_body(request, &()).await?;
     let Cancel { revoke_tokens } = if body.is_empty() { Cancel::default() } else { parse_json(&body)? };
-    let now = service.now();
-    let voucher = service.store().cancel_voucher(&operator, &id, revoke_tokens, now.unix_timestamp()).await?.ok_or_else(no_voucher)?;
+    if !service.store().cancel_voucher(&operator, &id, revoke_tokens, service.clock()).await? {
+        return Err(no_voucher());
+    }
     // A signed token that is held because it could not be stored is discarded now, and its request denied. If the database refuses that, it stays held, and is discarded when someone tries to store it again.
     for request in service.unstored_of_voucher(&id) {
         if let Some((unstored, attempt)) = service.take_unstored(&request, |_| true) {
             let _ = store_held(attempt, unstored).await;
         }
     }
-    Ok(Json(voucher_entry(voucher, now)?).into_response())
+    // Read only now, because discarding a token takes its use back.
+    let voucher = service.store().voucher(&operator, &id).await?.ok_or_else(no_voucher)?;
+    Ok(Json(voucher_entry(voucher, service.now())?).into_response())
 }
 
 /// A submission that presents a voucher. The voucher states the terms, so this holds what narrows them, and a field that is there says so even when it holds nothing.
@@ -312,50 +322,27 @@ pub(super) async fn submit(
     submission_hash: String,
     body: &[u8],
 ) -> Result<Response, ApiError> {
-    let presentation: Presentation = parse_json(body)?;
-    // Taken first, so that no copy of this submission that is stored meanwhile was presented later than this one.
-    let now = service.now();
-    let voucher = match service.store().look_up_voucher(pickup_hash.request_id(), sha256(presentation.voucher.as_bytes())).await? {
-        LookUp::Known(known) => return submitted_again(service, *known, &submission_hash).await,
-        LookUp::NoVoucher => return Err(unusable("voucher-unknown", "There is no such voucher: check that you have its whole text.")),
-        LookUp::Voucher(voucher) => *voucher,
-    };
-    voucher.usable(now.unix_timestamp())?;
-    let content = presentation.narrow(&terms_of(&voucher)?, now)?;
-    let to_sign = content.to_sign()?;
-    let operator = voucher.operator;
-    token::preview(&to_sign.at(now)?, &operator, now).map_err(refused)?;
-    let approved =
-        serde_json::to_string(&content).map_err(|error| ApiError::internal(format!("The request could not be stored: {error}.")))?;
-    let token_id = random_id().map_err(ApiError::internal)?;
-    let record = RequestRecord {
-        id: pickup_hash.request_id().to_owned(),
-        kind: RequestKind::Token,
-        status: RequestStatus::Issuing,
-        client: Some(client),
-        request: approved.clone(),
-        pickup_hash: Some(pickup_hash.0),
-        submission_hash: Some(submission_hash.clone()),
-        created: now.unix_timestamp(),
-        decided_by: Some(operator.clone()),
-        decided_at: Some(now.unix_timestamp()),
-        token_id: None,
-        final_request: Some(approved.clone()),
-        presented_voucher_id: Some(voucher.id.clone()),
-    };
+    let presentation: Presentation = deserialize(body)?;
     // In a task of its own, as an approval is, so that a dropped connection cannot strand a use of the voucher.
     let task = tokio::spawn({
-        let service = service.clone();
+        let (service, submission_hash) = (service.clone(), submission_hash.clone());
         async move {
-            let id = record.id.clone();
+            let id = pickup_hash.request_id().to_owned();
             let _attempt = service.attempt(&id);
-            match service.store().present_voucher(record, now.unix_timestamp()).await? {
-                PresentOutcome::Claimed => {
-                    let issued = issue_token(&service, &id, token_id, &operator, to_sign, approved, Some(voucher.id)).await;
+            let secret_hash = sha256(presentation.voucher.as_bytes());
+            let claim = move |voucher: &VoucherRecord, now| claim(presentation, voucher, now, client, pickup_hash, submission_hash);
+            match service.store().present_voucher(&id, secret_hash, service.clock(), claim).await? {
+                PresentOutcome::Claimed(claim) => {
+                    let operator = claim.operator.clone();
+                    let issued = issue_token(&service, claim).await;
                     issued.map(Presented::Decided).map_err(|error| key_missing(error, &operator))
                 }
                 PresentOutcome::Known(known) => Ok(Presented::Known(known)),
-                PresentOutcome::Refused(ended) => Err(ended.into()),
+                PresentOutcome::Ended(ended) => Err(ended.into()),
+                PresentOutcome::NoVoucher => {
+                    Err(unusable("voucher-unknown", "There is no such voucher: check that you have its whole text."))
+                }
+                PresentOutcome::Refused(refused) => Err(refused),
             }
         }
     });
@@ -363,12 +350,53 @@ pub(super) async fn submit(
         Presented::Decided(Issued::Stored(record, _) | Issued::VoucherCancelled(record)) => {
             Ok(receipt(service, StatusCode::CREATED, &record))
         }
-        // The same submission was sent twice at once, and the other one was stored first.
+        // Another copy of the same submission, or another one with its pickup hash, was stored first.
         Presented::Known(known) => submitted_again(service, *known, &submission_hash).await,
     }
 }
 
-/// What came of presenting a voucher that can be used.
+/// The request that `presentation` comes to with `voucher` at `now`, as it is stored when the voucher approves it, and what it takes to sign its token.
+fn claim(
+    presentation: Presentation,
+    voucher: &VoucherRecord,
+    now: OffsetDateTime,
+    client: String,
+    pickup_hash: PickupHash,
+    submission_hash: String,
+) -> Result<(RequestRecord, Claim), ApiError> {
+    let content = presentation.narrow(&terms_of(voucher)?, now)?;
+    let to_sign = content.to_sign()?;
+    token::preview(&to_sign.at(now)?, &voucher.operator, now).map_err(refused)?;
+    let approved =
+        serde_json::to_string(&content).map_err(|error| ApiError::internal(format!("The request could not be stored: {error}.")))?;
+    let claim = Claim {
+        id: pickup_hash.request_id().to_owned(),
+        submission_hash: Some(submission_hash.clone()),
+        token_id: random_id().map_err(ApiError::internal)?,
+        operator: voucher.operator.clone(),
+        to_sign,
+        approved: approved.clone(),
+        voucher_id: Some(voucher.id.clone()),
+    };
+    let record = RequestRecord {
+        id: claim.id.clone(),
+        kind: RequestKind::Token,
+        status: RequestStatus::Issuing,
+        client: Some(client),
+        request: approved.clone(),
+        pickup_hash: Some(pickup_hash.0),
+        submission_hash: Some(submission_hash),
+        created: now.unix_timestamp(),
+        decided_by: Some(voucher.operator.clone()),
+        decided_at: Some(now.unix_timestamp()),
+        token_id: None,
+        final_request: Some(approved),
+        presented_voucher_id: Some(voucher.id.clone()),
+    };
+    Ok((record, claim))
+}
+
+/// What came of presenting a voucher.
 enum Presented {
     Decided(Issued),
     /// The id is taken, by this request.

@@ -1,10 +1,14 @@
 //! Vouchers, and the requests that present them.
 //!
 //! A voucher's text is never here: it is found by its SHA-256. How much of it is used is no column, but a count of the requests that presented it, taken in the transaction that adds the next one.
+//!
+//! Whether a voucher can be used, and everything else that depends on the time or on what is stored, is decided within the transaction that acts on it, which reads the clock itself. A transaction can wait for its turn, so a time that was read before it says nothing about the moment it acts.
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use time::OffsetDateTime;
 
 use super::{RequestRecord, Store, StoreError, TokenRecord, insert_request, request_by_id, select_tokens, token_record};
+use crate::server::{Clock, to_the_second};
 
 /// Added by schema version 4. A request that presents a voucher is stored already approved by it, so its operator has a keypair.
 pub(super) const SCHEMA: &str = "
@@ -65,25 +69,28 @@ impl VoucherRecord {
     }
 }
 
-/// What there is for a submission that presents a voucher.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LookUp {
-    /// The request itself, which an earlier copy of the submission stored.
-    Known(Box<RequestRecord>),
-    /// The voucher, whoever its operator is.
-    Voucher(Box<VoucherRecord>),
-    NoVoucher,
-}
-
 /// Outcome of storing a request that presents a voucher.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PresentOutcome {
+pub enum PresentOutcome<T, E> {
     /// It is stored as claimed for the voucher's operator, and counts as a use.
-    Claimed,
+    Claimed(T),
     /// The id is taken, by this request, and nothing was stored.
     Known(Box<RequestRecord>),
     /// The voucher cannot be used, and nothing was stored.
-    Refused(Ended),
+    Ended(Ended),
+    NoVoucher,
+    /// The request asks for something that the voucher does not allow, and nothing was stored.
+    Refused(E),
+}
+
+/// Outcome of storing a voucher.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CreateOutcome<E> {
+    Created(VoucherRecord),
+    /// The operator has no keypair, and nothing was stored.
+    NoKeypair,
+    /// It does not conform, and nothing was stored.
+    Refused(E),
 }
 
 /// Selects vouchers with how much of each is used. A denied request got no token, and one whose signing failed is gone.
@@ -124,9 +131,24 @@ fn own_voucher(connection: &Connection, operator: &str, id: &str) -> rusqlite::R
 }
 
 impl Store {
-    pub async fn add_voucher(&self, record: VoucherRecord) -> Result<(), StoreError> {
+    /// Stores the voucher that `make` makes for `operator` at the time it is given, which is when the voucher is created.
+    pub async fn create_voucher<E: Send + 'static>(
+        &self,
+        operator: &str,
+        clock: &Clock,
+        make: impl FnOnce(OffsetDateTime) -> Result<VoucherRecord, E> + Send + 'static,
+    ) -> Result<CreateOutcome<E>, StoreError> {
+        let (operator, clock) = (operator.to_owned(), clock.clone());
         self.run(move |connection| {
-            connection.execute(
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let record = match make(to_the_second(&clock)) {
+                Ok(record) => record,
+                Err(refused) => return Ok(CreateOutcome::Refused(refused)),
+            };
+            if !transaction.query_row("SELECT EXISTS (SELECT 1 FROM operators WHERE handle = ?1)", [operator], |row| row.get(0))? {
+                return Ok(CreateOutcome::NoKeypair);
+            }
+            transaction.execute(
                 "INSERT INTO vouchers (id, operator, secret_hash, content, created, expires, max_tokens, cancelled) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
@@ -140,7 +162,8 @@ impl Store {
                     record.cancelled
                 ],
             )?;
-            Ok(())
+            transaction.commit()?;
+            Ok(CreateOutcome::Created(record))
         })
         .await
     }
@@ -169,31 +192,18 @@ impl Store {
         .await
     }
 
-    /// The request with this id or, while there is none, the voucher whose text has this SHA-256. Both are read at one moment, so a voucher that the request itself has used up is never taken for one that ended before it.
-    pub async fn look_up_voucher(&self, request_id: &str, secret_hash: String) -> Result<LookUp, StoreError> {
-        let request_id = request_id.to_owned();
-        self.run(move |connection| {
-            let transaction = connection.transaction()?;
-            if let Some(known) = request_by_id(&transaction, &request_id)? {
-                return Ok(LookUp::Known(Box::new(known)));
-            }
-            let voucher = transaction.query_row(&format!("{SELECT} WHERE secret_hash = ?1"), [secret_hash], voucher_record).optional()?;
-            Ok(voucher.map_or(LookUp::NoVoucher, |voucher| LookUp::Voucher(Box::new(voucher))))
-        })
-        .await
-    }
-
-    /// Cancels one of an operator's vouchers at `at`, unless it is already cancelled, and with `revoke_tokens` revokes every token it produced. Both take effect or neither does. A token that is stored later than this finds the voucher cancelled.
-    pub async fn cancel_voucher(&self, operator: &str, id: &str, revoke_tokens: bool, at: i64) -> Result<Option<WithTokens>, StoreError> {
-        let (operator, id) = (operator.to_owned(), id.to_owned());
+    /// Cancels one of an operator's vouchers, unless it is already cancelled, and with `revoke_tokens` revokes every token it produced. Both take effect or neither does. A token that is stored later than this finds the voucher cancelled. Returns `false` when the operator has no such voucher.
+    pub async fn cancel_voucher(&self, operator: &str, id: &str, revoke_tokens: bool, clock: &Clock) -> Result<bool, StoreError> {
+        let (operator, id, clock) = (operator.to_owned(), id.to_owned(), clock.clone());
         self.run(move |connection| {
             let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let at = to_the_second(&clock).unix_timestamp();
             let found = transaction.execute(
                 "UPDATE vouchers SET cancelled = coalesce(cancelled, ?3) WHERE operator = ?1 AND id = ?2",
                 params![operator, id, at],
             )?;
             if found == 0 {
-                return Ok(None);
+                return Ok(false);
             }
             if revoke_tokens {
                 transaction.execute(
@@ -202,27 +212,41 @@ impl Store {
                     params![id, at],
                 )?;
             }
-            let cancelled = own_voucher(&transaction, &operator, &id)?;
             transaction.commit()?;
-            Ok(cancelled)
+            Ok(true)
         })
         .await
     }
 
-    /// Stores a request that presents a voucher, already claimed for its operator, when the voucher can be used at `now`.
-    pub async fn present_voucher(&self, record: RequestRecord, now: i64) -> Result<PresentOutcome, StoreError> {
+    /// Stores a request that presents the voucher whose text has this SHA-256, already claimed for the voucher's operator, whoever that is. `claim` makes it from the voucher at the time it is given, or refuses what it asks for.
+    ///
+    /// All of it is one transaction. A copy of the same submission that was stored first is found before the voucher that it may have used up, and the voucher is judged at the moment the use is reserved.
+    pub async fn present_voucher<T: Send + 'static, E: Send + 'static>(
+        &self,
+        request_id: &str,
+        secret_hash: String,
+        clock: &Clock,
+        claim: impl FnOnce(&VoucherRecord, OffsetDateTime) -> Result<(RequestRecord, T), E> + Send + 'static,
+    ) -> Result<PresentOutcome<T, E>, StoreError> {
+        let (request_id, clock) = (request_id.to_owned(), clock.clone());
         self.run(move |connection| {
             let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if let Some(known) = request_by_id(&transaction, &record.id)? {
+            if let Some(known) = request_by_id(&transaction, &request_id)? {
                 return Ok(PresentOutcome::Known(Box::new(known)));
             }
-            let voucher = transaction.query_row(&format!("{SELECT} WHERE id = ?1"), [&record.presented_voucher_id], voucher_record)?;
-            if let Err(ended) = voucher.usable(now) {
-                return Ok(PresentOutcome::Refused(ended));
+            let voucher = transaction.query_row(&format!("{SELECT} WHERE secret_hash = ?1"), [secret_hash], voucher_record).optional()?;
+            let Some(voucher) = voucher else { return Ok(PresentOutcome::NoVoucher) };
+            let now = to_the_second(&clock);
+            if let Err(ended) = voucher.usable(now.unix_timestamp()) {
+                return Ok(PresentOutcome::Ended(ended));
             }
+            let (record, claimed) = match claim(&voucher, now) {
+                Ok(claimed) => claimed,
+                Err(refused) => return Ok(PresentOutcome::Refused(refused)),
+            };
             insert_request(&transaction, &record)?;
             transaction.commit()?;
-            Ok(PresentOutcome::Claimed)
+            Ok(PresentOutcome::Claimed(claimed))
         })
         .await
     }

@@ -10,8 +10,8 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use axum::extract::rejection::QueryRejection;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::extract::{FromRequest, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use openidconnect::core::{
     CoreAuthDisplay, CoreAuthPrompt, CoreAuthenticationFlow, CoreErrorResponseType, CoreGenderClaim, CoreJsonWebKey,
@@ -31,6 +31,7 @@ use time::Duration;
 use super::{Service, cookie};
 use crate::config::OidcConfig;
 use crate::config::vault::ensure_tls_provider;
+use crate::server::api::NoInput;
 use crate::token;
 
 /// The cookie that holds a sign-in in progress.
@@ -424,8 +425,11 @@ fn present(value: Option<&Value>) -> Option<&Value> {
 }
 
 /// `POST /auth/logout`: ends the session, if there is one. Like every changing request, it is accepted only from the service's own origin with a JSON content type.
-pub async fn logout(State(service): State<Arc<Service>>, method: Method, headers: HeaderMap) -> Response {
-    if let Err(error) = super::check_change(&method, &headers, service.sessions().origin()) {
+pub async fn logout(State(service): State<Arc<Service>>, request: Request) -> Response {
+    if let Err(error) = super::check_change(request.method(), request.headers(), service.sessions().origin()) {
+        return error.into_response();
+    }
+    if let Err(error) = NoInput::from_request(request, &()).await {
         return error.into_response();
     }
     let mut response = StatusCode::NO_CONTENT.into_response();
