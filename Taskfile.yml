@@ -214,6 +214,13 @@ tasks:
       - cargo build --locked --example dev-service
       - cd ui && node e2e/capture-request-docs.mjs
 
+  docs:capture:templates:
+    desc: Capture screenshots of templates in the web UI into docs/user/assets/
+    deps: [build:ui]
+    cmds:
+      - cargo build --locked --example dev-service
+      - cd ui && node e2e/capture-template-docs.mjs
+
   format:
     desc: Rewrite files to the repository's formatting
     cmds:

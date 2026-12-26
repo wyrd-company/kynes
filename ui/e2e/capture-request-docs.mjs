@@ -2,36 +2,10 @@
 // into docs/user/assets/ using synthetic data and the local dev-service.
 // Run via `task docs:capture:request`.
 
-import { spawn } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { submitRequest } from "./agent.ts";
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(here, "../..");
-const assetsDir = path.join(repoRoot, "docs/user/assets");
-const devServiceBin = path.join(repoRoot, "target/debug/examples/dev-service");
-
-function startDevService() {
-  return new Promise((resolve, reject) => {
-    const child = spawn(devServiceBin, ["127.0.0.1:0"], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let buffer = "";
-    const onData = (chunk) => {
-      buffer += chunk.toString();
-      const match = /listening on (http:\/\/[^\s/]+)/.exec(buffer);
-      if (match) {
-        child.stderr.off("data", onData);
-        resolve({ child, baseUrl: match[1] });
-      }
-    };
-    child.stderr.on("data", onData);
-    child.on("error", reject);
-    child.on("exit", (code) => reject(new Error(`dev-service exited early with ${code}: ${buffer}`)));
-  });
-}
+import { assetsDir, startDevService } from "./dev-service.mjs";
 
 const { child, baseUrl } = await startDevService();
 const browser = await chromium.launch();
@@ -50,8 +24,7 @@ try {
   await page.getByRole("button", { name: "Create keypair" }).click();
   await page.getByTestId("public-key").waitFor();
 
-  // Submit a synthetic token request as an agent does.
-  const expiresAt = new Date(Date.now() + 24 * 3_600_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  // Submit a synthetic token request as an agent does with `kynes request --ttl 24h`.
   const resp = await submitRequest(page.request, baseUrl, {
     label: "Kynes release night",
     subject: { kind: "t3-thread", id: "lead" },
@@ -61,7 +34,7 @@ try {
       { name: "release", value: "wyrd-company/kynes", delegable: false },
     ],
     directives: ["Do not merge until CI is green"],
-    "expires-at": expiresAt,
+    "lifetime-seconds": 86_400,
   });
   if (resp.status() !== 201) throw new Error(`unexpected status ${resp.status()}`);
   const submitted = await resp.json();

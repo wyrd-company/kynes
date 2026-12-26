@@ -92,7 +92,7 @@ When your work needs authority you do not hold, ask an operator for it. You prop
    kynes request --label 'Merge the Kynes changes' --grant merge=wyrd-company/kynes --ttl 2h
    ```
 
-   Ask only for what the work needs. The label says what it is for, and `--directive` proposes a rule. Use `--grant` for a grant only the subject needs and `--delegable-grant` when the holder will pass the grant on. Ask for the operator choice with `--operator-choice`, or with `--operator-choice-delegable` when the holder will pass it on.
+   Ask only for what the work needs. The label says what it is for, and `--directive` proposes a rule. Use `--grant` for a grant only the subject needs and `--delegable-grant` when the holder will pass the grant on. Ask for the operator choice with `--operator-choice`, or with `--operator-choice-delegable` when the holder will pass it on. `--ttl` is how long the token lasts once it is signed, so do not add the time the review may take.
 
 2. Give the operator the review URL and say what the token is for. They can change anything before they sign it, or deny it.
 
