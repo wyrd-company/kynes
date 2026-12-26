@@ -32,11 +32,14 @@ export function RequestDetailView({ id }: { id: string }) {
   const entry = query.data;
   const [reviewed, setReviewed] = useState(false);
   const [signed, setSigned] = useState<TokenEntry | null>(null);
+  const [signedHereButUnstored, setSignedHereButUnstored] = useState(false);
   const [conflictMessage, setConflictMessage] = useState<string | null>(null);
   const [justDenied, setJustDenied] = useState(false);
   const asTemplate = useSaveAsTemplate("Back to the request");
   const notFound = query.error instanceof ApiError && query.error.status === 404;
   const reviewing = entry?.status === "pending";
+  const finishingOwnToken = signedHereButUnstored && entry?.status === "issuing";
+  const showTokenDraft = reviewing || (reviewed && !justDenied && !finishingOwnToken);
   const decisionNotice =
     entry && ((notFound && reviewing) || (conflictMessage && (query.isError || reviewing))) ? (
       <RequestDecisionNotice label={entry.requested.label} decision={conflictMessage} />
@@ -46,6 +49,7 @@ export function RequestDetailView({ id }: { id: string }) {
     if (query.isSuccess && query.dataUpdatedAt > 0 && reviewing) {
       setReviewed(true);
       setConflictMessage(null);
+      setSignedHereButUnstored(false);
     }
   }, [query.isSuccess, query.dataUpdatedAt, reviewing]);
 
@@ -86,6 +90,7 @@ export function RequestDetailView({ id }: { id: string }) {
   /** Shows the request as it is now, and says so when someone else decided it. */
   async function onDecided(error: ApiError) {
     if (error.code === "request-already-decided") setConflictMessage(error.message);
+    if (error.code === "token-not-stored") setSignedHereButUnstored(true);
     await queryClient.invalidateQueries({ queryKey: ["requests"] });
     const refreshed = await query.refetch();
     if (refreshed.isSuccess && refreshed.data.status === "pending") setConflictMessage(null);
@@ -188,7 +193,7 @@ export function RequestDetailView({ id }: { id: string }) {
               justDenied={justDenied}
             />
           )}
-          {initialForm && (reviewing || (reviewed && !justDenied)) && (
+          {initialForm && showTokenDraft && (
             <TokenEditor
               key={entry.id}
               initialForm={initialForm}
