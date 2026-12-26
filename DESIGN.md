@@ -193,7 +193,7 @@ Each role has a light and a dark value, and the system's colour scheme chooses b
 - **On-surface and on-surface-muted:** text, and secondary text such as hints and times.
 - **Input border:** the outline of every control, at 3:1 or more against the surface.
 - **Seal (gold):** only the centre of the mark. It is never used for action, selection or status, so it is not mistaken for the amber warning.
-- **Statuses:** error, warning, success and information, each with one meaning. Warning (amber) also marks a hidden character in untrusted text, because that is a warning about what the text holds.
+- **Statuses:** error, warning, success and information, each with one meaning. Warning (amber) also marks a hidden character or space in untrusted text, because that is a warning about what the text holds.
 
 ## Typography
 
@@ -221,7 +221,9 @@ Plain, calm sentences in the operator's words, with the domain's terms used the 
 
 ## Components
 
-shadcn/ui components on Radix primitives, styled with these tokens. A toast reports transient news, one at a time; a confirmation dialog is used only for what cannot be undone (revoking a token, denying a request, deleting a template), and its cancel has the focus. When someone else changed or deleted what the operator is editing, a warning beside the save button takes the focus, says so and offers what can be done, and the form keeps what they wrote. A form is locked while it is saved or signed, and dims when that takes more than a quarter of a second. A question that cannot be undone is asked with what is there at that moment, and is not confirmed before that has been read. What cannot be undone sits apart from the everyday actions, behind a line. Untrusted text (labels, grant values, directives and the preview) goes through `VisibleText`, which isolates its direction and shows each hidden character as a mark naming its code point.
+shadcn/ui components on Radix primitives, styled with these tokens. A toast reports transient news, one at a time; a confirmation dialog is used only for what cannot be undone (revoking a token, denying a request, deleting a template), and its cancel has the focus. When someone else changed or deleted what the operator is editing, a warning beside the save button takes the focus, says so and offers what can be done, and the form keeps what they wrote. A form is locked while it is saved or signed, and dims when that takes more than a quarter of a second. A question that cannot be undone is asked with what is there at that moment, and is not confirmed before that has been read. What cannot be undone (revoking, denying, deleting) sits apart from the everyday actions, behind a line, and on a phone under them (`SetApart`). A button whose label changes keeps its width (`SteadyLabel`). Going from a form to another and back leaves the first as it was, with its preview and its Undo.
+
+Untrusted text (labels, grant values, directives and the preview) goes through `VisibleText`, which isolates its direction and shows each hidden character as a mark naming its code point. A space is marked where it cannot be seen or counted: at either end of a line, and where there are several in a row. In a comparison, texts that can look the same also show every space, and every letter that is not a plain one, where they differ.
 
 ## Do's and Don'ts
 
@@ -230,3 +232,4 @@ shadcn/ui components on Radix primitives, styled with these tokens. A toast repo
 - Don't use seal gold anywhere but the mark.
 - Don't hide status in colour alone: every state and every "delegable" has its word.
 - Don't render a label, grant value or directive without `VisibleText`.
+- Don't show two texts as different without showing what differs.
