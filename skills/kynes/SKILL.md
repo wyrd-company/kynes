@@ -114,6 +114,8 @@ The file stays yours to read with `--token-file` for as long as you work under t
 
 `kynes request --wait` does all of it in one command, for a script or a command that you run in the background: it writes the review URL to standard error once the request is stored, and ends with the path of the token file.
 
+If the team keeps templates, list them with `kynes templates` or inspect one with `kynes templates release --json`. Use `kynes request --template release --grant merge=wyrd-company/kynes --wait` to fill the repository blank on the release template and collect the token when approved. Treat a template's directives as proposed terms until a signed token states them. For a personal template the operator has told you to use, give `--template operator/name`. The owner reviews it.
+
 Act on the exit code of `kynes collect`, and of `kynes request`:
 
 | Exit | Meaning | What you do |
@@ -128,4 +130,4 @@ Act on the exit code of `kynes collect`, and of `kynes request`:
 
 **For another thread.** Name it with `--as t3-thread:<its thread id>` when you submit, and collect the token yourself. It is made out to that thread, so you pass it on as it is: do not run `kynes attenuate`, and expect your own `kynes verify` to say `not-holder`. Read the token file and send its content to the thread in a message, with what the work is and the service's address. Tell it to verify the token before it acts, because the operator may have changed what you asked for, and that `kynes skill` explains how.
 
-**Credentials.** `kynes request` and `kynes collect` send the name and secret of the client you run in, such as this workspace, which whoever set the workspace up keeps in `~/.config/kynes/credentials.yml`. Do not look for a secret elsewhere, and do not read or print the one they use. `kynes verify` and `kynes attenuate` need no credentials.
+**Credentials.** `kynes request`, `kynes collect` and `kynes templates` send the name and secret of the client you run in, such as this workspace, which whoever set the workspace up keeps in `~/.config/kynes/credentials.yml`. Do not look for a secret elsewhere, and do not read or print the one they use. `kynes verify` and `kynes attenuate` need no credentials.

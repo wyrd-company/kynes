@@ -1665,3 +1665,47 @@ fn no_answer_makes_the_command_print_a_secret_or_a_token() {
     }
     agent.run(&["collect", &id], 5);
 }
+
+#[test]
+fn listing_the_release_template_and_waiting_for_approval_yields_the_token_it_describes() {
+    let world = World::new();
+    let (created, _) = world.operate(
+        Method::POST,
+        "/api/templates",
+        Some(&json!({
+            "scope": "team", "name": "release", "label": "Release",
+            "operator-choice": { "delegable": false },
+            "grants": [{ "name": "merge", "value": null, "delegable": false }],
+            "directives": ["Do not merge until CI is green"], "lifetime-seconds": 28_800,
+        })),
+    );
+    assert_eq!(created, 201);
+    let agent = world.agent();
+    let listed = agent.run(&["templates", "--json"], 0).json();
+    let shown = agent.run(&["templates", "release", "--json"], 0).json();
+    assert_eq!(listed, json!([shown]));
+    assert_eq!(shown["grants"][0]["value"], Value::Null);
+    let printed = agent.run(&["templates", "release"], 0);
+    assert!(printed.stdout.contains("--grant merge=<value> (blank)"), "{}", printed.stdout);
+    assert!(printed.stdout.contains("A template grants nothing."), "{}", printed.stdout);
+    agent.run(&["templates", "missing"], 1);
+
+    let mut waiting = agent.start(&["request", "--template", "release", "--grant", "merge=wyrd-company/kynes", "--wait", "--json"]);
+    let id = waiting.id.clone();
+    waiting.await_line(&format!("An operator reviews it at {}/requests/{id}", world.gate.url));
+    let (status, entry) = world.operate(Method::GET, &format!("/api/requests/{id}"), None);
+    assert_eq!(status, 200, "{entry}");
+    assert_eq!(entry["requested"]["template"]["supplied"], json!(["grants[0].value", "subject"]));
+    let mut terms = entry["requested"].clone();
+    terms.as_object_mut().unwrap().remove("template");
+    let (status, signed) = world.operate(Method::POST, &format!("/api/requests/{id}/approve"), Some(&terms));
+    assert_eq!(status, 201, "{signed}");
+    let ended = agent.check(waiting.wait(), 0).json();
+    assert_eq!(ended["status"], "approved");
+    let file = ended["token-file"].as_str().unwrap();
+    let verified = agent.run(&["verify", "--token-file", file, "--grant", "merge=wyrd-company/kynes", "--json"], 0).json();
+    assert_eq!(verified["directives"], json!([{ "by": "operator", "text": "Do not merge until CI is green" }]));
+    assert_eq!(verified["label"], "Release");
+    let time = |field: &str| OffsetDateTime::parse(verified[field].as_str().unwrap(), &Rfc3339).unwrap();
+    assert_eq!(time("expires") - time("issued"), time::Duration::hours(8));
+}

@@ -40,6 +40,19 @@ In the recording, a T3 Code thread submits a request with `kynes request` and re
 - Use `--ttl <duration>` (such as `90m`, `2h` or `1d`) to propose how long the token lasts, counted from when the operator signs it, so the time they take to review it does not shorten it. Use `--expires-at <RFC 3339 timestamp>` to propose a fixed end, or omit both to propose no expiry.
 - The [command-line reference](command-line.md) lists every flag.
 
+## Start from a template
+
+Run `kynes templates` to list the team's templates and their current revisions, or give a name to show one. A template gives you terms to propose for review. It carries no authority by itself.
+
+```sh
+kynes templates release
+kynes request --template release --grant merge=wyrd-company/kynes --wait
+```
+
+You can leave out `--label`. A grant matches a filled template grant first, then fills the first blank of its name, otherwise it adds a new grant. A filled blank keeps the template's delegability setting. The service uses the revision current at submission.
+
+To request a personal template by name, use `--template operator/name`. Only the owner can review the request. A submission tells you whether that name exists. You learn the terms of the token when the owner approves and you collect it.
+
 ## Collect the token
 
 Run `kynes collect` with the request's id. With `--wait` it ends once an operator has decided, and `--timeout` limits how long it waits:
@@ -110,6 +123,8 @@ What a request needs is kept in `$XDG_STATE_HOME/kynes/requests/<id>`, or under 
 5. To refuse the request without signing a token, click **Deny request** and confirm. The agent learns of it when it collects.
 
 Each pending request can be decided at most once. If another operator approves or denies a request while you have it open, Kynes rejects the second decision with a conflict notice and signs no duplicate token.
+
+A request that started from a template shows its name and revision alongside the values supplied by the agent. Complete the required blank values, then preview. If you approve a request from your personal template, the agent can read the terms you kept from it in the signed token.
 
 A request marked **Client not authenticated** was submitted before clients had credentials, and its agent cannot collect the token. Copy the token and give it to the agent.
 

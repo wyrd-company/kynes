@@ -28,7 +28,7 @@ use super::custody::{SignError, Signed, ToSign};
 use super::store::{
     AddOutcome, ClaimOutcome, DenyOutcome, OperatorRecord, RequestKind, RequestRecord, RequestStatus, StoreError, TokenRecord,
 };
-use super::terms::{Nonconforming, OperatorChoice, Terms};
+use super::terms::{Nonconforming, OperatorChoice, Terms, TermsGrant};
 use super::{Attempt, Service, Unstored};
 use crate::identity::{Identity, IdentityError, Kind};
 use crate::token::{self, Grant, GrantEntry, OPERATOR_GRANT, RequestError, TokenRequest};
@@ -397,12 +397,12 @@ struct RequestEntry {
     decided_by: Option<String>,
     decided_at: Option<String>,
     token_id: Option<String>,
-    requested: TokenRequestBody,
+    requested: ProposedToken,
     approved: Option<TokenRequestBody>,
 }
 
 fn request_entry(record: RequestRecord) -> Result<RequestEntry, ApiError> {
-    let requested: TokenRequestBody = serde_json::from_str(&record.request)
+    let requested: ProposedToken = serde_json::from_str(&record.request)
         .map_err(|error| ApiError::internal(format!("The stored request {} could not be read: {error}.", record.id)))?;
     let approved = match record.final_request {
         Some(text) => Some(
@@ -472,6 +472,7 @@ fn routes() -> Routes {
         .get("/api/public/operators", list_operators)
         .get("/api/public/operators/{operator}", get_operator)
         .get("/api/public/revocations", list_revocations)
+        .get("/api/agent/templates", templates::list_for_agents)
         .post("/api/agent/requests", submit_request)
         .post("/api/agent/requests/{id}/pickup", pick_up)
         .get("/auth/login", sign_in::login)
@@ -624,7 +625,10 @@ struct SubmittedToken {
     _kind: RequestKind,
     #[serde(rename = "pickup-hash")]
     _pickup_hash: PickupHash,
-    label: String,
+    #[serde(default, deserialize_with = "optional_text")]
+    label: Option<String>,
+    #[serde(default, deserialize_with = "optional_text")]
+    template: Option<String>,
     subject: SubjectBody,
     #[serde(default)]
     operator_choice: Option<OperatorChoice>,
@@ -638,11 +642,97 @@ struct SubmittedToken {
     lifetime_seconds: Option<i64>,
 }
 
-impl From<SubmittedToken> for TokenRequestBody {
-    fn from(submitted: SubmittedToken) -> TokenRequestBody {
-        let SubmittedToken { _kind, _pickup_hash, label, subject, operator_choice, grants, directives, expires_at, lifetime_seconds } =
-            submitted;
-        TokenRequestBody { label, subject, operator_choice, grants, directives, expires_at, lifetime_seconds }
+fn optional_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
+}
+
+/// The stored proposal. Only a template can leave a grant blank. Old proposals have no source.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct ProposedToken {
+    label: String,
+    subject: SubjectBody,
+    #[serde(default)]
+    operator_choice: Option<OperatorChoice>,
+    #[serde(default)]
+    grants: Vec<TermsGrant>,
+    #[serde(default)]
+    directives: Vec<String>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    expires_at: Option<OffsetDateTime>,
+    #[serde(default)]
+    lifetime_seconds: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    template: Option<TemplateSource>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct TemplateSource {
+    name: String,
+    owner: Option<String>,
+    revision: i64,
+    supplied: Vec<String>,
+}
+
+impl SubmittedToken {
+    /// Validate only what the agent sent, even when it asked to inherit the label. No validation here reads private terms.
+    fn checked(self, now: OffsetDateTime) -> Result<(ProposedToken, Option<String>, bool), ApiError> {
+        let SubmittedToken {
+            _kind,
+            _pickup_hash,
+            label,
+            template,
+            subject,
+            operator_choice,
+            grants,
+            directives,
+            expires_at,
+            lifetime_seconds,
+        } = self;
+        if grants.len() > MAX_REQUEST_ROWS {
+            return Err(ApiError::invalid("grants", format!("at most {MAX_REQUEST_ROWS} grants may be requested at once")));
+        }
+        if directives.len() > MAX_REQUEST_ROWS {
+            return Err(ApiError::invalid("directives", format!("at most {MAX_REQUEST_ROWS} directives may be requested at once")));
+        }
+        let has_label = label.is_some();
+        let label = match label {
+            Some(label) => label,
+            None if template.is_some() => "Token request".to_owned(),
+            None => return Err(ApiError::invalid("label", "give a label or name a template")),
+        };
+        let mut body = TokenRequestBody { label, subject, operator_choice, grants, directives, expires_at, lifetime_seconds };
+        let request = body.to_sign()?.at(now)?;
+        token::preview(&request, "kynes", now).map_err(refused)?;
+        normalize_request_body(&mut body);
+        let TokenRequestBody { label, subject, operator_choice, grants, directives, expires_at, lifetime_seconds } = body;
+        let grants =
+            grants.into_iter().map(|GrantRow { name, value, delegable }| TermsGrant { name, value: Some(value), delegable }).collect();
+        let proposed = ProposedToken { label, subject, operator_choice, grants, directives, expires_at, lifetime_seconds, template: None };
+        Ok((proposed, template, has_label))
+    }
+}
+
+impl ProposedToken {
+    /// Takes a copy of the current revision and records only which fields the agent contributed to that copy.
+    async fn start_from(&mut self, service: &Service, name: String, has_label: bool) -> Result<(), ApiError> {
+        let (owner, revision, terms) = templates::named(service, &name).await?;
+        let (terms, mut supplied) = terms.fill(
+            has_label.then(|| std::mem::take(&mut self.label)),
+            self.operator_choice,
+            std::mem::take(&mut self.grants),
+            std::mem::take(&mut self.directives),
+            self.lifetime_seconds,
+            self.expires_at.is_some(),
+        );
+        supplied.push("subject".to_owned());
+        self.label = terms.label;
+        self.operator_choice = terms.operator_choice;
+        self.grants = terms.grants;
+        self.directives = terms.directives;
+        self.lifetime_seconds = terms.lifetime_seconds;
+        self.template = Some(TemplateSource { name, owner, revision, supplied });
+        Ok(())
     }
 }
 
@@ -664,26 +754,24 @@ async fn submit_request(
         return submitted_again(&service, known, &submission_hash).await;
     }
     let SubmittedKind { kind } = parse_json(&bytes)?;
-    let mut body = match kind {
-        RequestKind::Token => TokenRequestBody::from(parse_json::<SubmittedToken>(&bytes)?),
+    let now = service.now();
+    let (mut body, template, has_label) = match kind {
+        RequestKind::Token => parse_json::<SubmittedToken>(&bytes)?.checked(now)?,
         RequestKind::Voucher | RequestKind::Template => {
             return Err(ApiError::invalid("kind", format!("this service does not take {} requests, only token requests", kind.as_str())));
         }
     };
-
-    if body.grants.len() > MAX_REQUEST_ROWS {
-        return Err(ApiError::invalid("grants", format!("at most {MAX_REQUEST_ROWS} grants may be requested at once")));
-    }
-    if body.directives.len() > MAX_REQUEST_ROWS {
-        return Err(ApiError::invalid("directives", format!("at most {MAX_REQUEST_ROWS} directives may be requested at once")));
-    }
-    let now = service.now();
-    let request = body.to_sign()?.at(now)?;
-    // Reuse the token module's authority-block validation with a syntactically valid handle.
-    token::preview(&request, "kynes", now).map_err(refused)?;
-    normalize_request_body(&mut body);
-    let stored = serde_json::to_string(&body).map_err(|error| ApiError::internal(format!("The request could not be stored: {error}.")))?;
     let pickup_hash = pickup_hash?;
+    if let Some(name) = template
+        && let Err(error) = body.start_from(&service, name, has_label).await
+    {
+        // A concurrent copy of this submission may already have taken the revision that has since been deleted.
+        if let Some(known) = service.store().submitted_request(pickup_hash.request_id()).await? {
+            return submitted_again(&service, known, &submission_hash).await;
+        }
+        return Err(error);
+    }
+    let stored = serde_json::to_string(&body).map_err(|error| ApiError::internal(format!("The request could not be stored: {error}.")))?;
     let record = RequestRecord {
         id: pickup_hash.request_id().to_owned(),
         kind,
@@ -1020,7 +1108,7 @@ async fn approve_request(
         body
     });
     // What was decided is settled before anything about the content is checked: the approved expiry may have passed since, and a different approval is refused as one, whatever else is wrong with it.
-    let known = service.store().submitted_request(&id).await?.ok_or_else(no_request)?;
+    let known = service.store().request_for_decision(&operator, &id).await?.ok_or_else(no_request)?;
     if known.status != RequestStatus::Pending {
         let approved = body.and_then(|body| text(&body)).ok();
         let same = |held: &Unstored| held.token.operator == operator && Some(&held.approved) == approved.as_ref();

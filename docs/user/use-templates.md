@@ -28,6 +28,8 @@ Click **New token** on the template, or open the new-token form and choose it un
 
 The token holds a copy of what you signed. Changing or deleting the template later does not change it.
 
+Agents can see the team's current revisions with `kynes templates` and [start a request from a template](request-a-token.md#start-from-a-template). The pending request keeps the terms and revision it was submitted with.
+
 ## Change a template
 
 Open the template and click **Edit**. Saving adds a revision. Earlier revisions are kept, with who saved each and when, and every use of the template takes the newest one.

@@ -107,7 +107,8 @@ Submit a token request to the Kynes service for an operator to review, and with 
 
 | Flag | Value | Description | Environment |
 |---|---|---|---|
-| `--label` | string | Short name for the requested token explaining what it is for (at most 200 characters) Required. |  |
+| `--label` | string | Short name explaining what the token is for (at most 200 characters). Required unless a template is named. |  |
+| `--template` | string | Start from a team template (NAME) or a personal template (OPERATOR/NAME) |  |
 | `--as` | string | Subject identity to request the token for, written &lt;kind&gt;:&lt;id&gt;, in place of the one detected from the environment. | `T3CODE_THREAD_ID`, `DAG_NAME`, `DAG_RUN_ID` |
 | `--operator-choice` |  | Ask for the operator choice grant (`operator=<handle>`) |  |
 | `--operator-choice-delegable` |  | Ask for the operator choice grant (`operator=<handle>`) as delegable; implies --operator-choice. |  |
@@ -142,6 +143,7 @@ Text by default; json with `--json`.
 ### Examples
 
 ```sh
+kynes request --template release --grant merge=wyrd-company/kynes --wait
 kynes request --label "Kynes 0.2.0 release" --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h
 kynes request --label "Review PR" --as t3-thread:4f1c --grant merge=wyrd-company/kynes --json
 kynes request --label "Review PR" --grant merge=wyrd-company/kynes --ttl 2h --wait --timeout 10m
@@ -188,6 +190,47 @@ Text by default; json with `--json`.
 ```sh
 kynes collect 0123456789abcdef0123456789abcdef --wait --timeout 10m
 kynes collect 0123456789abcdef0123456789abcdef --json
+```
+
+## `kynes templates`
+
+List the team's templates, or show one by name.
+
+### Arguments
+
+| Argument | Description |
+|---|---|
+| `<NAME>` | Print only the team template with this name.. |
+
+### Options
+
+| Flag | Value | Description | Environment |
+|---|---|---|---|
+| `--json` |  | Print the team's templates as a JSON array, or one named template as a JSON object. |  |
+| `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
+| `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
+| `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
+| `--service-url` | url | The URL of the Kynes service that publishes operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS. | `KYNES_CREDENTIALS` |
+
+### Output
+
+Text by default; json with `--json`.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | The team's templates, or the one named, are on standard output. |
+| `1` | No team template has that name. |
+| `2` | The command line or configuration is wrong, offline mode is in effect, or the client's credentials are missing, cannot be read or were refused. |
+| `3` | The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown. |
+
+### Examples
+
+```sh
+kynes templates
+kynes templates release --json
 ```
 
 ## `kynes whoami`

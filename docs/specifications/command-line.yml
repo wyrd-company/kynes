@@ -75,6 +75,8 @@ validation-criteria: >-
 
   A test shows that `kynes request-voucher --wait` ends with a voucher that `kynes request --voucher-file` accepts, that `kynes collect` returns it again after the file is deleted, and that the terms printed are those approved.
 
+  A test lists the team's templates, uses `kynes request --template release --grant merge=wyrd-company/kynes --wait`, approves the proposed terms and verifies the collected token.
+
   A test shows that a template printed by `kynes templates <name> --json`, edited and given to `kynes request-template --file` becomes the next revision once approved.
 
   Tests show that each agent command exits `2` with no credentials and with refused ones, that a request whose credentials are refused while it is sent again can still be collected, that the secret is not sent to a redirect's target, over plain `http` to another machine or to a configured proxy, or to a service the credentials file does not name, that offline mode set in a file stops each agent command, and that `verify` and `attenuate` work without credentials.

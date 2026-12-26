@@ -93,6 +93,18 @@ export interface TokenEntry {
 /** What a request asks an operator to approve. */
 export type RequestKind = "token";
 
+export interface RequestTemplate {
+  name: string;
+  owner: string | null;
+  revision: number;
+  supplied: string[];
+}
+
+export interface ProposedToken extends Omit<TokenRequest, "grants"> {
+  grants?: TermsGrant[];
+  template?: RequestTemplate;
+}
+
 export interface RequestEntry {
   id: string;
   kind: RequestKind;
@@ -103,7 +115,7 @@ export interface RequestEntry {
   "decided-by": string | null;
   "decided-at": string | null;
   "token-id": string | null;
-  requested: TokenRequest;
+  requested: ProposedToken;
   approved: TokenRequest | null;
 }
 

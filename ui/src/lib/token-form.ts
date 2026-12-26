@@ -1,10 +1,10 @@
 // The new-token form's state, and how it becomes a token request and takes the service's errors back. Kept apart from the view so it can be tested without a browser. The template form shares what is about terms.
 
-import type { SubjectKind, Terms, TokenRequest } from "@/lib/api";
+import type { ProposedToken, SubjectKind, Terms, TokenRequest } from "@/lib/api";
 import { SUBJECT_KINDS } from "@/lib/terms";
 import { DEFAULT_DURATION, DURATIONS, expiryFor, type Ttl, toLocalInput, toWire } from "@/lib/time";
 
-export type Row =
+export type Row = { source?: "agent" | "template" | "value" } & (
   | {
       key: string;
       type: "grant";
@@ -14,7 +14,8 @@ export type Row =
       /** The template that the row comes from leaves the value to whoever uses it. */
       leftBlank?: boolean;
     }
-  | { key: string; type: "directive"; text: string };
+  | { key: string; type: "directive"; text: string }
+);
 
 /** What the token form and the template form have in common. */
 export interface TermsForm {
@@ -103,12 +104,22 @@ export function formFromTemplate(template: Terms, subject: Pick<TokenForm, "kind
 }
 
 /** Prefills the token form from a submitted token request so an operator can review and edit every field. */
-export function formFromRequest(request: TokenRequest): TokenForm {
+export function formFromRequest(request: ProposedToken): TokenForm {
   const expiresAt = request["expires-at"];
   const parsedExpiry = expiresAt ? new Date(expiresAt) : null;
   const validExpiry = parsedExpiry && !Number.isNaN(parsedExpiry.getTime()) ? parsedExpiry : null;
+  const terms = termsForm(request);
+  if (request.template) {
+    const supplied = new Set(request.template.supplied);
+    let grant = 0;
+    let directive = 0;
+    for (const row of terms.rows) {
+      const path = row.type === "grant" ? `grants[${grant++}]` : `directives[${directive++}]`;
+      row.source = supplied.has(path) ? "agent" : supplied.has(`${path}.value`) ? "value" : "template";
+    }
+  }
   return {
-    ...termsForm(request),
+    ...terms,
     kind: request.subject.kind,
     id: request.subject.id,
     ttl: request["lifetime-seconds"] ?? (validExpiry ? "date" : "none"),
@@ -172,7 +183,8 @@ export function localErrors(form: TokenForm, now: Date): Errors {
   if (!form.id.trim()) errors["subject.id"] = "Give the id of the thread, workflow or run that will hold the token.";
   else if (form.kind === "dagu-run" && !/^[^/]+\/.+$/.test(form.id))
     errors["subject.id"] = "A Dagu run id is <DAG name>/<run id>.";
-  for (const row of filledRows(form).grants) {
+  for (const row of form.rows) {
+    if (row.type !== "grant" || (!row.leftBlank && isBlank(row))) continue;
     if (!row.name.trim()) errors[rowField(row.key, "name")] = "Choose or type a grant name.";
     if (!row.value) errors[rowField(row.key, "value")] = "Give the grant a value.";
   }

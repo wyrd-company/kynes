@@ -16,6 +16,7 @@ mod render;
 pub mod request;
 pub mod serve;
 pub mod spec;
+pub mod templates;
 
 /// Kynes: a delegated security system.
 ///
@@ -43,6 +44,9 @@ pub enum Command {
     /// Collect the token of a request that was submitted from this machine, as often as needed while it is live.
     #[command(after_long_help = help_tail(&["collect"]))]
     Collect(pickup::CollectArgs),
+    /// List the team's templates, or show one by name.
+    #[command(after_long_help = help_tail(&["templates"]))]
+    Templates(templates::TemplatesArgs),
     /// Print the holder identities detected from the environment, one per line.
     #[command(after_long_help = help_tail(&["whoami"]))]
     Whoami(WhoamiArgs),
@@ -123,6 +127,18 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
         ],
     ),
     (
+        &["templates"],
+        &[
+            (0, "The team's templates, or the one named, are on standard output."),
+            (1, "No team template has that name."),
+            (
+                2,
+                "The command line or configuration is wrong, offline mode is in effect, or the client's credentials are missing, cannot be read or were refused.",
+            ),
+            (3, "The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown."),
+        ],
+    ),
+    (
         &["collect"],
         &[
             (0, "The token was collected; its file is named in the output."),
@@ -180,11 +196,13 @@ pub const EXAMPLES: &[(CommandPath, &[&str])] = &[
     (
         &["request"],
         &[
+            "kynes request --template release --grant merge=wyrd-company/kynes --wait",
             "kynes request --label \"Kynes 0.2.0 release\" --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h",
             "kynes request --label \"Review PR\" --as t3-thread:4f1c --grant merge=wyrd-company/kynes --json",
             "kynes request --label \"Review PR\" --grant merge=wyrd-company/kynes --ttl 2h --wait --timeout 10m",
         ],
     ),
+    (&["templates"], &["kynes templates", "kynes templates release --json"]),
     (
         &["collect"],
         &["kynes collect 0123456789abcdef0123456789abcdef --wait --timeout 10m", "kynes collect 0123456789abcdef0123456789abcdef --json"],

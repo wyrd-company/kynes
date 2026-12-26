@@ -140,6 +140,27 @@ impl Store {
         .await
     }
 
+    /// The team's templates, by name, with their current revisions.
+    pub async fn team_templates(&self) -> Result<Vec<TemplateRecord>, StoreError> {
+        self.run(|connection| {
+            let mut statement = connection.prepare(&format!("{} ORDER BY name", select_readable()))?;
+            let rows = statement.query_map([None::<String>], template_record)?;
+            rows.collect()
+        })
+        .await
+    }
+
+    /// The current revision of the template in this exact scope and under this name.
+    pub async fn named_template(&self, owner: Option<&str>, name: &str) -> Result<Option<TemplateRecord>, StoreError> {
+        let (owner, name) = (owner.map(str::to_owned), name.to_owned());
+        self.run(move |connection| {
+            connection
+                .query_row(&format!("{} AND owner IS ?1 AND name = ?2", select_readable()), params![owner, name], template_record)
+                .optional()
+        })
+        .await
+    }
+
     /// One template that `operator` can read.
     pub async fn template(&self, operator: &str, id: &str) -> Result<Option<TemplateRecord>, StoreError> {
         let (operator, id) = (operator.to_owned(), id.to_owned());

@@ -80,6 +80,50 @@ pub struct Limits {
 }
 
 impl Terms {
+    /// Applies a submission to these terms, returning the fields contributed by the agent. A fixed expiry, when supplied, also replaces the inherited lifetime.
+    pub fn fill(
+        mut self,
+        label: Option<String>,
+        choice: Option<OperatorChoice>,
+        grants: Vec<TermsGrant>,
+        directives: Vec<String>,
+        lifetime: Option<i64>,
+        has_expiry: bool,
+    ) -> (Terms, Vec<String>) {
+        let mut supplied = Vec::new();
+        if let Some(label) = label {
+            self.label = label;
+            supplied.push("label".to_owned());
+        }
+        if lifetime.is_some() || has_expiry {
+            self.lifetime_seconds = lifetime;
+            supplied.push(if has_expiry { "expires-at" } else { "lifetime-seconds" }.to_owned());
+        }
+        if self.operator_choice.is_none() && choice.is_some() {
+            self.operator_choice = choice;
+            supplied.push("operator-choice".to_owned());
+        }
+        for grant in grants {
+            if self.grants.iter().any(|row| row.name == grant.name && row.value.is_some() && row.value == grant.value) {
+                continue;
+            }
+            if let Some(index) = self.grants.iter().position(|row| row.name == grant.name && row.value.is_none()) {
+                self.grants[index].value = grant.value;
+                supplied.push(format!("grants[{index}].value"));
+            } else {
+                supplied.push(format!("grants[{}]", self.grants.len()));
+                self.grants.push(grant);
+            }
+        }
+        for directive in directives {
+            if !self.directives.contains(&directive) {
+                supplied.push(format!("directives[{}]", self.directives.len()));
+                self.directives.push(directive);
+            }
+        }
+        (self, supplied)
+    }
+
     /// The request for a token on these terms for `subject`, signed at `now`. A grant left blank is refused, and the `token` module checks the rest.
     pub fn to_request(&self, subject: Identity, now: OffsetDateTime) -> Result<TokenRequest, Nonconforming> {
         let grant = |(index, row): (usize, &TermsGrant)| match &row.value {
@@ -197,6 +241,74 @@ mod tests {
                 expires: Some(datetime!(2026-12-16 09:00 UTC)),
             }
         );
+    }
+
+    #[test]
+    fn submissions_fill_first_blanks_preserve_template_flags_and_record_origin() {
+        let row = |name: &str, value: Option<&str>, delegable: bool| TermsGrant {
+            name: name.to_owned(),
+            value: value.map(str::to_owned),
+            delegable,
+        };
+        let template = Terms {
+            grants: vec![
+                row("merge", None, false),
+                row("merge", Some("known"), true),
+                row("merge", None, true),
+                row("merge", None, false),
+                row("release", None, false),
+            ],
+            ..terms(json!({
+                "label": "Release", "operator-choice": {"delegable": false},
+                "directives": ["Review CI"], "lifetime-seconds": 3600,
+                "limits": { "max-tokens": 2 }
+            }))
+        };
+        let (filled, supplied) = template.clone().fill(
+            Some("Release Kynes".to_owned()),
+            Some(OperatorChoice { delegable: true }),
+            vec![
+                row("merge", Some("known"), false),
+                row("merge", Some("first"), true),
+                row("merge", Some("second"), false),
+                row("merge", Some("Known"), true),
+                row("audit", Some("production"), true),
+            ],
+            vec!["Review CI".to_owned(), "Notify the operator".to_owned()],
+            Some(1800),
+            false,
+        );
+        assert_eq!(
+            filled,
+            Terms {
+                label: "Release Kynes".to_owned(),
+                grants: vec![
+                    row("merge", Some("first"), false),
+                    row("merge", Some("known"), true),
+                    row("merge", Some("second"), true),
+                    row("merge", Some("Known"), false),
+                    row("release", None, false),
+                    row("audit", Some("production"), true),
+                ],
+                directives: vec!["Review CI".to_owned(), "Notify the operator".to_owned()],
+                lifetime_seconds: Some(1800),
+                ..template.clone()
+            }
+        );
+        assert_eq!(
+            supplied,
+            ["label", "lifetime-seconds", "grants[0].value", "grants[2].value", "grants[3].value", "grants[5]", "directives[1]",]
+        );
+        assert_eq!(template.clone().fill(None, None, vec![], vec![], None, false), (template.clone(), vec![]));
+        let (fixed, supplied) = template.fill(None, None, vec![], vec![], None, true);
+        assert_eq!(fixed.lifetime_seconds, None);
+        assert_eq!(supplied, ["expires-at"]);
+
+        let choice = Some(OperatorChoice { delegable: true });
+        let (filled, supplied) = terms(json!({ "label": "Release" })).fill(None, choice, vec![], vec![], None, false);
+        assert_eq!(filled.lifetime_seconds, None);
+        assert_eq!(filled.operator_choice, choice);
+        assert_eq!(supplied, ["operator-choice"]);
     }
 
     #[test]

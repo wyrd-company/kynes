@@ -25,7 +25,15 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { VisibleText } from "@/components/visible-text";
-import { ApiError, api, describeError, type RequestEntry, type TokenEntry, type TokenRequest } from "@/lib/api";
+import {
+  ApiError,
+  api,
+  describeError,
+  type RequestEntry,
+  type RequestTemplate,
+  type TokenEntry,
+  type TokenRequest,
+} from "@/lib/api";
 import { requestQuery, tokenQuery, tokensQuery, useMe } from "@/lib/queries";
 import { formatDateTime } from "@/lib/time";
 import { formFromRequest } from "@/lib/token-form";
@@ -158,6 +166,7 @@ export function RequestDetailView({ id }: { id: string }) {
           <TokenEditor
             key={query.data.id}
             initialForm={initialForm}
+            requestTemplate={query.data.requested.template}
             draft={asTemplate.draft}
             onSaveAsTemplate={asTemplate.onSaveAsTemplate}
             intro={
@@ -172,6 +181,18 @@ export function RequestDetailView({ id }: { id: string }) {
                   Review every field below—agent-submitted text is untrusted. You can edit any field before previewing
                   and signing, or deny the request.
                 </p>
+                {query.data.requested.template && (
+                  <>
+                    <RequestSource template={query.data.requested.template} />
+                    <p className="mt-2">Source labels describe the request as submitted.</p>
+                    {query.data.requested.template.owner && (
+                      <p className="mt-2">
+                        If you approve, the agent can collect the token and read the terms you signed, including any
+                        kept from your personal template.
+                      </p>
+                    )}
+                  </>
+                )}
               </>
             }
             signLabel="Approve and sign token"
@@ -301,6 +322,7 @@ function UnstoredRequest({
           <PreviewSummary request={approved} operator={operator} />
         </Section>
         <Section title="Original request">
+          {entry.requested.template && <RequestSource template={entry.requested.template} />}
           <PreviewSummary request={entry.requested} operator={operator} />
         </Section>
       </div>
@@ -394,5 +416,13 @@ function DecidedRequest({
         </Section>
       </div>
     </>
+  );
+}
+
+function RequestSource({ template }: { template: RequestTemplate }) {
+  return (
+    <p className="my-2">
+      Started from <VisibleText text={template.name} className="font-mono" />, revision {template.revision}.
+    </p>
   );
 }

@@ -93,13 +93,33 @@ paths:
                 $ref: "#/components/schemas/Revocations"
         default:
           $ref: "#/components/responses/Unavailable"
+  /api/agent/templates:
+    get:
+      operationId: listTeamTemplates
+      tags: [agent]
+      summary: List the team's templates.
+      security:
+        - client: []
+      responses:
+        "200":
+          description: Only team templates, by name, with the terms and limits of each current revision.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AgentTemplate"
+        "401":
+          $ref: "#/components/responses/ClientUnauthorized"
+        default:
+          $ref: "#/components/responses/Unavailable"
   /api/agent/requests:
     post:
       operationId: submitRequest
       tags: [agent]
       summary: Submit a request for an operator to review.
       description: >-
-        Stores what an agent asks an operator to approve as pending, with the name of the client it came from. The `kind` says what it is, and a field that does not belong to that kind is refused. This release takes the kind `token` alone, and answers any other with 422 `invalid-request` for `kind`. A body larger than 64 KiB answers 400 `bad-request`, and more than 100 grants or 100 directives answer 422 `invalid-request`. The response holds the request's id, status, creation time and review URL, and nothing of its content.
+        Stores what an agent asks an operator to approve as pending, with the name of the client it came from. The `kind` says what it is, and a field that does not belong to that kind is refused. This release takes the kind `token` alone, and answers any other with 422 `invalid-request` for `kind`. A body larger than 64 KiB answers 400 `bad-request`, and more than 100 grants or 100 directives answer 422 `invalid-request`. The response holds the request's id, status, creation time and review URL, and nothing of its content. A token request may name a template instead of giving a label. Submission validates only what the agent supplied. A missing template answers 422 for `template`; a stored request keeps its source revision and the contribution of each field for the operator to review.
 
         The request's id is the first 32 characters of its `pickup-hash`. A submission whose id is stored already is recognised before its content is checked. The same body, byte for byte, answers 200 with the request as it is now, so a client that got no answer sends it again. While the token is being signed, that answer waits until the attempt has ended. A token that was signed and could not be stored is stored first, and answers 503 `token-not-stored` when that fails again. Any other body answers 409 `pickup-hash-in-use`.
       security:
@@ -488,7 +508,7 @@ paths:
             default: pending
       responses:
         "200":
-          description: The requests, the most recently submitted first.
+          description: The requests, the most recently submitted first. A request from a personal template is included only for its owner.
           content:
             application/json:
               schema:
@@ -504,7 +524,7 @@ paths:
       operationId: getRequest
       tags: [session]
       summary: Return one request.
-      description: Returns a pending request or one this operator decided. A request decided by another operator is not found, and neither is one whose token is being signed at that moment.
+      description: Returns a pending request or one this operator decided. A request decided by another operator is not found, and neither is one whose token is being signed at that moment or that starts from another operator's personal template.
       security:
         - session: []
       parameters:
@@ -1377,11 +1397,31 @@ components:
           uniqueItems: true
           items:
             $ref: "#/components/schemas/GrantName"
+    TemplateReference:
+      description: The template's name, prefixed with the operator and a slash for a personal template.
+      type: string
+      pattern: "^([a-z0-9][a-z0-9-]*/)?[a-z0-9][a-z0-9-]*$"
+    AgentTemplate:
+      description: A team template's current revision, as returned to a configured client.
+      allOf:
+        - $ref: "#/components/schemas/Terms"
+        - type: object
+          required: [id, name, revision, label, operator-choice, grants, directives, lifetime-seconds, limits]
+          properties:
+            id:
+              type: string
+              pattern: "^[0-9a-f]{32}$"
+            name:
+              $ref: "#/components/schemas/GrantName"
+            revision:
+              type: integer
+              minimum: 1
+      unevaluatedProperties: false
     SubmittedRequest:
-      description: What an agent submits. It is a token request with its `kind` and `pickup-hash`, and follows the same rules.
+      description: What an agent submits. It is a token request with its `kind` and `pickup-hash`. With a template, the label is optional and the supplied fields follow the same rules.
       type: object
       additionalProperties: false
-      required: [kind, pickup-hash, label, subject]
+      required: [kind, pickup-hash, subject]
       properties:
         kind:
           description: What the request asks for.
@@ -1392,6 +1432,8 @@ components:
           pattern: "^[0-9a-f]{64}$"
         label:
           $ref: "#/components/schemas/TokenRequest/properties/label"
+        template:
+          $ref: "#/components/schemas/TemplateReference"
         subject:
           $ref: "#/components/schemas/TokenRequest/properties/subject"
         operator-choice:
@@ -1406,6 +1448,9 @@ components:
           $ref: "#/components/schemas/TokenRequest/properties/lifetime-seconds"
       allOf:
         - $ref: "#/components/schemas/OneEnd"
+        - anyOf:
+            - required: [label]
+            - required: [template]
     RequestReceipt:
       description: What an agent gets back when it submits a request.
       type: object
@@ -1455,6 +1500,50 @@ components:
           properties:
             status:
               enum: [pending, denied, interrupted, expired, revoked]
+    ProposedToken:
+      description: The proposed token seen by an operator. A grant inherited from a template may be blank until the operator sets its value.
+      type: object
+      additionalProperties: false
+      required: [label, subject]
+      properties:
+        label:
+          $ref: "#/components/schemas/TokenRequest/properties/label"
+        subject:
+          $ref: "#/components/schemas/TokenRequest/properties/subject"
+        operator-choice:
+          $ref: "#/components/schemas/TokenRequest/properties/operator-choice"
+        grants:
+          type: array
+          items:
+            $ref: "#/components/schemas/TemplateGrant"
+        directives:
+          $ref: "#/components/schemas/TokenRequest/properties/directives"
+        expires-at:
+          $ref: "#/components/schemas/TokenRequest/properties/expires-at"
+        lifetime-seconds:
+          $ref: "#/components/schemas/TokenRequest/properties/lifetime-seconds"
+        template:
+          type: object
+          additionalProperties: false
+          required: [name, owner, revision, supplied]
+          properties:
+            name:
+              $ref: "#/components/schemas/TemplateReference"
+            owner:
+              description: The owner of a personal template, or null for a team template.
+              oneOf:
+                - $ref: "#/components/schemas/Handle"
+                - type: "null"
+            revision:
+              type: integer
+              minimum: 1
+            supplied:
+              description: Paths of fields supplied by the agent. A grant row marked only at its value keeps the template's name and delegability.
+              type: array
+              items:
+                type: string
+      allOf:
+        - $ref: "#/components/schemas/OneEnd"
     RequestEntry:
       description: A stored request shown to a signed-in operator.
       type: object
@@ -1493,7 +1582,7 @@ components:
               pattern: "^[0-9a-f]{32}$"
             - type: "null"
         requested:
-          $ref: "#/components/schemas/TokenRequest"
+          $ref: "#/components/schemas/ProposedToken"
         approved:
           description: What the operator approved, or null when they approved nothing.
           oneOf:

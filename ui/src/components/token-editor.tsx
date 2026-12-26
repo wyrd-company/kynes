@@ -30,6 +30,8 @@ import {
   ApiError,
   api,
   describeError,
+  type ProposedToken,
+  type RequestTemplate,
   type SubjectKind,
   type Template,
   type TokenEntry,
@@ -86,6 +88,7 @@ export interface Previewed {
 
 export interface TokenEditorProps {
   initialForm: TokenForm;
+  requestTemplate?: RequestTemplate;
   /** What an earlier editor for the same token or request held, in place of the initial form. */
   draft?: TokenDraft;
   /** The template that fills the form in at first. */
@@ -135,6 +138,7 @@ function begin(initialForm: TokenForm, initialTemplate?: Template): TokenDraft {
 /** Shared token editor, Datalog preview, and signing flow used by New Token and Review Token Request. */
 export function TokenEditor({
   initialForm,
+  requestTemplate,
   draft,
   initialTemplate,
   offersTemplates = false,
@@ -170,6 +174,15 @@ export function TokenEditor({
       if (current) previewHeading.current?.focus();
     }
   }, [current, previewed]);
+
+  function source(...fields: string[]) {
+    if (!requestTemplate) return null;
+    return (
+      <p className="text-muted-foreground text-sm">
+        {fields.some((field) => requestTemplate.supplied.includes(field)) ? "From agent" : "From template"}
+      </p>
+    );
+  }
 
   function show(found: Errors) {
     const order = [
@@ -314,6 +327,7 @@ export function TokenEditor({
                   />
                 )}
               </Field>
+              {source("label")}
               <Hidden text={form.label} />
               <fieldset className="grid gap-4 sm:grid-cols-[14rem_1fr]">
                 <legend className="mb-2 text-sm font-medium">Subject</legend>
@@ -360,6 +374,7 @@ export function TokenEditor({
                     />
                   )}
                 </Field>
+                {source("subject")}
                 <Hidden text={form.id} />
               </fieldset>
             </div>
@@ -374,6 +389,7 @@ export function TokenEditor({
               </p>
             }
           >
+            {initialForm.choice && source("operator-choice")}
             <OperatorChoice
               operator={me.data?.operator ?? "your handle"}
               form={form}
@@ -395,6 +411,7 @@ export function TokenEditor({
           </Section>
 
           <Section title="How long it lasts">
+            {source("expires-at", "lifetime-seconds")}
             <TimeToLive
               form={form}
               update={(change) => {
@@ -567,7 +584,7 @@ function TimeToLive({
   );
 }
 
-export function PreviewSummary({ request, operator }: { request: TokenRequest; operator: string }) {
+export function PreviewSummary({ request, operator }: { request: ProposedToken; operator: string }) {
   const [expires, lifetime] = [request["expires-at"], request["lifetime-seconds"]];
   return (
     <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-[8rem_1fr]">

@@ -144,22 +144,42 @@ impl AgentService {
     /// is wrong and does not look it: one that holds a secret stops the
     /// command, and nothing of it is shown.
     pub async fn call<T: Defined>(&self, id: &RequestId, body: String, hold: Duration) -> Result<Answer<T>, Stop> {
+        self.send::<T>(reqwest::Method::POST, Some(id), Some(body), hold).await
+    }
+
+    /// Reads an agent endpoint that needs neither a request id nor a body, with the same checks as a submission.
+    pub async fn get<T: Defined>(&self) -> Result<Answer<T>, Stop> {
+        self.send::<T>(reqwest::Method::GET, None, None, Duration::ZERO).await
+    }
+
+    async fn send<T: Defined>(
+        &self,
+        method: reqwest::Method,
+        id: Option<&RequestId>,
+        body: Option<String>,
+        hold: Duration,
+    ) -> Result<Answer<T>, Stop> {
         let mut url = self.base.clone();
-        let prefix = url.path().trim_end_matches('/').to_owned();
-        url.set_path(&format!("{prefix}{}", T::ENDPOINT.1.replace("{id}", &id.to_string())));
+        let prefix = url.path().trim_end_matches('/');
+        let path = match id {
+            Some(id) => T::ENDPOINT.1.replace("{id}", &id.to_string()),
+            None => T::ENDPOINT.1.to_owned(),
+        };
+        url.set_path(&format!("{prefix}{path}"));
         let shown = url.clone();
         let unreachable =
             |what: &str, error: reqwest::Error| Ok(Answer::None(format!("{what} {shown}: {}", error_chain(&error.without_url()))));
-        let sent = self
+        let request = self
             .http
-            .post(url)
+            .request(method, url)
             .timeout(TIMEOUT + hold)
             .basic_auth(&self.name, Some(self.secret.expose()))
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/json")
-            .body(body)
-            .send()
-            .await;
+            .header("Accept", "application/json");
+        let request = match body {
+            Some(body) => request.header("Content-Type", "application/json").body(body),
+            None => request,
+        };
+        let sent = request.send().await;
         let response = match sent {
             Ok(response) => response,
             Err(error) => return unreachable("could not reach the service at", error),

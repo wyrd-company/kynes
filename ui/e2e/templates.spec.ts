@@ -579,3 +579,63 @@ test("a long name, a long label and hidden characters fit and show", async () =>
   await page.keyboard.press("Escape");
   await call(page, "DELETE", `/api/templates/${id}`);
 });
+
+test("a personal template request shows each source and requires the remaining blank before signing", async ({
+  request,
+}) => {
+  const page = carol.page;
+  const id = await createTemplate(
+    page,
+    "agent-release",
+    {
+      grants: [
+        { name: "merge", value: null, delegable: false },
+        { name: "release", value: null, delegable: true },
+      ],
+    },
+    "personal",
+  );
+  const receipt = await submitRequest(request, origin, {
+    template: "carol/agent-release",
+    subject: { kind: "t3-thread", id: "release-agent" },
+    grants: [
+      { name: "merge", value: "wyrd-company/kynes\u200b", delegable: true },
+      { name: "report", value: "deployment", delegable: false },
+    ],
+    directives: ["Notify the operator"],
+  });
+  expect(receipt.status()).toBe(201);
+  const url = (await receipt.json())["review-url"];
+  await dave.page.goto(url);
+  await expect(dave.page.getByText("Token request not found")).toBeVisible();
+  await page.goto(url);
+  await expect(page.getByText("Started from carol/agent-release, revision 1.")).toBeVisible();
+  await expect(page.getByText(/agent can collect the token and read the terms you signed/)).toBeVisible();
+  const filled = page.getByRole("group", { name: "Grant 1" });
+  await expect(filled.getByText("Value from agent. Name and delegability from template.")).toBeVisible();
+  await expect(filled.getByLabel("Delegable")).not.toBeChecked();
+  await expect(marks(filled, "U+200B")).toBeVisible();
+  const blank = page.getByRole("group", { name: "Grant 2" });
+  await expect(blank.getByText("From template", { exact: true })).toBeVisible();
+  await expect(blank.getByLabel("Value")).toHaveValue("");
+  await expect(blank.getByLabel("Value")).toHaveAttribute("required", "");
+  await expect(page.getByRole("group", { name: "Grant 3" }).getByText("From agent")).toBeVisible();
+  await expect(page.getByRole("group", { name: "Directive 1" }).getByText("From template")).toBeVisible();
+  await expect(page.getByRole("group", { name: "Directive 2" }).getByText("From agent")).toBeVisible();
+  await checkView(page, "agent-template-request");
+
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(blank.getByLabel("Value")).toBeFocused();
+  await expect(page.getByRole("button", { name: "Approve and sign token" })).toHaveCount(0);
+  await blank.getByLabel("Name").fill("");
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(blank.getByLabel("Name")).toBeFocused();
+  await blank.getByLabel("Name").fill("release");
+  await call(page, "DELETE", `/api/templates/${id}`);
+  await blank.getByLabel("Value").fill("wyrd-company/kynes");
+  await page.getByRole("button", { name: "Preview", exact: true }).press("Enter");
+  await expect(page.getByRole("heading", { name: "Preview", exact: true })).toBeFocused();
+  await expect(page.getByTestId("preview")).toContainText('grant("release", "wyrd-company/kynes")');
+  await page.getByRole("button", { name: "Approve and sign token" }).click();
+  await expect(heading(page, "Token signed")).toBeVisible();
+});

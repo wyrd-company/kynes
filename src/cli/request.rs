@@ -13,13 +13,16 @@ use super::agent::AgentArgs;
 use super::holder::{self, Stop, usage};
 use super::pickup::{self, WaitArgs};
 use crate::identity::{self, Identity};
-use crate::token::{Grant, LABEL_MAX, OPERATOR_GRANT};
+use crate::token::{self, Grant, LABEL_MAX, OPERATOR_GRANT};
 
 #[derive(Debug, Args)]
 pub struct RequestArgs {
-    /// Short name for the requested token explaining what it is for (at most 200 characters).
-    #[arg(long, value_name = "TEXT", required = true, value_parser = NonEmptyStringValueParser::new())]
-    pub label: String,
+    /// Short name explaining what the token is for (at most 200 characters). Required unless a template is named.
+    #[arg(long, value_name = "TEXT", required_unless_present = "template", value_parser = NonEmptyStringValueParser::new())]
+    pub label: Option<String>,
+    /// Start from a team template (NAME) or a personal template (OPERATOR/NAME).
+    #[arg(long, value_name = "NAME", value_parser = parse_template)]
+    pub template: Option<String>,
     /// Subject identity to request the token for, written <kind>:<id>, in place of the one detected from the environment.
     #[arg(long = "as", id = "as", value_name = "KIND:ID")]
     pub subject: Option<Identity>,
@@ -53,6 +56,14 @@ pub struct RequestArgs {
     pub agent: AgentArgs,
 }
 
+fn parse_template(text: &str) -> Result<String, String> {
+    let (owner, name) = text.split_once('/').map_or((None, text), |(owner, name)| (Some(owner), name));
+    if !token::is_grant_name(name) || owner.is_some_and(|owner| !token::is_handle(owner)) {
+        return Err("give a template name, or operator/name for a personal template".to_owned());
+    }
+    Ok(text.to_owned())
+}
+
 fn parse_rfc3339(text: &str) -> Result<OffsetDateTime, String> {
     OffsetDateTime::parse(text, &Rfc3339).map_err(|_| format!("{text:?} is not an RFC 3339 timestamp such as 2026-12-25T08:00:00Z"))
 }
@@ -65,7 +76,7 @@ pub async fn run(args: RequestArgs) -> u8 {
 }
 
 async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
-    if args.label.chars().count() > LABEL_MAX {
+    if args.label.as_ref().is_some_and(|label| label.chars().count() > LABEL_MAX) {
         return Err(usage(format_args!("the label is longer than {LABEL_MAX} characters")));
     }
     let env = holder::environment();
@@ -130,7 +141,6 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
     };
 
     let content = [
-        ("label", json!(args.label)),
         ("subject", json!({ "kind": subject.kind().as_str(), "id": subject.id() })),
         ("operator-choice", json!(operator_choice)),
         ("grants", json!(grants)),
@@ -139,6 +149,8 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
     ];
     // Without a time to live the field is left out, because a service that has no lifetimes yet refuses it.
     let lifetime = args.ttl.map(|ttl| ("lifetime-seconds", json!(ttl.as_secs())));
-    let content = content.into_iter().chain(lifetime).map(|(name, value)| (name.to_owned(), value)).collect();
+    let label = args.label.map(|label| ("label", json!(label)));
+    let template = args.template.map(|template| ("template", json!(template)));
+    let content = content.into_iter().chain(lifetime).chain(label).chain(template).map(|(name, value)| (name.to_owned(), value)).collect();
     Ok(pickup::submit("token", content, &args.agent, &args.wait, args.json).await)
 }
