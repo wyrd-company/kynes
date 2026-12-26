@@ -1,5 +1,5 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, Outlet, useNavigate } from "@tanstack/react-router";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { Link, Outlet } from "@tanstack/react-router";
 import { ExternalLinkIcon, LogOutIcon } from "lucide-react";
 import { toast } from "sonner";
 import { KynesMark, REPORT_ISSUE_URL } from "@/components/kynes-mark";
@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { describeError, signOutRequest } from "@/lib/api";
 import { requestsQuery, useMe } from "@/lib/queries";
+import { signedOut } from "@/lib/session";
 
 const NAV = [
   { to: "/tokens", label: "Tokens", exact: true },
@@ -22,14 +23,9 @@ export function AppLayout() {
   const me = useMe();
   const waitingRequests = useQuery(requestsQuery("pending"));
   const waitingCount = waitingRequests.data?.length ?? 0;
-  const queryClient = useQueryClient();
-  const navigate = useNavigate();
   const signOut = useMutation({
     mutationFn: signOutRequest,
-    onSuccess: async () => {
-      queryClient.clear();
-      await navigate({ to: "/sign-in" });
-    },
+    onSuccess: signedOut,
     onError: (error) => toast.error(`Signing out failed. ${describeError(error)}`, { duration: Infinity }),
   });
 

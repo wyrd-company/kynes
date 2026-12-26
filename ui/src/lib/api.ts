@@ -161,9 +161,17 @@ export function describeError(error: unknown): string {
   return error.message;
 }
 
+/** What has to hold before a request that changes something is sent. Signing out needs nothing: it has to work whoever is signed in, and when the service answers little else. */
+let beforeChange: () => Promise<void> = async () => {};
+
+export function checkBeforeEachChange(check: () => Promise<void>) {
+  beforeChange = check;
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const init: RequestInit = { method, credentials: "same-origin", headers: { Accept: "application/json" } };
   if (method !== "GET") {
+    if (path.startsWith("/api/")) await beforeChange();
     // The service accepts a changing request only with a JSON body, even when it takes no input.
     init.headers = { ...init.headers, "Content-Type": "application/json" };
     init.body = JSON.stringify(body ?? {});
