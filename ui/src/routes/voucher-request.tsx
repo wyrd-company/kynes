@@ -24,7 +24,7 @@ import { requestQuery, useMe } from "@/lib/queries";
 import { sessionEnded } from "@/lib/session";
 import { lifetimeText } from "@/lib/template-form";
 import { subjectKindLabel } from "@/lib/terms";
-import { formatDateTime, formatDuration } from "@/lib/time";
+import { formatDateTime } from "@/lib/time";
 import {
   toVoucher,
   type VoucherForm,
@@ -40,13 +40,22 @@ interface Preview {
   datalog: string;
 }
 
-export function VoucherRequestDetail({ entry }: { entry: VoucherRequestEntry }) {
+export function VoucherRequestDetail({
+  entry,
+  conflictMessage,
+  onDecided,
+}: {
+  entry: VoucherRequestEntry;
+  conflictMessage: string | null;
+  onDecided: (error: ApiError) => Promise<boolean>;
+}) {
   const { id, requested } = entry;
   const queryClient = useQueryClient();
   const me = useMe();
   const operator = me.data?.operator ?? "";
   const [initial] = useState(() => voucherRequestForm(requested));
   const [form, setForm] = useState(initial.form);
+  const [source, setSource] = useState(initial.source);
   const [preview, setPreview] = useState<Preview>();
   const [working, setWorking] = useState<"preview" | "approve" | "deny">();
   const [message, setMessage] = useState<string>();
@@ -74,20 +83,24 @@ export function VoucherRequestDetail({ entry }: { entry: VoucherRequestEntry }) 
   ];
   const requester = requested["requested-by"];
   const template = requested.template;
-  const supplied = new Set(template?.supplied);
-  const from = (field: string) => (template ? (supplied.has(field) ? "agent" : "template") : undefined);
   const missingLimit = form.validFor === "none" && !form.maxTokens.trim();
+  const decisionMessage = conflictMessage ?? message;
 
   useEffect(() => {
     if (preview) previewHeading.current?.focus();
   }, [preview]);
   useEffect(() => {
-    if (message) notice.current?.focus();
+    if (decisionMessage) notice.current?.focus();
     else if (confirmed || entry.status !== "pending") heading.current?.focus();
-  }, [message, confirmed, entry.status]);
+  }, [decisionMessage, confirmed, entry.status]);
 
-  function update(change: Partial<VoucherForm>, ...fields: string[]) {
-    changing(...fields);
+  function update(
+    change: Partial<VoucherForm>,
+    field: keyof NonNullable<typeof source> | "date",
+    ...related: string[]
+  ) {
+    changing(field, ...related);
+    setSource((old) => old && { ...old, [field === "date" ? "validFor" : field]: undefined });
     setForm((old) => ({ ...old, ...change }));
   }
 
@@ -133,7 +146,8 @@ export function VoucherRequestDetail({ entry }: { entry: VoucherRequestEntry }) 
 
   async function reloadDecision() {
     try {
-      const found = await api.request(id);
+      await queryClient.cancelQueries({ queryKey: requestQuery(id).queryKey, exact: true });
+      const found = await queryClient.fetchQuery({ ...requestQuery(id), staleTime: 0 });
       if (found.kind !== "voucher") throw new Error("The request kind changed");
       await remember(found);
       setCheckAgain(false);
@@ -164,6 +178,7 @@ export function VoucherRequestDetail({ entry }: { entry: VoucherRequestEntry }) 
     } catch (error) {
       if (error instanceof ApiError && error.signedOut) return sessionEnded();
       setPreview(undefined);
+      if (error instanceof ApiError && error.code === "request-already-decided") return await onDecided(error);
       if (error instanceof ApiError && error.status === 422) {
         show({ [voucherErrorKey(error.field, form)]: describeError(error) }, order);
         return;
@@ -209,12 +224,12 @@ export function VoucherRequestDetail({ entry }: { entry: VoucherRequestEntry }) 
       <PageHeading title={entry.status === "pending" ? "Review voucher request" : "Voucher request"}>
         <RequestStatusBadge status={entry.status} />
       </PageHeading>
-      {message && (
+      {decisionMessage && (
         <Alert ref={notice} tabIndex={-1} variant="warning" className="mb-6">
           <CircleAlertIcon aria-hidden />
           <AlertTitle>Voucher request decision</AlertTitle>
           <AlertDescription className="text-base">
-            <p>{message}</p>
+            <p>{decisionMessage}</p>
             {checkAgain && (
               <Button
                 variant="outline"
@@ -266,7 +281,7 @@ export function VoucherRequestDetail({ entry }: { entry: VoucherRequestEntry }) 
                 <h3 className="font-semibold">
                   <VisibleText text={requested.label} />
                 </h3>
-                <TermsSummary terms={requested} operator={operator} fromApproval />
+                <TermsSummary terms={requested} operator={operator} />
               </div>
             </div>
           </Section>
@@ -312,7 +327,7 @@ export function VoucherRequestDetail({ entry }: { entry: VoucherRequestEntry }) 
                   <Field
                     label={
                       <>
-                        Label <SourceMark source={initial.source?.label} />
+                        Label <SourceMark source={source?.label} />
                       </>
                     }
                     error={errors.label}
@@ -335,7 +350,7 @@ export function VoucherRequestDetail({ entry }: { entry: VoucherRequestEntry }) 
                     update={(change) => update(change, "operator-choice")}
                     error={errors["operator-choice"]}
                     register={register}
-                    source={initial.source?.choice}
+                    source={source?.["operator-choice"]}
                   />
                   <TermsRows
                     rows={form.rows}
@@ -352,7 +367,7 @@ export function VoucherRequestDetail({ entry }: { entry: VoucherRequestEntry }) 
                 <DurationChoice
                   legend={
                     <>
-                      Time to live <SourceMark source={initial.source?.lifetime} />
+                      Time to live <SourceMark source={source?.lifetime} />
                     </>
                   }
                   value={form.lifetime}
@@ -374,16 +389,7 @@ export function VoucherRequestDetail({ entry }: { entry: VoucherRequestEntry }) 
                   <DurationChoice
                     legend={
                       <>
-                        The voucher can be used for{" "}
-                        <SourceMark
-                          source={
-                            requested.limits?.["expires-at"]
-                              ? from("limits.expires-at")
-                              : requested.limits?.["valid-for-seconds"]
-                                ? from("limits.valid-for-seconds")
-                                : undefined
-                          }
-                        />
+                        The voucher can be used for <SourceMark source={source?.validFor} />
                       </>
                     }
                     value={form.validFor}
@@ -423,8 +429,7 @@ export function VoucherRequestDetail({ entry }: { entry: VoucherRequestEntry }) 
                   <Field
                     label={
                       <>
-                        Most tokens it yields{" "}
-                        <SourceMark source={requested.limits?.["max-tokens"] ? from("limits.max-tokens") : undefined} />
+                        Most tokens it yields <SourceMark source={source?.maxTokens} />
                       </>
                     }
                     hint="Leave empty for no count limit."
@@ -484,7 +489,11 @@ export function VoucherRequestDetail({ entry }: { entry: VoucherRequestEntry }) 
           </form>
         ) : (
           <Section title={entry.approved ? "Approved terms and limits" : "Proposed terms and limits"}>
-            <TermsSummary terms={entry.approved ?? requested} operator={entry["decided-by"] ?? operator} />
+            <TermsSummary
+              terms={entry.approved ?? requested}
+              operator={entry["decided-by"] ?? operator}
+              approvedAt={entry.approved ? entry["decided-at"] : null}
+            />
           </Section>
         )}
         {entry.status === "pending" && current && (
@@ -496,7 +505,7 @@ export function VoucherRequestDetail({ entry }: { entry: VoucherRequestEntry }) 
               <p>
                 <VisibleText text={current.terms.label} />
               </p>
-              <TermsSummary terms={current.terms} operator={operator} fromApproval />
+              <TermsSummary terms={current.terms} operator={operator} />
               <p>
                 Example of a token signed now for <code>other:example</code>.
               </p>
@@ -504,7 +513,8 @@ export function VoucherRequestDetail({ entry }: { entry: VoucherRequestEntry }) 
                 <VisibleText text={current.datalog.replace(/\n$/, "")} multiline />
               </pre>
               <p>
-                Whoever holds the voucher can get tokens on these terms. The requester can collect it after you approve.
+                Approval lets the requester collect the voucher immediately and whoever holds it get tokens on these
+                terms within the limits without asking again.
               </p>
               {me.data && !me.data["has-keypair"] && (
                 <p>
@@ -535,37 +545,23 @@ export function VoucherRequestDetail({ entry }: { entry: VoucherRequestEntry }) 
 function TermsSummary({
   terms,
   operator,
-  fromApproval = false,
+  approvedAt,
 }: {
   terms: VoucherRequestEntry["requested"] | VoucherTerms;
   operator: string;
-  fromApproval?: boolean;
+  approvedAt?: string | null;
 }) {
-  const duration = terms.limits?.["valid-for-seconds"];
-  const limits = {
-    "max-tokens": terms.limits?.["max-tokens"] ?? null,
-    "valid-for-seconds": duration ?? null,
-    "expires-at": terms.limits?.["expires-at"] ?? null,
-  };
   return (
     <div className="grid min-w-0 gap-2">
       <GrantList operator={operator} choice={terms["operator-choice"]} grants={terms.grants} />
       <DirectiveList directives={terms.directives} />
       <p>Time to live per token · {lifetimeText(terms)}</p>
-      {limits["max-tokens"] === null && limits["valid-for-seconds"] === null && limits["expires-at"] === null ? (
-        <p>No voucher limit proposed.</p>
-      ) : fromApproval && duration != null ? (
-        <ul className="grid gap-1">
-          <li>
-            {limits["max-tokens"] === null
-              ? "No count limit"
-              : `At most ${limits["max-tokens"]} ${limits["max-tokens"] === 1 ? "token" : "tokens"}`}
-          </li>
-          <li>Usable for {formatDuration(duration)} from approval</li>
-        </ul>
-      ) : (
-        <VoucherLimitsSummary limits={limits} />
-      )}
+      <VoucherLimitsSummary
+        limits={terms.limits}
+        from="approval"
+        approvedAt={approvedAt}
+        missing="No voucher limit proposed."
+      />
     </div>
   );
 }

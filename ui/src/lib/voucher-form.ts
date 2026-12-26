@@ -54,6 +54,8 @@ export function voucherRequestForm(request: ProposedVoucher) {
   const lifetime = request["lifetime-seconds"];
   const validFor = limits?.["valid-for-seconds"];
   const expiresAt = limits?.["expires-at"];
+  const supplied = new Set(request.template?.supplied);
+  const from = (field: string) => (supplied.has(field) ? ("agent" as const) : ("template" as const));
   const form: VoucherForm = {
     ...terms,
     lifetime: lifetime ?? "none",
@@ -64,7 +66,16 @@ export function voucherRequestForm(request: ProposedVoucher) {
     exactExpiresAt: expiresAt ?? undefined,
     maxTokens: limits?.["max-tokens"]?.toString() ?? "",
   };
-  return { form, source };
+  return {
+    form,
+    source: source && {
+      label: source.label,
+      "operator-choice": source.choice,
+      lifetime: lifetime == null ? undefined : source.lifetime,
+      validFor: expiresAt ? from("limits.expires-at") : validFor != null ? from("limits.valid-for-seconds") : undefined,
+      maxTokens: limits?.["max-tokens"] != null ? from("limits.max-tokens") : undefined,
+    },
+  };
 }
 
 function voucherExpiry(form: VoucherForm, now: Date) {

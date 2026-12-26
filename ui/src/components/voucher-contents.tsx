@@ -26,15 +26,34 @@ export function voucherTime(entry: VoucherEntry, now: Date) {
   return `Ends ${formatRelative(end, now)}`;
 }
 
-export function VoucherLimitsSummary({ limits }: { limits: VoucherLimits }) {
-  const count = limits["max-tokens"];
-  const duration = limits["valid-for-seconds"];
-  const date = limits["expires-at"];
+export function VoucherLimitsSummary({
+  limits,
+  from = "creation",
+  approvedAt,
+  missing,
+}: {
+  limits: Partial<VoucherLimits> | null;
+  from?: "creation" | "approval";
+  approvedAt?: string | null;
+  missing?: string;
+}) {
+  const count = limits?.["max-tokens"] ?? null;
+  const duration = limits?.["valid-for-seconds"] ?? null;
+  const date =
+    limits?.["expires-at"] ??
+    (duration !== null && approvedAt ? new Date(Date.parse(approvedAt) + duration * 1000).toISOString() : null);
+  if (missing && count === null && duration === null && date === null) return <p>{missing}</p>;
   return (
     <ul className="grid gap-1">
       <li>{count === null ? "No count limit" : `At most ${count} ${count === 1 ? "token" : "tokens"}`}</li>
       <li>
-        {duration !== null ? `Usable for ${formatDuration(duration)} from creation` : !date && "No time limit"}
+        {duration !== null ? (
+          <span>
+            Usable for {formatDuration(duration)} from {from}
+          </span>
+        ) : (
+          !date && "No time limit"
+        )}
         {date && <span className="block">Usable until {formatDateTime(date)}</span>}
       </li>
     </ul>

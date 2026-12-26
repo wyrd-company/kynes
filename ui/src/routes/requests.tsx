@@ -12,10 +12,11 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { VisibleText } from "@/components/visible-text";
+import { VoucherLimitsSummary } from "@/components/voucher-contents";
 import { describeError, type RequestEntry } from "@/lib/api";
 import { requestsQuery, useMe } from "@/lib/queries";
 import { subjectKindLabel } from "@/lib/terms";
-import { formatDateTime, formatDuration } from "@/lib/time";
+import { formatDateTime } from "@/lib/time";
 
 /** Token requests submitted by agents: by default those that wait for this operator, or with the ones they decided. */
 export function RequestsView({ all, setAll }: { all: boolean; setAll: (all: boolean) => void }) {
@@ -140,14 +141,14 @@ function RequestItem({ entry, operator }: { entry: RequestEntry; operator: strin
         />
         <DirectiveList directives={shown.directives ?? []} />
         {entry.kind === "voucher" && (
-          <p className="text-sm">
-            {limits?.["max-tokens"] != null && `At most ${limits["max-tokens"]} tokens. `}
-            {limits?.["valid-for-seconds"] != null && `Usable for ${formatDuration(limits["valid-for-seconds"])}. `}
-            {limits?.["expires-at"] &&
-              !limits["valid-for-seconds"] &&
-              `Usable until ${formatDateTime(limits["expires-at"])}. `}
-            {!limits?.["max-tokens"] && !limits?.["valid-for-seconds"] && !limits?.["expires-at"] && "Needs a limit."}
-          </p>
+          <div className="text-sm">
+            <VoucherLimitsSummary
+              limits={limits}
+              from="approval"
+              approvedAt={entry.approved ? entry["decided-at"] : null}
+              missing="Needs a limit."
+            />
+          </div>
         )}
       </div>
       <div className="text-sm">

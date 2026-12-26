@@ -164,7 +164,7 @@ export function VoucherDetailView({ id }: { id: string }) {
                 )}
                 <SummaryRow term="Time to live">{lifetimeText(entry)}</SummaryRow>
                 <SummaryRow term="Voucher limits">
-                  <VoucherLimitsSummary limits={entry.limits} />
+                  <VoucherLimitsSummary limits={entry.limits} from={entry["request-id"] ? "approval" : "creation"} />
                 </SummaryRow>
                 {entry["request-id"] && (
                   <SummaryRow term="Request">
