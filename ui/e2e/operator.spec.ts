@@ -396,7 +396,7 @@ test("an agent submits token requests and the operator edits and approves one, d
   await page.goto(`/requests/${thirdReq.id}`);
   await page.getByRole("button", { name: "Preview" }).click();
   await expect(page.getByTestId("preview")).toBeVisible();
-  const concurrentDeny = await page.request.post(`/api/token-requests/${thirdReq.id}/deny`, {
+  const concurrentDeny = await page.request.post(`/api/requests/${thirdReq.id}/deny`, {
     headers: { Origin: baseURL ?? "" },
     data: {},
   });
@@ -430,7 +430,7 @@ test("untouched request expiry round-trips, cross-operator conflicts stay visibl
   await page.getByRole("button", { name: "Preview" }).click();
   await expect(page.getByTestId("preview")).toBeVisible();
   const approveResponse = page.waitForResponse(
-    (resp) => resp.url().endsWith(`/api/token-requests/${dstReq.id}/approve`) && resp.status() === 201,
+    (resp) => resp.url().endsWith(`/api/requests/${dstReq.id}/approve`) && resp.status() === 201,
   );
   await page.getByRole("button", { name: "Approve and sign token" }).click();
   const approvedBody = await (await approveResponse).json();
@@ -465,7 +465,7 @@ test("untouched request expiry round-trips, cross-operator conflicts stay visibl
     }
 
     // boblangley denies the request in his own session before alice submits her decision.
-    const bobDeny = await page.request.post(`/api/token-requests/${raced.id}/deny`, {
+    const bobDeny = await page.request.post(`/api/requests/${raced.id}/deny`, {
       headers: { Origin: baseURL ?? "" },
       data: {},
     });
@@ -478,7 +478,7 @@ test("untouched request expiry round-trips, cross-operator conflicts stay visibl
       await alicePage.getByRole("alertdialog").getByRole("button", { name: "Deny request" }).click();
     }
     await expect(alicePage.getByText("This request was already decided")).toBeVisible();
-    await expect(alicePage.getByText("This token request has already been decided.")).toBeVisible();
+    await expect(alicePage.getByText("This request has already been decided.")).toBeVisible();
     await expect(alicePage.getByText("Token request not found")).toHaveCount(0);
   }
   await aliceContext.close();

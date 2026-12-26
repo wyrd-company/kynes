@@ -23,7 +23,7 @@ use super::Service;
 use super::auth::sign_in;
 use super::auth::{Changing, Operator};
 use super::custody::SignError;
-use super::store::{ClaimOutcome, DenyOutcome, OperatorRecord, StoreError, TokenRecord, TokenRequestRecord};
+use super::store::{ClaimOutcome, DenyOutcome, OperatorRecord, RequestKind, RequestRecord, StoreError, TokenRecord};
 use crate::identity::{Identity, IdentityError, Kind};
 use crate::token::{self, Grant, GrantEntry, OPERATOR_GRANT, RequestError, TokenRequest};
 
@@ -300,12 +300,14 @@ fn entry(record: TokenRecord, now: OffsetDateTime) -> Result<TokenEntry, ApiErro
     })
 }
 
-/// A stored token request as the HTTP interface returns it to a signed-in operator.
+/// A stored request as the HTTP interface returns it to a signed-in operator.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
-struct TokenRequestEntry {
+struct RequestEntry {
     id: String,
+    kind: RequestKind,
     status: String,
+    client: Option<String>,
     created_at: String,
     decided_by: Option<String>,
     decided_at: Option<String>,
@@ -314,7 +316,7 @@ struct TokenRequestEntry {
     approved: Option<TokenRequestBody>,
 }
 
-fn token_request_entry(record: TokenRequestRecord) -> Result<TokenRequestEntry, ApiError> {
+fn request_entry(record: RequestRecord) -> Result<RequestEntry, ApiError> {
     let requested: TokenRequestBody = serde_json::from_str(&record.request)
         .map_err(|error| ApiError::internal(format!("The stored request {} could not be read: {error}.", record.id)))?;
     let approved = match record.final_request {
@@ -324,9 +326,11 @@ fn token_request_entry(record: TokenRequestRecord) -> Result<TokenRequestEntry, 
         ),
         None => None,
     };
-    Ok(TokenRequestEntry {
+    Ok(RequestEntry {
         id: record.id,
+        kind: record.kind,
         status: record.status,
+        client: record.client,
         created_at: rfc3339(record.created),
         decided_by: record.decided_by,
         decided_at: record.decided_at.map(rfc3339),
@@ -384,10 +388,10 @@ fn routes() -> Routes {
         .post("/api/tokens/preview", preview_token)
         .get("/api/tokens/{id}", get_token)
         .post("/api/tokens/{id}/revoke", revoke_token)
-        .get("/api/token-requests", list_token_requests)
-        .get("/api/token-requests/{id}", get_token_request)
-        .post("/api/token-requests/{id}/approve", approve_token_request)
-        .post("/api/token-requests/{id}/deny", deny_token_request)
+        .get("/api/requests", list_requests)
+        .get("/api/requests/{id}", get_request)
+        .post("/api/requests/{id}/approve", approve_request)
+        .post("/api/requests/{id}/deny", deny_request)
         .get("/api/grant-names", get_grant_names)
         .put("/api/grant-names", set_grant_names)
 }
@@ -484,8 +488,10 @@ async fn submit_token_request(State(service): State<Arc<Service>>, request: Requ
     normalize_request_body(&mut body);
     let stored = serde_json::to_string(&body).map_err(|error| ApiError::internal(format!("The request could not be stored: {error}.")))?;
     let id = random_id().map_err(ApiError::internal)?;
-    let record = TokenRequestRecord {
+    let record = RequestRecord {
         id: id.clone(),
+        kind: RequestKind::Token,
+        client: None,
         status: "pending".to_owned(),
         request: stored,
         created: now.unix_timestamp(),
@@ -494,7 +500,7 @@ async fn submit_token_request(State(service): State<Arc<Service>>, request: Requ
         token_id: None,
         final_request: None,
     };
-    service.store().add_token_request(record).await?;
+    service.store().add_request(record).await?;
     let review_url = format!("{}/requests/{id}", service.sessions().public_url());
     Ok((
         StatusCode::CREATED,
@@ -634,22 +640,20 @@ async fn revoke_token(
     Ok(Json(entry(record, now)?))
 }
 
-fn no_token_request() -> ApiError {
-    ApiError::not_found("There is no token request with that id.")
+fn no_request() -> ApiError {
+    ApiError::not_found("There is no request with that id.")
 }
 
 fn already_decided(status: &str, decided_by: Option<&str>, caller: &str) -> ApiError {
     let message = if decided_by == Some(caller) {
         match status {
-            "approved" => "This token request has already been approved and issued.",
-            "denied" => "This token request has already been denied.",
-            "issuing" => {
-                "This token request is already being approved or could not finish saving after signing; it cannot be signed again."
-            }
-            _ => "This token request has already been decided.",
+            "approved" => "This request has already been approved and issued.",
+            "denied" => "This request has already been denied.",
+            "issuing" => "This request is already being approved or could not finish saving after signing; it cannot be signed again.",
+            _ => "This request has already been decided.",
         }
     } else {
-        "This token request has already been decided."
+        "This request has already been decided."
     };
     ApiError::new(StatusCode::CONFLICT, "request-already-decided", message)
 }
@@ -668,27 +672,27 @@ fn wants_all_requests(query: Option<&str>) -> Result<bool, ApiError> {
     Ok(all)
 }
 
-async fn list_token_requests(
+async fn list_requests(
     State(service): State<Arc<Service>>,
     Operator(operator): Operator,
     RawQuery(query): RawQuery,
 ) -> Result<Json<Value>, ApiError> {
     let include_decided = wants_all_requests(query.as_deref())?;
-    let records = service.store().token_requests(&operator, include_decided).await?;
-    let requests = records.into_iter().map(token_request_entry).collect::<Result<Vec<_>, _>>()?;
+    let records = service.store().requests(&operator, include_decided).await?;
+    let requests = records.into_iter().map(request_entry).collect::<Result<Vec<_>, _>>()?;
     Ok(Json(json!({ "requests": requests })))
 }
 
-async fn get_token_request(
+async fn get_request(
     State(service): State<Arc<Service>>,
     Operator(operator): Operator,
     Segment(id): Segment,
-) -> Result<Json<TokenRequestEntry>, ApiError> {
-    let record = service.store().token_request(&operator, &id).await?.ok_or_else(no_token_request)?;
-    Ok(Json(token_request_entry(record)?))
+) -> Result<Json<RequestEntry>, ApiError> {
+    let record = service.store().request(&operator, &id).await?.ok_or_else(no_request)?;
+    Ok(Json(request_entry(record)?))
 }
 
-async fn approve_token_request(
+async fn approve_request(
     State(service): State<Arc<Service>>,
     Changing(operator): Changing,
     Segment(id): Segment,
@@ -713,15 +717,15 @@ async fn approve_token_request(
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
                     "request-already-decided",
-                    "This token request was already signed with different terms before saving failed; retry with the original terms to finish saving it, or submit a new request.",
+                    "This request was already signed with different terms before saving failed; retry with the original terms to finish saving it, or submit a new request.",
                 ));
             }
             super::PendingApprovalLookup::OtherOperator => return Err(already_decided("issuing", None, &operator)),
             super::PendingApprovalLookup::None => {}
         }
-        match service.store().claim_token_request(&id, &operator).await? {
+        match service.store().claim_request(&id, &operator).await? {
             ClaimOutcome::Claimed => {}
-            ClaimOutcome::NotFound => return Err(no_token_request()),
+            ClaimOutcome::NotFound => return Err(no_request()),
             ClaimOutcome::AlreadyDecided { status, decided_by } => {
                 return Err(already_decided(&status, decided_by.as_deref(), &operator));
             }
@@ -730,7 +734,7 @@ async fn approve_token_request(
             Ok(token) => token,
             Err(error) => {
                 // Signing did not produce a token, so releasing the claim lets an operator retry safely.
-                let _ = service.store().release_token_request_claim(&id, &operator).await;
+                let _ = service.store().release_request_claim(&id, &operator).await;
                 return Err(match error {
                     SignError::NoKeypair => no_keypair(),
                     SignError::Request(error) => refused(error),
@@ -763,7 +767,7 @@ async fn approve_token_request(
     Ok((
         StatusCode::CREATED,
         Json(json!({
-            "request": token_request_entry(updated)?,
+            "request": request_entry(updated)?,
             "token": entry(token_record, decided_at)?,
         })),
     )
@@ -774,16 +778,10 @@ async fn persist_approval(
     service: &Arc<Service>,
     id: &str,
     pending: super::PendingApproval,
-) -> Result<(TokenRequestRecord, TokenRecord, OffsetDateTime), ApiError> {
+) -> Result<(RequestRecord, TokenRecord, OffsetDateTime), ApiError> {
     match service
         .store()
-        .complete_token_request_approval(
-            id,
-            &pending.operator,
-            pending.decided_at.unix_timestamp(),
-            pending.final_request.clone(),
-            pending.token.clone(),
-        )
+        .complete_approval(id, &pending.operator, pending.decided_at.unix_timestamp(), pending.final_request.clone(), pending.token.clone())
         .await
     {
         Ok(Some(record)) => Ok((record, pending.token, pending.decided_at)),
@@ -796,15 +794,15 @@ async fn persist_approval(
     }
 }
 
-async fn deny_token_request(
+async fn deny_request(
     State(service): State<Arc<Service>>,
     Changing(operator): Changing,
     Segment(id): Segment,
-) -> Result<Json<TokenRequestEntry>, ApiError> {
+) -> Result<Json<RequestEntry>, ApiError> {
     let now = service.now();
-    match service.store().deny_token_request(&id, &operator, now.unix_timestamp()).await? {
-        DenyOutcome::Denied(record) => Ok(Json(token_request_entry(record)?)),
-        DenyOutcome::NotFound => Err(no_token_request()),
+    match service.store().deny_request(&id, &operator, now.unix_timestamp()).await? {
+        DenyOutcome::Denied(record) => Ok(Json(request_entry(record)?)),
+        DenyOutcome::NotFound => Err(no_request()),
         DenyOutcome::AlreadyDecided { status, decided_by } => Err(already_decided(&status, decided_by.as_deref(), &operator)),
     }
 }

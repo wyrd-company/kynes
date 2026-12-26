@@ -10,8 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { VisibleText } from "@/components/visible-text";
-import { describeError, type TokenRequestEntry } from "@/lib/api";
-import { tokenRequestsQuery, useMe } from "@/lib/queries";
+import { describeError, type RequestEntry } from "@/lib/api";
+import { requestsQuery, useMe } from "@/lib/queries";
 import { subjectKindLabel } from "@/lib/terms";
 import { formatDateTime } from "@/lib/time";
 
@@ -24,7 +24,7 @@ const STATUS_BADGE = {
 /** Token requests submitted by agents: pending ones by default, or with this operator's decided requests. */
 export function RequestsView({ all, setAll }: { all: boolean; setAll: (all: boolean) => void }) {
   const switchId = useId();
-  const requests = useQuery(tokenRequestsQuery(all ? "all" : "pending"));
+  const requests = useQuery(requestsQuery(all ? "all" : "pending"));
   const me = useMe();
 
   return (
@@ -111,7 +111,7 @@ function ListSkeleton() {
   );
 }
 
-function RequestItem({ entry, operator }: { entry: TokenRequestEntry; operator: string }) {
+function RequestItem({ entry, operator }: { entry: RequestEntry; operator: string }) {
   const headingId = useId();
   const badge = STATUS_BADGE[entry.status];
   const shown = entry.approved ?? entry.requested;
