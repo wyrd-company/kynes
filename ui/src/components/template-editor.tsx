@@ -97,10 +97,8 @@ export function TemplateEditor({
         if (settled && here.current) return fieldErrors.clear();
       } catch (further) {
         // What the answer was about could not be loaded. Saving again asks for it again.
-        show({
-          form: `It was changed by someone else meanwhile, and that change could not be loaded. ${describeError(further)}`,
-        });
-        return;
+        const why = `It was changed by someone else meanwhile, and that change could not be loaded. ${describeError(further)}`;
+        if (here.current) return void show({ form: why });
       }
       if (!here.current) {
         toast.error(`What you wrote for the template you left was not saved. ${describeError(error)}`, {

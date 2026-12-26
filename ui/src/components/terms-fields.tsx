@@ -32,7 +32,14 @@ export function useFieldErrors() {
     show(found: Errors, order: string[]): boolean {
       setErrors(found);
       const first = order.find((key) => found[key]);
-      if (first) requestAnimationFrame(() => elements.current[first]?.focus());
+      // The form can still be locked, when the errors came with the answer to what it sent, and a locked field takes no focus.
+      const focus = () => {
+        const field = first && elements.current[first];
+        if (!field) return;
+        if (field.matches(":disabled")) requestAnimationFrame(focus);
+        else field.focus();
+      };
+      requestAnimationFrame(focus);
       return first !== undefined;
     },
     /** Takes the errors off these fields, which the operator is changing, and off the form as a whole. */
