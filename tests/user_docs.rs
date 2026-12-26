@@ -1006,6 +1006,78 @@ fn no_documented_command_gives_openbao_a_secret_as_an_argument() {
     assert!(checked >= 8, "only {checked} commands were checked");
 }
 
+/// The commands that create or move a secret, run as each page gives them, in order, with stand-ins for the programs that make, take or carry
+/// one. The secret must reach neither the terminal, which a recording or a provisioning job keeps, nor any program's arguments, nor a file
+/// that others can read.
+#[test]
+fn the_documented_commands_that_create_a_secret_show_it_to_nobody() {
+    use std::os::unix::fs::PermissionsExt;
+    const SECRET: &str = "fixture-secret-of-at-least-thirty-two-characters";
+    // Each records its arguments. `openssl` makes the secret, `bao` keeps its standard input, and `ssh` runs its command as another machine
+    // would, with a home of its own.
+    let programs = [
+        ("openssl", format!("printf '%s\\n' '{SECRET}'")),
+        ("bao", "cat > \"$KEPT/$(ls \"$KEPT\" | wc -l)\"".to_owned()),
+        ("ssh", "HOME=\"$AGENT_HOME\" sh -c \"$2\"".to_owned()),
+        ("sudo", "exit 0".to_owned()),
+    ];
+    let mut run = Vec::new();
+    for page in pages() {
+        let commands: Vec<String> = code_blocks(&page.body, "sh")
+            .into_iter()
+            .filter(|block| ["openssl rand", "client-secret", "kynes-client-"].iter().any(|text| block.contains(text)))
+            .collect();
+        if commands.is_empty() {
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        for folder in ["bin", "work/secrets", "home", "agent", "kept"] {
+            std::fs::create_dir_all(path(folder)).unwrap();
+        }
+        for (name, script) in &programs {
+            std::fs::write(path("bin").join(name), format!("#!/bin/sh\necho \"{name} $*\" >> \"$ARGUMENTS\"\n{script}\n")).unwrap();
+            std::fs::set_permissions(path("bin").join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let output = std::process::Command::new("sh")
+            .args(["-e", "-c", &format!("umask 022\n{}", commands.join("\n"))])
+            .current_dir(path("work"))
+            .env("PATH", format!("{}:{}", path("bin").display(), std::env::var("PATH").unwrap()))
+            .envs([("HOME", path("home")), ("AGENT_HOME", path("agent")), ("KEPT", path("kept")), ("ARGUMENTS", path("arguments"))])
+            .output()
+            .unwrap();
+        let name = slug(&page);
+        let shown = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success(), "{name}: {shown}\n{commands:#?}");
+        assert!(!shown.contains(SECRET), "{name} shows the secret on the terminal: {commands:#?}");
+        let arguments = std::fs::read_to_string(path("arguments")).unwrap();
+        assert!(arguments.contains("openssl rand") && !arguments.contains(SECRET), "{name} gives the secret as an argument: {arguments}");
+
+        let mut copies = 0;
+        let mut folders = vec![path("work"), path("home"), path("agent"), path("kept")];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let file = entry.unwrap().path();
+                if file.is_dir() {
+                    folders.push(file);
+                    continue;
+                }
+                assert_eq!(std::fs::read_to_string(&file).unwrap().trim_end(), SECRET, "{name}: {}", file.display());
+                copies += 1;
+                let mode = file.metadata().unwrap().permissions().mode() & 0o777;
+                assert!(
+                    file.starts_with(path("kept")) || mode == 0o600,
+                    "{name} leaves a secret in a file of mode {mode:o}: {}",
+                    file.display()
+                );
+            }
+        }
+        run.push((name, copies));
+    }
+    // The cookie key and a client's secret in OpenBao; a client's secret in a file on each side.
+    assert_eq!(run, [("keep-keys-in-openbao".to_owned(), 2), ("run-the-service".to_owned(), 2)]);
+}
+
 #[test]
 fn every_configuration_snippet_validates_against_a_configuration_schema() {
     let validators: Vec<(&str, jsonschema::Validator)> =
