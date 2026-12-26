@@ -35,10 +35,10 @@ Open the template and click **Edit**. Saving adds a revision. Earlier revisions 
 ![The template release at revision 2, with what it holds, and a comparison of revisions 1 and 2 that shows a removed grant, an added one and a changed time to live.](assets/template-revisions.png)
 
 - To see what changed, choose any two revisions under **Compare revisions**.
-- To go back to an earlier revision, click **Restore** beside it. The form opens with its content, which you can save as it is or change first. This adds a revision too.
+- To go back to an earlier revision, click **Restore** beside it. The form opens with its content, which you can save as it is or change first, and shows above the save button what that changes in the current revision. This adds a revision too.
 
-When someone else saved a revision while you were editing, yours is not saved yet. The form shows what they changed and what yours would change in it. Change your version, save it as the next revision, or click **Drop my changes**. When the template was deleted meanwhile, you can save what you wrote as a new one.
+When someone else saved a revision while you were editing, yours is not saved yet. The form shows what they changed and what your version changes in that. Change your version, save it as the next revision, or click **Drop my changes**. When the template was deleted meanwhile, you can save what you wrote as a new one.
 
 ## Delete a template
 
-Open the template, click **Delete** and confirm. This deletes all its revisions, for a team template for every operator, and cannot be undone. Tokens and requests made from it stay as they are.
+Open the template, click **Delete** and confirm. The question says how many revisions there are and who saved the latest. This deletes them all, for a team template for every operator, and cannot be undone. Tokens and requests made from it stay as they are.

@@ -221,7 +221,7 @@ Plain, calm sentences in the operator's words, with the domain's terms used the 
 
 ## Components
 
-shadcn/ui components on Radix primitives, styled with these tokens. A toast reports transient news, one at a time; a confirmation dialog is used only for what cannot be undone (revoking a token, denying a request, deleting a template), and its cancel has the focus. When someone else changed or deleted what the operator is editing, a warning beside the save button takes the focus, says so and offers what can be done, and the form keeps what they wrote. Untrusted text (labels, grant values, directives and the preview) goes through `VisibleText`, which isolates its direction and shows each hidden character as a mark naming its code point.
+shadcn/ui components on Radix primitives, styled with these tokens. A toast reports transient news, one at a time; a confirmation dialog is used only for what cannot be undone (revoking a token, denying a request, deleting a template), and its cancel has the focus. When someone else changed or deleted what the operator is editing, a warning beside the save button takes the focus, says so and offers what can be done, and the form keeps what they wrote. A form is locked while it is saved or signed, and dims when that takes more than a quarter of a second. A question that cannot be undone is asked with what is there at that moment, and is not confirmed before that has been read. What cannot be undone sits apart from the everyday actions, behind a line. Untrusted text (labels, grant values, directives and the preview) goes through `VisibleText`, which isolates its direction and shows each hidden character as a mark naming its code point.
 
 ## Do's and Don'ts
 
