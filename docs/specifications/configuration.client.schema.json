@@ -2,12 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/wyrd-company/kynes/blob/main/docs/specifications/configuration.client.schema.json",
   "title": "Kynes client configuration",
-  "description": "The settings of `kynes verify` and `kynes attenuate`, read from `~/.config/kynes/client.yml`. Every layer (a file, the environment, the command line) validates against this schema on its own. Once the layers are merged, `service-url` must be set unless `offline` is true.",
+  "description": "The settings shared by the client commands, read from `~/.config/kynes/client.yml`. Every layer (a file, the environment, the command line) validates against this schema on its own. Once the layers are merged, `service-url` must be set unless `offline` is true.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "service-url": {
-      "description": "The URL of the Kynes service that publishes operators' public keys and the revoked list.",
+      "description": "The URL of the Kynes service for agent requests, operators' public keys and the revoked list.",
       "type": "string",
       "pattern": "^https?://[^\\s/?#]+([/?#]\\S*)?$",
       "examples": ["https://kynes.example.com"]

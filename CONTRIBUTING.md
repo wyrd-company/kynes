@@ -64,7 +64,7 @@ The local stack in `tests/stack/` runs that image with an OpenBao development se
 
 ```sh
 task stack:up      # builds the images, starts the stack and waits for Kynes to answer
-task test:stack    # the end-to-end test of the issue's acceptance scenario, against the running stack
+task test:stack    # exercises sign-in, token collection, delegation and revocation against the running stack
 task stack:down    # removes the containers, the network, the volumes and the state; the images stay
 ```
 

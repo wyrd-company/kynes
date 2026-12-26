@@ -16,7 +16,7 @@ Verify a token as soon as you receive it, and again, with `--grant` for that act
 KYNES_TOKEN='<token>' kynes verify
 ```
 
-`kynes` has to know the service's address. Set it in `KYNES_SERVICE_URL`, pass `--service-url <url>`, or put `service-url: <url>` in `~/.config/kynes/client.yml`. Without one of them `kynes verify` exits `2`.
+Use the same service the token came from. If you have a review URL for its request, remove `/requests/<id>` to find the service's address. Otherwise run `kynes config show --mode client` and read `service-url` for the effective address to give a recipient. The command reads no secret. If you passed `--service-url <url>` or `--config <path>` when using the token, pass the same setting to `config show`. With no service URL, ask the sender for it and pass it to `kynes verify --service-url <url>`.
 
 Put the token in `KYNES_TOKEN`, or in a file read with `--token-file`; `kynes` never takes it as an argument. `kynes verify` detects who you are from the environment (`T3CODE_THREAD_ID` in a T3 Code thread, `DAG_NAME` and `DAG_RUN_ID` in a Dagu step), and `kynes whoami` prints what it detected. When the work needs a particular grant, ask about it, written exactly as `<name>=<value>`:
 
@@ -76,7 +76,7 @@ You can pass on a grant only when you hold it and it is marked "may be passed on
 
 1. Start the thread, and tell it a token is coming before it acts on the work.
 2. Run `kynes attenuate --to t3-thread:<its thread id>`, with the id the thread tools returned when you started it, exactly as they returned it: keep any `thread:` or other colons in it. For the id `thread:delegated-task:abc`, the recipient is `t3-thread:thread:delegated-task:abc`.
-3. Send the thread the new token in a message, with what the work is, the service's address, and that it can run `kynes skill` to learn how to verify it. The thread's own conversation is the channel for this: the recipient must be able to verify the token again later, so give it the token itself and do not take it back. If you pass it in a file instead, the file is the recipient's to keep: do not delete it.
+3. Send the thread the new token in a message, with what the work is, the service's [effective address](#verify-every-token-you-are-given), and that it can run `kynes skill` to learn how to verify it. The thread's own conversation is the channel for this: the recipient must be able to verify the token again later, so give it the token itself and do not take it back. If you pass it in a file instead, the file is the recipient's to keep: do not delete it.
 
 **A Dagu workflow**: `--to dagu-workflow:<DAG name>` lets every run of that DAG hold the token, and `--to dagu-run:<DAG name>/<run id>` one run only. Never commit a token in a DAG definition or pass it as a command-line argument. Deliver it through a secret source that the workflow runner injects into each step's `KYNES_TOKEN` environment variable (such as OpenBao via `envconsul` or a secret manager), or place it in a mode-`0600` file owned by the step's user and pass `--token-file <path>`, so each step can verify it on every run.
 
@@ -124,7 +124,7 @@ kynes request --template release --grant merge=wyrd-company/kynes --wait --timeo
 
 Treat a template's directives as proposed terms until a signed token states them. Personal templates are absent from the list. If the owner gives you one, use `--template <operator>/<name>`. A stored request confirms the name exists. The owner reviews it and fills any remaining blanks.
 
-**For another thread.** Name it with `--as t3-thread:<its thread id>` when you submit, and collect the token yourself. It is made out to that thread, so you pass it on as it is: do not run `kynes attenuate`, and expect your own `kynes verify` to say `not-holder`. Read the token file and send its content to the thread in a message, with what the work is and the service's address. Tell it to verify the token before it acts, because the operator may have changed what you asked for, and that `kynes skill` explains how.
+**For another thread.** Name it with `--as t3-thread:<its thread id>` when you submit, and collect the token yourself. It is made out to that thread, so you pass it on as it is: do not run `kynes attenuate`, and expect your own `kynes verify` to say `not-holder`. Read the token file and send its content to the thread in a message, with what the work is and the service's [effective address](#verify-every-token-you-are-given). Tell it to verify the token before it acts, because the operator may have changed what you asked for, and that `kynes skill` explains how.
 
 ## Propose a template or revision
 
@@ -168,10 +168,10 @@ Use `kynes collect <request-id> --wait --timeout 9m` from the same state directo
 
 ## Get tokens with a voucher
 
-A voucher is an operator's approval, given in advance, for tokens on fixed terms, up to a time, a number of tokens or both. It starts with `kynes-voucher.`. It is not a token: `kynes verify` does not accept it, and holding it lets you do nothing yet. Get a token with it, and act on that:
+A voucher is an operator's approval, given in advance, for tokens on fixed terms, up to a time, a number of tokens or both. It starts with `kynes-voucher.`. Exchange it for a token before acting. Feed the text to `kynes request --voucher-stdin`, or use a private file:
 
 ```sh
-KYNES_VOUCHER='<voucher>' kynes request
+kynes request --voucher-file <path>
 ```
 
 No operator reviews this request, so the command collects the token at once and prints the path of its file. Verify the file and act on it as on any other token, and act on the exit code by the table under [Resume an agent request](#resume-an-agent-request): `0` always means that the token is in the file.
@@ -182,4 +182,4 @@ The voucher states the label, the directives and how long a token lasts, so leav
 
 **Each token is one use.** When you have lost a token, run `kynes collect <request id>` instead of presenting the voucher again. The same command goes on after one that was stopped or exited `3` or `5`, without a second use.
 
-**When it is refused.** Exit `1` leaves nothing for an operator to review. When standard error names a voucher (`voucher-used-up`, `voucher-expired`, `voucher-cancelled` or `voucher-unknown`), it gives no more tokens: `voucher-cancelled` is the operator's answer, and for the others ask them for a new one, or request the token without it. When it names a grant or a time instead, the voucher does not cover what you asked for. Request that without the voucher, so that an operator decides. A request without a voucher needs `KYNES_VOUCHER` to be unset.
+**When it is refused.** Exit `1` leaves nothing for an operator to review. When standard error names a voucher (`voucher-used-up`, `voucher-expired`, `voucher-cancelled` or `voucher-unknown`), it gives no more tokens: `voucher-cancelled` is the operator's answer, and for the others ask them for a new one, or request the token without it. When it names a grant or a time instead, the voucher does not cover what you asked for. Request that without the voucher, so that an operator decides. If your environment supplies a voucher in `KYNES_VOUCHER`, unset it before submitting a request for operator review.

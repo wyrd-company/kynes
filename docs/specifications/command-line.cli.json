@@ -139,7 +139,7 @@
           "required": false
         },
         {
-          "description": "The URL of the Kynes service that publishes operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
+          "description": "The URL of the Kynes service for agent requests, operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
           "env-vars": [
             "KYNES_SERVICE_URL"
           ],
@@ -388,7 +388,7 @@
           "required": false
         },
         {
-          "description": "The URL of the Kynes service that publishes operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
+          "description": "The URL of the Kynes service for agent requests, operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
           "env-vars": [
             "KYNES_SERVICE_URL"
           ],
@@ -719,7 +719,7 @@
           "required": false
         },
         {
-          "description": "The URL of the Kynes service that publishes operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
+          "description": "The URL of the Kynes service for agent requests, operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
           "env-vars": [
             "KYNES_SERVICE_URL"
           ],
@@ -931,7 +931,7 @@
           "required": false
         },
         {
-          "description": "The URL of the Kynes service that publishes operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
+          "description": "The URL of the Kynes service for agent requests, operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
           "env-vars": [
             "KYNES_SERVICE_URL"
           ],
@@ -1247,7 +1247,7 @@
           "required": false
         },
         {
-          "description": "The URL of the Kynes service that publishes operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
+          "description": "The URL of the Kynes service for agent requests, operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
           "env-vars": [
             "KYNES_SERVICE_URL"
           ],
@@ -1546,7 +1546,7 @@
           "required": false
         },
         {
-          "description": "The URL of the Kynes service that publishes operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
+          "description": "The URL of the Kynes service for agent requests, operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
           "env-vars": [
             "KYNES_SERVICE_URL"
           ],
@@ -2576,7 +2576,7 @@
               "required": false
             },
             {
-              "description": "The URL of the Kynes service that publishes operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
+              "description": "The URL of the Kynes service for agent requests, operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
               "env-vars": [
                 "KYNES_SERVICE_URL"
               ],
@@ -3345,7 +3345,7 @@
               "required": false
             },
             {
-              "description": "The URL of the Kynes service that publishes operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
+              "description": "The URL of the Kynes service for agent requests, operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
               "env-vars": [
                 "KYNES_SERVICE_URL"
               ],

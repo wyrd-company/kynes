@@ -203,7 +203,7 @@ paths:
               $ref: "#/components/schemas/Pickup"
       responses:
         "200":
-          description: Where the request stands, with an approved token or team template revision when available.
+          description: Where the request stands, with the available result for an approved token, voucher or template request.
           headers:
             Cache-Control:
               description: Always `no-store`.
