@@ -33,7 +33,7 @@ Review URL: https://kynes.example.com/requests/0123456789abcdef0123456789abcdef
 
 ![Terminal recording showing kynes request submitting a token proposal and printing its id, pending status and review URL, and kynes collect waiting for the decision and printing the path of the token file, which kynes verify then checks.](assets/request-demo.gif)
 
-In the recording, a T3 Code thread submits a request with `kynes request` and receives its id and review URL. `kynes collect` waits until the operator has approved it and prints the path of the token file, and `kynes verify` checks the token. Send the review URL to the operator.
+Send the review URL to the operator.
 
 - Use `--grant <name>=<value>` for a grant that counts only for the subject, and `--delegable-grant <name>=<value>` for one the holder may pass on.
 - Use `--operator-choice` or `--operator-choice-delegable` to ask for the `operator=<handle>` grant; `--grant operator=...` is refused.

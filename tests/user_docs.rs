@@ -308,7 +308,7 @@ fn configuration() -> String {
     page
 }
 
-const CONFIGURATION_INTRO: &str = "The command line (`kynes verify`, `kynes attenuate`) and the service (`kynes serve`) are configured separately, \
+const CONFIGURATION_INTRO: &str = "The command line and the service (`kynes serve`) are configured separately, \
 each with its own file and settings, and the client's [credentials](#client-credentials) are in a file of their own. `kynes config validate --mode <client|server>` checks a configuration, and `kynes config show --mode \
 <client|server>` prints it merged, with the source of each value, and every inline secret and the user name and password of every URL setting shown as `<redacted>`. Copyable examples are \
 [`examples/client.yml`](examples/client.yml) and [`examples/server.yml`](examples/server.yml).
@@ -676,8 +676,8 @@ fn http_api() -> String {
     page.push_str(
         "The Kynes service answers JSON over HTTP, with kebab-case field names and every time in RFC 3339, in UTC. The public endpoints \
          need no credentials: `kynes verify` and `kynes attenuate` read operators' public keys and the revoked list from them, and any \
-         other client may too. The agent endpoints take a [client's credentials](configuration.md#client-credentials), and `kynes request`, \
-         `kynes collect` and `kynes templates` use them. The other endpoints serve the web interface for a signed-in operator, whose session is the \
+         other client may too. Submitting requests, collecting results and listing team templates use the agent endpoints and require a \
+         [client's credentials](configuration.md#client-credentials). The other endpoints serve the web interface for a signed-in operator, whose session is the \
          `kynes_session` cookie that signing in sets. Every session `POST`, `PUT` and `DELETE` under `/api/` comes from the service's own \
          origin and sends `Content-Type: application/json` and one `Kynes-Operator` header matching the session's operator. Signing out \
          uses the origin and content type checks and works for whichever session the browser holds.\n\nEvery error is a JSON object \

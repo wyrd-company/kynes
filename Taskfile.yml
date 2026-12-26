@@ -146,7 +146,7 @@ tasks:
       - rmdir "$KYNES_STACK_DATA" 2>/dev/null || true
 
   test:stack:
-    desc: Run the end-to-end test of the issue's acceptance scenario against the local stack that `task stack:up` started
+    desc: Exercise sign-in, token collection, delegation and revocation against the running local stack
     env: *stack-env
     cmds:
       - |

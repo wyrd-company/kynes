@@ -152,7 +152,7 @@ Each release publishes three image tags to GitHub Container Registry: the exact 
 
 **Decide how long you can roll back before you upgrade.** Restoring the old database discards revocations made after the backup, so those tokens verify again if they are still within their lifetime. Tokens signed after the backup still verify until they expire, or indefinitely if they have no expiry. They are absent from the restored Tokens page, so there is no entry there to revoke. Pause signing until you decide to keep the upgrade. If you roll back, do it early and reapply revocations from the restored Tokens page before returning the service to use. If you have already signed tokens and cannot accept these effects, keep the upgraded database and fix the service in place.
 
-Requests go back to their state at the backup. A request that was pending then becomes **Pending** again even if you approved or denied it after the backup. Check whether you already approved it before signing again. A second approval signs a second token while the first stays valid and unlisted. Requests submitted after the backup disappear, so the agents must submit them again if they still need a token.
+Requests return to their state at the backup. A request pending at the backup becomes **Pending** again even if you approved or denied it later. A second approval signs a second token while the first stays valid and unlisted. Requests submitted after the backup disappear. Any templates, revisions, vouchers and voucher history created on the upgraded service also disappear. Tokens already issued by those vouchers follow the same rules as other tokens signed after the backup.
 
 Upgrade the service before any agent's CLI. The 0.1.4 `kynes request` command fails against the upgraded service, and the upgraded command fails against a 0.1.4 service. If a command fails during the upgrade or rollback, fix the error before continuing.
 
@@ -189,7 +189,7 @@ Upgrade the service before any agent's CLI. The 0.1.4 `kynes request` command fa
      "$new_image"
    ```
 
-   Check [that it runs](#check-that-it-runs). Startup upgrades the database in place. Operators' keys remain in OpenBao, and the tokens, requests and grant names remain in the database. A request being signed at shutdown becomes **Interrupted**, and the agent submits a new one. An agent waiting for a decision goes on by itself when the service is back within five minutes.
+   Check [that it runs](#check-that-it-runs). Startup upgrades the database in place. Operators' keys remain in OpenBao, and the tokens, requests and grant names remain in the database. A request being signed at shutdown becomes **Interrupted**, and the agent submits a new one. A current CLI waiting for a decision continues when the service comes back within five minutes. Reload any open Kynes tabs before continuing. Reloading discards unsaved edits.
 4. **Upgrade and configure the requesting workspaces.** Once the upgraded service is healthy, upgrade their CLI, [configure the client's credentials](install.md#let-its-agents-submit-requests), and re-export the bundled skill if agents keep a copy. For Homebrew and Claude Code:
 
    ```sh
@@ -200,6 +200,8 @@ Upgrade the service before any agent's CLI. The 0.1.4 `kynes request` command fa
    Request a token from a configured workspace and check that the request shows its client name.
 
 ### Roll back the service
+
+Before you stop the upgraded service, record the requests decided since the backup and whether you approved or denied each. Record every token revoked since the backup, including tokens revoked by cancelling vouchers, using its label, subject and issue time so you can identify it after restoring. The restored service has no record of these changes.
 
 Use the same variables and installation options as above. The old image needs both the old configuration and the old database. Stop the upgraded service before restoring either file. Continue to the last command only when both restores succeed:
 
@@ -223,4 +225,4 @@ docker run -d --name "$container" \
   "$old_image"
 ```
 
-Check [that it runs](#check-that-it-runs) and reapply any revocations made after the backup. Workspaces that already upgraded need the 0.1.4 CLI to submit requests to the restored service.
+Check [that it runs](#check-that-it-runs), reload open Kynes tabs and reapply the recorded revocations for tokens present in the restored **Tokens** list before returning the service to use. Consult your decision record before acting on a restored pending request. Agents must submit requests that disappeared again if they still need a token. Workspaces that already upgraded need the 0.1.4 CLI to submit to the restored service.

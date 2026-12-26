@@ -4,7 +4,7 @@ product: kynes
 order: 7
 ---
 
-Save what a token grants under a name, with what varies left blank, and start the next token from it. A template grants nothing by itself: every token made from it is previewed and signed as any other. You need to be [signed in](create-a-token.md#sign-in-and-create-your-keypair) to the Kynes web interface. You need a keypair only to sign.
+Save the terms of a token or voucher under a name, with what varies left blank, and use them again when you sign or review a request. You need to be [signed in](create-a-token.md#sign-in-and-create-your-keypair) to the Kynes web interface. You need a keypair only to sign.
 
 ## Create a template
 

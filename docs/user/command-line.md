@@ -34,7 +34,7 @@ Check a token and print who granted what to whom, what it holds and what binds i
 | `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
-| `--service-url` | url | The URL of the Kynes service that publishes operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--service-url` | url | The URL of the Kynes service for agent requests, operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
 
 ### Output
 
@@ -78,7 +78,7 @@ Pass a token on: append a delegation to a recipient and print the new token alon
 | `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
-| `--service-url` | url | The URL of the Kynes service that publishes operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--service-url` | url | The URL of the Kynes service for agent requests, operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
 
 ### Output
 
@@ -126,7 +126,7 @@ Submit a token request to the Kynes service for an operator to review, and with 
 | `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
-| `--service-url` | url | The URL of the Kynes service that publishes operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--service-url` | url | The URL of the Kynes service for agent requests, operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
 | `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS. | `KYNES_CREDENTIALS` |
 
 ### Output
@@ -171,7 +171,7 @@ Propose a new template or a revision of a team template for an operator to revie
 | `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
-| `--service-url` | url | The URL of the Kynes service that publishes operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--service-url` | url | The URL of the Kynes service for agent requests, operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
 | `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS. | `KYNES_CREDENTIALS` |
 
 ### Output
@@ -221,7 +221,7 @@ Propose a voucher for an operator to review, and with --wait collect it on the a
 | `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
-| `--service-url` | url | The URL of the Kynes service that publishes operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--service-url` | url | The URL of the Kynes service for agent requests, operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
 | `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS. | `KYNES_CREDENTIALS` |
 
 ### Output
@@ -305,7 +305,7 @@ List the team's templates, or show one by name.
 | `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
-| `--service-url` | url | The URL of the Kynes service that publishes operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--service-url` | url | The URL of the Kynes service for agent requests, operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
 | `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS. | `KYNES_CREDENTIALS` |
 
 ### Output
@@ -479,7 +479,7 @@ Check the configuration: each file, environment variable and flag on its own, th
 | `--json` |  | Print the result as one JSON object. |  |
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
-| `--service-url` | url | The URL of the Kynes service that publishes operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--service-url` | url | The URL of the Kynes service for agent requests, operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
 | `--cookie-key-command` | string | A command whose standard output, trimmed, is the secret. | `KYNES_COOKIE_KEY_COMMAND` |
 | `--cookie-key-file` | path | A file whose contents, less a trailing newline, are the secret. | `KYNES_COOKIE_KEY_FILE` |
 | `--cookie-key-timeout` | string | How long `command` may run. | `KYNES_COOKIE_KEY_TIMEOUT` |
@@ -551,7 +551,7 @@ Print the merged configuration and where each value came from. Never prints a se
 | `--json` |  | Print the result as one JSON object. |  |
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
-| `--service-url` | url | The URL of the Kynes service that publishes operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--service-url` | url | The URL of the Kynes service for agent requests, operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
 | `--cookie-key-command` | string | A command whose standard output, trimmed, is the secret. | `KYNES_COOKIE_KEY_COMMAND` |
 | `--cookie-key-file` | path | A file whose contents, less a trailing newline, are the secret. | `KYNES_COOKIE_KEY_FILE` |
 | `--cookie-key-timeout` | string | How long `command` may run. | `KYNES_COOKIE_KEY_TIMEOUT` |

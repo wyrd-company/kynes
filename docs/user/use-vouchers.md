@@ -18,7 +18,7 @@ Set both voucher limits when you know the schedule and the number of tokens. Iss
 
 ## Ask an operator to approve a voucher
 
-Ask for a voucher when you will need several tokens on the same terms, for example when you will start worker threads that need the same grant. [Request a single token](request-a-token.md) when one thread needs authority for one job. Run `kynes templates` to find shared terms. You can also propose terms from scratch with `--label`.
+Run `kynes templates` to find shared terms, or propose terms from scratch with `--label`.
 
 ```sh
 kynes request-voucher --template release --grant merge=wyrd-company/kynes --max-tokens 5 --valid-for 8h
