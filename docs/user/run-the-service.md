@@ -11,7 +11,7 @@ You need:
 - Docker, or another container runtime, on the host that runs the service.
 - An OpenBao server with a KV version 2 store, where the service keeps operators' private keys: see [Keep operators' keys in OpenBao](keep-keys-in-openbao.md).
 - An OpenID Connect provider that puts each operator's handle in a claim: see [Sign operators in with Pocket ID](sign-in-with-pocket-id.md) for the worked example.
-- The URL operators will open the service at. Serve it over HTTPS, through your reverse proxy, so session cookies are marked `Secure`. Set `public-url` to exactly that URL: the service accepts authenticated requests that change state only from that origin. Agents' requests need no such origin; they carry [a client's credentials](#let-agents-submit-requests).
+- The URL operators will open the service at. Serve it over HTTPS, through your reverse proxy, so session cookies are marked `Secure`. Set `public-url` to exactly that URL: the service accepts authenticated requests that change state only from that origin. Let the proxy keep a request open for at least 40 seconds: an agent that waits for a decision asks Kynes to hold its request for 30. Agents' requests need no such origin; they carry [a client's credentials](#let-agents-submit-requests).
 
 ## Write the configuration
 
@@ -155,7 +155,7 @@ docker run -d --name kynes \
   ghcr.io/wyrd-company/kynes:0.2.0
 ```
 
-Replace `0.2.0` with the version you are upgrading to. Each command runs only when the one before it succeeded: when one fails, correct what its message says and go on from that command. The running container is stopped only once the new image is there. Operators' private keys live in OpenBao, and the tokens, requests and grant names live in `/data/kynes.db` (upgraded automatically on start-up), so both survive the container replacement. An earlier version does not read a database that a later one has upgraded, so keep a copy of `kynes.db`, taken while the service is stopped, if you may want to go back. Check `/healthz` or `docker inspect --format '{{.State.Health.Status}}' kynes` once it starts.
+Replace `0.2.0` with the version you are upgrading to. Each command runs only when the one before it succeeded: when one fails, correct what its message says and go on from that command. The running container is stopped only once the new image is there. Operators' private keys live in OpenBao, and the tokens, requests and grant names live in `/data/kynes.db` (upgraded automatically on start-up), so both survive the container replacement. A token that is being signed at the moment the service stops does not: its request becomes **Interrupted**, and the agent submits a new one. An agent that waits for a decision goes on by itself when the service is back within five minutes. An earlier version does not read a database that a later one has upgraded, so keep a copy of `kynes.db`, taken while the service is stopped, if you may want to go back. Check `/healthz` or `docker inspect --format '{{.State.Health.Status}}' kynes` once it starts.
 
 Upgrade the command line on agent machines with Homebrew, and re-export the bundled skill if your agents keep a copy:
 
