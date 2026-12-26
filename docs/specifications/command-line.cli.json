@@ -450,7 +450,8 @@
     {
       "examples": [
         "kynes request --label \"Kynes 0.2.0 release\" --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h",
-        "kynes request --label \"Review PR\" --as t3-thread:4f1c --grant merge=wyrd-company/kynes --json"
+        "kynes request --label \"Review PR\" --as t3-thread:4f1c --grant merge=wyrd-company/kynes --json",
+        "kynes request --label \"Review PR\" --grant merge=wyrd-company/kynes --ttl 2h --wait --timeout 10m"
       ],
       "mode": "non-interactive",
       "name": "request",
@@ -578,7 +579,30 @@
           }
         },
         {
-          "description": "Print the submitted request as one JSON object",
+          "description": "Wait until the request is decided, then collect the token",
+          "flags": [
+            "--wait"
+          ],
+          "kind": "flag",
+          "name": "wait",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait",
+          "flags": [
+            "--timeout"
+          ],
+          "kind": "option",
+          "name": "timeout",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "duration"
+          }
+        },
+        {
+          "description": "Print the outcome as one JSON object",
           "flags": [
             "--json"
           ],
@@ -678,19 +702,23 @@
         "exit-codes": [
           {
             "code": 0,
-            "meaning": "The token request was submitted; its id and review URL are on standard output."
+            "meaning": "The request is stored; with --wait, the token was collected and its file is named in the output."
           },
           {
             "code": 1,
-            "meaning": "The service refused the token request; the field and reason are on standard error."
+            "meaning": "The service refused the request, an operator denied it, or the service stopped while it was signing the token; with --wait also when the token has already expired or been revoked. Standard error says which."
           },
           {
             "code": 2,
-            "meaning": "The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, or the client's credentials are missing, cannot be read or were refused."
+            "meaning": "The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the state directory cannot be used, or the client's credentials are missing, cannot be read or were refused. When they were refused, kynes collect resumes."
           },
           {
             "code": 3,
-            "meaning": "The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown."
+            "meaning": "The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown. Once the request id is printed, kynes collect resumes."
+          },
+          {
+            "code": 5,
+            "meaning": "With --wait: --timeout ended the command before the token was collected; kynes collect resumes."
           }
         ],
         "modes": [
@@ -704,7 +732,165 @@
           }
         ]
       },
-      "summary": "Submit a token request to the Kynes service for an operator to review"
+      "summary": "Submit a token request to the Kynes service for an operator to review, and with --wait collect the token"
+    },
+    {
+      "examples": [
+        "kynes collect 0123456789abcdef0123456789abcdef --wait --timeout 10m",
+        "kynes collect 0123456789abcdef0123456789abcdef --json"
+      ],
+      "mode": "non-interactive",
+      "name": "collect",
+      "options": [
+        {
+          "description": "Wait until the request is decided, then collect the token",
+          "flags": [
+            "--wait"
+          ],
+          "kind": "flag",
+          "name": "wait",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait",
+          "flags": [
+            "--timeout"
+          ],
+          "kind": "option",
+          "name": "timeout",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "duration"
+          }
+        },
+        {
+          "description": "Print the outcome as one JSON object",
+          "flags": [
+            "--json"
+          ],
+          "kind": "flag",
+          "name": "json",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Read this configuration file in place of the default locations. Also KYNES_CONFIG",
+          "env-vars": [
+            "KYNES_CONFIG"
+          ],
+          "flags": [
+            "--config",
+            "-c"
+          ],
+          "kind": "option",
+          "name": "config",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Make no network call: use only pinned keys, and do not check revocation [client: KYNES_OFFLINE]",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--offline"
+          ],
+          "kind": "flag",
+          "name": "offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Sets `offline` to false",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--no-offline"
+          ],
+          "kind": "flag",
+          "name": "no-offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS",
+          "env-vars": [
+            "KYNES_CREDENTIALS"
+          ],
+          "flags": [
+            "--credentials"
+          ],
+          "kind": "option",
+          "name": "credentials",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Print help (see a summary with '-h')",
+          "flags": [
+            "--help",
+            "-h"
+          ],
+          "kind": "flag",
+          "name": "help",
+          "repeatable": false,
+          "required": false
+        }
+      ],
+      "output": {
+        "exit-codes": [
+          {
+            "code": 0,
+            "meaning": "The token was collected; its file is named in the output."
+          },
+          {
+            "code": 1,
+            "meaning": "There is no token to collect: an operator denied the request, the service stopped while it was signing the token, the token has expired or been revoked, or the service refused or does not know the request. Standard error says which."
+          },
+          {
+            "code": 2,
+            "meaning": "The command line or the configuration is wrong, offline mode is in effect, the state directory does not hold the request or cannot be used, or the client's credentials are missing, cannot be read or were refused."
+          },
+          {
+            "code": 3,
+            "meaning": "The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown; run the command again."
+          },
+          {
+            "code": 5,
+            "meaning": "The request is not decided yet, or --timeout ended the command before the token was collected; run the command again."
+          }
+        ],
+        "modes": [
+          {
+            "machine-readable": false,
+            "name": "text"
+          },
+          {
+            "machine-readable": true,
+            "name": "json"
+          }
+        ]
+      },
+      "positional-arguments": [
+        {
+          "description": "The request's id, as `kynes request` printed it",
+          "name": "id",
+          "required": true,
+          "value": {
+            "type": "string"
+          }
+        }
+      ],
+      "summary": "Collect the token of a request that was submitted from this machine, as often as needed while it is live"
     },
     {
       "examples": [

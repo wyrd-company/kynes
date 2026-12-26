@@ -330,7 +330,8 @@ impl VaultClient {
     }
 }
 
-fn error_chain(error: &dyn std::error::Error) -> String {
+/// An error's text followed by that of each of its causes, which say more.
+pub(crate) fn error_chain(error: &dyn std::error::Error) -> String {
     let mut text = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {
