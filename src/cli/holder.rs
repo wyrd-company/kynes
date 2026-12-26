@@ -10,7 +10,8 @@ use clap::builder::NonEmptyStringValueParser;
 use serde_json::json;
 use time::OffsetDateTime;
 
-use super::config::{ClientModes, SettingFlags};
+use super::config::{ClientModes, FlagModes, SettingFlags};
+use super::output::{say, show, show_text};
 use super::render;
 use crate::config::{self, ClientConfig, Inputs};
 use crate::identity::{self, Identity};
@@ -34,12 +35,12 @@ pub struct TokenSource {
 /// The client's configuration: a file in place of the default ones, and the
 /// settings' flags.
 #[derive(Debug, Args)]
-pub struct ClientArgs {
+pub struct ClientArgs<M: FlagModes = ClientModes> {
     /// Read this configuration file in place of the default locations. Also KYNES_CONFIG.
     #[arg(long, short = 'c', value_name = "PATH")]
     pub config: Option<PathBuf>,
     #[command(flatten)]
-    pub settings: SettingFlags<ClientModes>,
+    pub settings: SettingFlags<M>,
 }
 
 #[derive(Debug, Args)]
@@ -96,7 +97,12 @@ pub struct AttenuateArgs {
 
 /// Parses a time to live: a positive number and `s`, `m`, `h` or `d`.
 pub(super) fn parse_ttl(text: &str) -> Result<Duration, String> {
-    let invalid = || format!("{text:?} is not a time to live: write a number and a unit, such as 90m, 2h or 1d");
+    parse_duration(text, "a time to live")
+}
+
+/// Parses `what` as [`parse_ttl`] does.
+pub(super) fn parse_duration(text: &str, what: &str) -> Result<Duration, String> {
+    let invalid = || format!("{text:?} is not {what}: write a number and a unit, such as 90m, 2h or 1d");
     let split = text.find(|character: char| !character.is_ascii_digit()).ok_or_else(invalid)?;
     let (number, unit) = text.split_at(split);
     let number: u64 = number.parse().map_err(|_| invalid())?;
@@ -109,7 +115,7 @@ pub(super) fn parse_ttl(text: &str) -> Result<Duration, String> {
     }
     .ok_or_else(invalid)?;
     if seconds == 0 {
-        return Err(format!("{text:?} is not a time to live: it must be longer than zero"));
+        return Err(format!("{text:?} is not {what}: it must be longer than zero"));
     }
     Ok(Duration::from_secs(seconds))
 }
@@ -124,7 +130,7 @@ pub(super) fn environment() -> HashMap<String, String> {
 pub(super) struct Stop(pub(super) u8);
 
 pub(super) fn usage(message: impl std::fmt::Display) -> Stop {
-    eprintln!("error: {message}");
+    say!("error: {message}");
     Stop(2)
 }
 
@@ -148,17 +154,22 @@ fn read_token(source: &TokenSource, env: &HashMap<String, String>) -> Result<Str
     Ok(text.trim().to_owned())
 }
 
-pub(super) fn load_config(args: &ClientArgs) -> Result<ClientConfig, Stop> {
+/// The process's environment with what `args` names.
+pub(super) fn inputs<M: FlagModes>(args: &ClientArgs<M>) -> Result<Inputs, Stop> {
     let mut inputs = Inputs::from_process().map_err(|error| usage(format_args!("cannot read the working directory: {error}")))?;
     inputs.config_path = args.config.clone();
     inputs.flags = args.settings.given.clone();
-    match config::load_client(&inputs) {
+    Ok(inputs)
+}
+
+pub(super) fn load_config(inputs: &Inputs) -> Result<ClientConfig, Stop> {
+    match config::load_client(inputs) {
         Ok((config, _)) => Ok(config),
         Err(problems) => {
             for problem in &problems.0 {
-                eprintln!("error: {problem}");
+                say!("error: {problem}");
             }
-            eprintln!("The client configuration is not valid; `kynes config validate --mode client` checks it.");
+            say!("The client configuration is not valid; `kynes config validate --mode client` checks it.");
             Err(Stop(2))
         }
     }
@@ -183,7 +194,7 @@ async fn look_up(token: &str, config: &ClientConfig) -> Result<(HashMap<String, 
         Ok(lookup) => Ok((lookup.key.iter().map(|key| (operator.to_owned(), *key)).collect(), lookup)),
         Err(error @ KeysError::Configuration(_)) => Err(usage(error)),
         Err(error) => {
-            eprintln!("error: {error}");
+            say!("error: {error}");
             Err(Stop(3))
         }
     }
@@ -206,7 +217,7 @@ pub async fn verify(args: VerifyArgs) -> u8 {
 async fn run_verify(args: VerifyArgs) -> Result<u8, Stop> {
     let env = environment();
     let token = read_token(&args.token, &env)?;
-    let config = load_config(&args.client)?;
+    let config = load_config(&inputs(&args.client)?)?;
     let holder = if args.no_holder { None } else { holder(&args.holder, &env) };
     let (keys, lookup) = look_up(&token, &config).await?;
     let context = Context { now: OffsetDateTime::now_utc(), keys: &keys, revoked: lookup.revoked, holder, asked: args.grant };
@@ -214,9 +225,9 @@ async fn run_verify(args: VerifyArgs) -> Result<u8, Stop> {
     let notes = Notes { offline: config.offline, no_holder: args.no_holder, key_source: lookup.key_source };
 
     if args.json {
-        println!("{}", serde_json::to_string(&verification).expect("a verification serializes"));
+        show!("{}", serde_json::to_string(&verification).expect("a verification serializes"));
     } else {
-        print!("{}", render::verification(&verification, &context, &notes));
+        show_text!("{}", render::verification(&verification, &context, &notes));
     }
     Ok(verify_outcome(&verification, &context))
 }
@@ -225,12 +236,12 @@ async fn run_verify(args: VerifyArgs) -> Result<u8, Stop> {
 fn verify_outcome(verification: &Verification, context: &Context) -> u8 {
     if !verification.valid {
         let reason = verification.reason.unwrap_or(Reason::Malformed);
-        eprintln!("error: the token is not valid: {reason}: {}", render::explain(reason, verification, context));
+        say!("error: the token is not valid: {reason}: {}", render::explain(reason, verification, context));
         return 1;
     }
     let missing: Vec<_> = verification.asked.iter().filter(|asked| !asked.held).collect();
     for asked in &missing {
-        eprintln!("error: not held: {}", render::grant(&asked.grant));
+        say!("error: not held: {}", render::grant(&asked.grant));
     }
     if missing.is_empty() { 0 } else { 4 }
 }
@@ -245,7 +256,7 @@ pub async fn attenuate(args: AttenuateArgs) -> u8 {
 async fn run_attenuate(args: AttenuateArgs) -> Result<u8, Stop> {
     let env = environment();
     let token = read_token(&args.token, &env)?;
-    let config = load_config(&args.client)?;
+    let config = load_config(&inputs(&args.client)?)?;
     let Some(holder) = holder(&args.holder, &env) else {
         return Err(usage(
             "no holder identity was detected (T3CODE_THREAD_ID, or DAG_NAME and DAG_RUN_ID), so the delegation cannot name who makes it: \
@@ -272,12 +283,12 @@ async fn run_attenuate(args: AttenuateArgs) -> Result<u8, Stop> {
     match token::delegate(&token, &delegation, &context) {
         Ok(delegated) => {
             if args.json {
-                println!("{}", json!({ "delegated": true, "token": delegated.as_str() }));
+                show!("{}", json!({ "delegated": true, "token": delegated.as_str() }));
             } else {
-                println!("{delegated}");
+                show!("{delegated}");
             }
             if config.offline {
-                eprintln!("note: revocation was not checked, because the client is offline.");
+                say!("note: revocation was not checked, because the client is offline.");
             }
             Ok(0)
         }
@@ -292,13 +303,13 @@ async fn run_attenuate(args: AttenuateArgs) -> Result<u8, Stop> {
                 }
                 other => other.to_string(),
             };
-            eprintln!("error: cannot delegate: {reason}: {message}");
+            say!("error: cannot delegate: {reason}: {message}");
             if args.json {
                 let verification = match &refusal {
                     Refusal::Invalid(verification) => serde_json::to_value(verification).expect("a verification serializes"),
                     _ => serde_json::Value::Null,
                 };
-                println!("{}", json!({ "delegated": false, "reason": reason, "message": message, "verification": verification }));
+                show!("{}", json!({ "delegated": false, "reason": reason, "message": message, "verification": verification }));
             }
             Ok(1)
         }

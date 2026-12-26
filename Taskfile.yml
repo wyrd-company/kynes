@@ -87,7 +87,7 @@ tasks:
       - cd ui && pnpm exec playwright test
 
   test:openbao:
-    desc: Run the key custody test against an OpenBao development server in Docker, which it then removes
+    desc: Run the tests of key custody and of clients' secrets against an OpenBao development server in Docker, which it then removes
     vars:
       COMPOSE:
         sh: echo "docker compose --file tests/openbao/compose.yml --project-name kynes-openbao-test-$$"
@@ -96,7 +96,7 @@ tasks:
       - "{{.COMPOSE}} up --detach --wait"
       - |
           address="http://$({{.COMPOSE}} port openbao 8200)"
-          KYNES_TEST_OPENBAO_ADDR="$address" KYNES_TEST_OPENBAO_TOKEN=kynes-test-root cargo test --locked --test custody_openbao -- --ignored
+          KYNES_TEST_OPENBAO_ADDR="$address" KYNES_TEST_OPENBAO_TOKEN=kynes-test-root cargo test --locked --test custody_openbao --test clients_openbao -- --ignored
 
   test:release:
     desc: Test the release scripts, Homebrew formula rendering and release-chain hook validation without publishing; checks the formula with brew style and brew audit when Homebrew is installed
@@ -115,6 +115,7 @@ tasks:
       KYNES_STACK_PROJECT: '{{.KYNES_STACK_PROJECT | default "kynes-stack"}}'
       KYNES_STACK_PORT: '{{.KYNES_STACK_PORT | default "7470"}}'
       KYNES_STACK_OIDC_PORT: '{{.KYNES_STACK_OIDC_PORT | default "7471"}}'
+      KYNES_STACK_BAO_PORT: '{{.KYNES_STACK_BAO_PORT | default "7472"}}'
       KYNES_STACK_DATA: '{{.KYNES_STACK_DATA | default "/tmp/kynes-stack/data"}}'
     cmds:
       - task: build:image
@@ -148,6 +149,16 @@ tasks:
     desc: Run the end-to-end test of the issue's acceptance scenario against the local stack that `task stack:up` started
     env: *stack-env
     cmds:
+      - |
+          set -eu
+          probe=$(docker create --mount type=volume,destination=/data "$KYNES_IMAGE")
+          trap 'docker rm -v "$probe" >/dev/null' EXIT
+          openbao_image=$(docker compose --file tests/stack/compose.yml images --quiet openbao)
+          mode=$(docker run --rm --volumes-from "$probe:ro" --entrypoint stat "$openbao_image" -c '%a %u:%g' /data)
+          if [ "$mode" != "700 65532:65532" ]; then
+            echo "Expected a private state volume (700 65532:65532), got $mode." >&2
+            exit 1
+          fi
       - cargo test --locked --test stack -- --ignored
 
   lint:
@@ -193,7 +204,7 @@ tasks:
     desc: Record the token-request CLI demo, docs/user/assets/request-demo.gif, with VHS
     deps: [build:ui]
     cmds:
-      - cargo build --locked --bin kynes
+      - cargo build --locked --bin kynes --example demo_token
       - vhs docs/demo/request-demo.tape
 
   docs:capture:request:
@@ -202,6 +213,20 @@ tasks:
     cmds:
       - cargo build --locked --example dev-service
       - cd ui && node e2e/capture-request-docs.mjs
+
+  docs:capture:templates:
+    desc: Capture screenshots of templates in the web UI into docs/user/assets/
+    deps: [build:ui]
+    cmds:
+      - cargo build --locked --example dev-service
+      - cd ui && node e2e/capture-template-docs.mjs
+
+  docs:capture:vouchers:
+    desc: Capture the voucher detail screenshot and workflow recording into docs/user/assets/
+    deps: [build:ui]
+    cmds:
+      - cargo build --locked --example dev-service
+      - cd ui && node e2e/capture-voucher-docs.mjs
 
   format:
     desc: Rewrite files to the repository's formatting

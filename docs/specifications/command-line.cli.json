@@ -449,21 +449,70 @@
     },
     {
       "examples": [
+        "kynes request --template release --grant merge=wyrd-company/kynes --wait",
         "kynes request --label \"Kynes 0.2.0 release\" --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h",
-        "kynes request --label \"Review PR\" --as t3-thread:4f1c --grant merge=wyrd-company/kynes --json"
+        "kynes request --label \"Review PR\" --as t3-thread:4f1c --grant merge=wyrd-company/kynes --json",
+        "kynes request --label \"Review PR\" --grant merge=wyrd-company/kynes --ttl 2h --wait --timeout 10m",
+        "KYNES_VOUCHER=\"$voucher\" kynes request",
+        "kynes request --voucher-file voucher.txt --as t3-thread:4f1c --grant merge=wyrd-company/kynes --ttl 2h"
       ],
       "mode": "non-interactive",
       "name": "request",
       "options": [
         {
-          "description": "Short name for the requested token explaining what it is for (at most 200 characters)",
+          "conflicts-with": [
+            "voucher-stdin"
+          ],
+          "description": "Present the voucher in this file, which approves the request at once. Without this flag or --voucher-stdin, the one in KYNES_VOUCHER is presented, if any",
+          "env-vars": [
+            "KYNES_VOUCHER"
+          ],
+          "flags": [
+            "--voucher-file"
+          ],
+          "kind": "option",
+          "name": "voucher-file",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Present the voucher on standard input, which approves the request at once. Without this flag or --voucher-file, the one in KYNES_VOUCHER is presented, if any",
+          "env-vars": [
+            "KYNES_VOUCHER"
+          ],
+          "flags": [
+            "--voucher-stdin"
+          ],
+          "kind": "flag",
+          "name": "voucher-stdin",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Short name for the requested token explaining what it is for (at most 200 characters). Required without a template or a voucher, and an error with a voucher, which states it",
           "flags": [
             "--label"
           ],
           "kind": "option",
           "name": "label",
           "repeatable": false,
-          "required": true,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Start from a team template (NAME) or a personal template (OPERATOR/NAME). An error with a voucher, which has terms of its own",
+          "flags": [
+            "--template"
+          ],
+          "kind": "option",
+          "name": "template",
+          "repeatable": false,
+          "required": false,
           "value": {
             "type": "string"
           }
@@ -507,7 +556,7 @@
           "required": false
         },
         {
-          "description": "Ask for a non-delegable grant, written <name>=<value>. May repeat",
+          "description": "Ask for a non-delegable grant, written <name>=<value>. May repeat. With a voucher, the token holds what the grant and operator choice flags name and nothing else, or without any of them all that the voucher does",
           "flags": [
             "--grant"
           ],
@@ -533,7 +582,23 @@
           }
         },
         {
-          "description": "Suggest a directive that binds every holder. May repeat",
+          "conflicts-with": [
+            "grant",
+            "delegable-grant",
+            "operator-choice",
+            "operator-choice-delegable"
+          ],
+          "description": "Ask for a token with none of the voucher's grants. Needs a voucher",
+          "flags": [
+            "--no-grants"
+          ],
+          "kind": "flag",
+          "name": "no-grants",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Suggest a directive that binds every holder. May repeat. An error with a voucher, which states its own",
           "flags": [
             "--directive"
           ],
@@ -549,7 +614,7 @@
           "conflicts-with": [
             "expires-at"
           ],
-          "description": "Request an expiry this long from now, such as 90m, 2h or 1d",
+          "description": "Request a token that lasts this long, counted from when it is signed, such as 90m, 2h or 1d. With a voucher, no longer than its tokens last",
           "flags": [
             "--ttl"
           ],
@@ -565,7 +630,7 @@
           "conflicts-with": [
             "ttl"
           ],
-          "description": "Request an expiry at this RFC 3339 timestamp, such as 2026-12-25T08:00:00Z",
+          "description": "Request an expiry at this RFC 3339 timestamp, such as 2026-12-25T08:00:00Z. With a voucher, no later than its tokens expire",
           "flags": [
             "--expires-at"
           ],
@@ -578,7 +643,30 @@
           }
         },
         {
-          "description": "Print the submitted request as one JSON object",
+          "description": "Wait until the request is decided, then collect the result",
+          "flags": [
+            "--wait"
+          ],
+          "kind": "flag",
+          "name": "wait",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait",
+          "flags": [
+            "--timeout"
+          ],
+          "kind": "option",
+          "name": "timeout",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "duration"
+          }
+        },
+        {
+          "description": "Print the outcome as one JSON object",
           "flags": [
             "--json"
           ],
@@ -647,6 +735,22 @@
           }
         },
         {
+          "description": "Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS",
+          "env-vars": [
+            "KYNES_CREDENTIALS"
+          ],
+          "flags": [
+            "--credentials"
+          ],
+          "kind": "option",
+          "name": "credentials",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
           "description": "Print help (see a summary with '-h')",
           "flags": [
             "--help",
@@ -662,19 +766,23 @@
         "exit-codes": [
           {
             "code": 0,
-            "meaning": "The token request was submitted; its id and review URL are on standard output."
+            "meaning": "The request is stored; with --wait or a voucher, the token was collected and its file is named in the output."
           },
           {
             "code": 1,
-            "meaning": "The service refused the token request; the field and reason are on standard error."
+            "meaning": "The service refused the request or its voucher, an operator denied the request or cancelled the voucher, or the service stopped while it was signing the token; with --wait or a voucher also when the token has already expired or been revoked, or the service no longer knows the request. Standard error says which."
           },
           {
             "code": 2,
-            "meaning": "The command line or the configuration is wrong, --offline was set, or no unambiguous subject identity was detected or given."
+            "meaning": "The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the voucher cannot be read or is given with a flag it rules out, the state directory cannot be used, or the client's credentials are missing, cannot be read or were refused. When they were refused, kynes collect resumes."
           },
           {
             "code": 3,
-            "meaning": "The service could not be reached or failed to accept the request."
+            "meaning": "The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown. Once the request id is printed, kynes collect resumes."
+          },
+          {
+            "code": 5,
+            "meaning": "With --wait: --timeout ended the command before the token was collected; kynes collect resumes."
           }
         ],
         "modes": [
@@ -688,7 +796,840 @@
           }
         ]
       },
-      "summary": "Submit a token request to the Kynes service for an operator to review"
+      "summary": "Submit a token request to the Kynes service for an operator to review, and with --wait collect the token. With a voucher it is approved at once, and the token is collected"
+    },
+    {
+      "examples": [
+        "kynes templates release --json > release.json",
+        "kynes request-template --file release.json --wait"
+      ],
+      "mode": "non-interactive",
+      "name": "request-template",
+      "options": [
+        {
+          "description": "The proposed template as one JSON object. Use - to read from standard input",
+          "flags": [
+            "--file"
+          ],
+          "kind": "option",
+          "name": "file",
+          "repeatable": false,
+          "required": true,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Scope for a new template. Defaults to team. Omit for a revision",
+          "flags": [
+            "--scope"
+          ],
+          "kind": "option",
+          "name": "scope",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "enum",
+            "values": [
+              "personal",
+              "team"
+            ]
+          }
+        },
+        {
+          "description": "Who says they are asking, written <kind>:<id>. Defaults to the detected identity",
+          "env-vars": [
+            "T3CODE_THREAD_ID",
+            "DAG_NAME",
+            "DAG_RUN_ID"
+          ],
+          "flags": [
+            "--as"
+          ],
+          "kind": "option",
+          "name": "as",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Wait until the request is decided, then collect the result",
+          "flags": [
+            "--wait"
+          ],
+          "kind": "flag",
+          "name": "wait",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait",
+          "flags": [
+            "--timeout"
+          ],
+          "kind": "option",
+          "name": "timeout",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "duration"
+          }
+        },
+        {
+          "description": "Print the outcome as one JSON object",
+          "flags": [
+            "--json"
+          ],
+          "kind": "flag",
+          "name": "json",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Read this configuration file in place of the default locations. Also KYNES_CONFIG",
+          "env-vars": [
+            "KYNES_CONFIG"
+          ],
+          "flags": [
+            "--config",
+            "-c"
+          ],
+          "kind": "option",
+          "name": "config",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Make no network call: use only pinned keys, and do not check revocation [client: KYNES_OFFLINE]",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--offline"
+          ],
+          "kind": "flag",
+          "name": "offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Sets `offline` to false",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--no-offline"
+          ],
+          "kind": "flag",
+          "name": "no-offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "The URL of the Kynes service that publishes operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
+          "env-vars": [
+            "KYNES_SERVICE_URL"
+          ],
+          "flags": [
+            "--service-url"
+          ],
+          "kind": "option",
+          "name": "service-url",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "url"
+          }
+        },
+        {
+          "description": "Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS",
+          "env-vars": [
+            "KYNES_CREDENTIALS"
+          ],
+          "flags": [
+            "--credentials"
+          ],
+          "kind": "option",
+          "name": "credentials",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Print help (see a summary with '-h')",
+          "flags": [
+            "--help",
+            "-h"
+          ],
+          "kind": "flag",
+          "name": "help",
+          "repeatable": false,
+          "required": false
+        }
+      ],
+      "output": {
+        "exit-codes": [
+          {
+            "code": 0,
+            "meaning": "The proposal is stored; with --wait, the approval result was collected."
+          },
+          {
+            "code": 1,
+            "meaning": "The service refused the proposal, an operator denied it, or the service no longer knows the request."
+          },
+          {
+            "code": 2,
+            "meaning": "The command line, template file, identity, credentials, configuration or state directory cannot be used."
+          },
+          {
+            "code": 3,
+            "meaning": "The service could not be reached or its answer could not be used. Once the request id is printed, kynes collect resumes."
+          },
+          {
+            "code": 5,
+            "meaning": "With --wait: --timeout ended the command before the approval result was collected; kynes collect resumes."
+          }
+        ],
+        "modes": [
+          {
+            "machine-readable": false,
+            "name": "text"
+          },
+          {
+            "machine-readable": true,
+            "name": "json"
+          }
+        ]
+      },
+      "summary": "Propose a new template or a revision of a team template for an operator to review"
+    },
+    {
+      "examples": [
+        "kynes request-voucher --template release --grant merge=wyrd-company/kynes --max-tokens 5 --valid-for 8h --wait"
+      ],
+      "mode": "non-interactive",
+      "name": "request-voucher",
+      "options": [
+        {
+          "description": "Start from a team template (NAME) or a personal template (OPERATOR/NAME)",
+          "flags": [
+            "--template"
+          ],
+          "kind": "option",
+          "name": "template",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Explain what the voucher is for, in at most 200 characters. Required without a template",
+          "flags": [
+            "--label"
+          ],
+          "kind": "option",
+          "name": "label",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "State who is asking as <kind>:<id>. Defaults to the detected holder identity",
+          "flags": [
+            "--as"
+          ],
+          "kind": "option",
+          "name": "requester",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Ask for the operator choice grant in each token",
+          "flags": [
+            "--operator-choice"
+          ],
+          "kind": "flag",
+          "name": "operator-choice",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Ask for the operator choice grant as delegable in each token",
+          "flags": [
+            "--operator-choice-delegable"
+          ],
+          "kind": "flag",
+          "name": "operator-choice-delegable",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Ask for a non-delegable grant in each token. May repeat",
+          "flags": [
+            "--grant"
+          ],
+          "kind": "option",
+          "name": "grant",
+          "repeatable": true,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Ask for a delegable grant in each token. May repeat",
+          "flags": [
+            "--delegable-grant"
+          ],
+          "kind": "option",
+          "name": "delegable-grant",
+          "repeatable": true,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Suggest a directive that binds every holder. May repeat",
+          "flags": [
+            "--directive"
+          ],
+          "kind": "option",
+          "name": "directive",
+          "repeatable": true,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Ask for each token to last this long from signing, such as 90m, 2h or 1d",
+          "flags": [
+            "--ttl"
+          ],
+          "kind": "option",
+          "name": "ttl",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "duration"
+          }
+        },
+        {
+          "conflicts-with": [
+            "valid-until"
+          ],
+          "description": "Ask to use the voucher for this long from approval, such as 8h",
+          "flags": [
+            "--valid-for"
+          ],
+          "kind": "option",
+          "name": "valid-for",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "duration"
+          }
+        },
+        {
+          "description": "Ask to use the voucher until this RFC 3339 timestamp",
+          "flags": [
+            "--valid-until"
+          ],
+          "kind": "option",
+          "name": "valid-until",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Ask for at most this many tokens",
+          "flags": [
+            "--max-tokens"
+          ],
+          "kind": "option",
+          "name": "max-tokens",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Wait until the request is decided, then collect the result",
+          "flags": [
+            "--wait"
+          ],
+          "kind": "flag",
+          "name": "wait",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait",
+          "flags": [
+            "--timeout"
+          ],
+          "kind": "option",
+          "name": "timeout",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "duration"
+          }
+        },
+        {
+          "description": "Print the outcome as one JSON object",
+          "flags": [
+            "--json"
+          ],
+          "kind": "flag",
+          "name": "json",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Read this configuration file in place of the default locations. Also KYNES_CONFIG",
+          "env-vars": [
+            "KYNES_CONFIG"
+          ],
+          "flags": [
+            "--config",
+            "-c"
+          ],
+          "kind": "option",
+          "name": "config",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Make no network call: use only pinned keys, and do not check revocation [client: KYNES_OFFLINE]",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--offline"
+          ],
+          "kind": "flag",
+          "name": "offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Sets `offline` to false",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--no-offline"
+          ],
+          "kind": "flag",
+          "name": "no-offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "The URL of the Kynes service that publishes operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
+          "env-vars": [
+            "KYNES_SERVICE_URL"
+          ],
+          "flags": [
+            "--service-url"
+          ],
+          "kind": "option",
+          "name": "service-url",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "url"
+          }
+        },
+        {
+          "description": "Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS",
+          "env-vars": [
+            "KYNES_CREDENTIALS"
+          ],
+          "flags": [
+            "--credentials"
+          ],
+          "kind": "option",
+          "name": "credentials",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Print help (see a summary with '-h')",
+          "flags": [
+            "--help",
+            "-h"
+          ],
+          "kind": "flag",
+          "name": "help",
+          "repeatable": false,
+          "required": false
+        }
+      ],
+      "output": {
+        "exit-codes": [
+          {
+            "code": 0,
+            "meaning": "The request is stored; with --wait, the voucher was collected and its file, terms and limits are in the output."
+          },
+          {
+            "code": 1,
+            "meaning": "The service refused the request, an operator denied it, the voucher expired or was cancelled, or the service no longer knows the request. Standard error says which."
+          },
+          {
+            "code": 2,
+            "meaning": "The command line, requester identity, configuration, state directory or client credentials could not be used, or offline mode is in effect."
+          },
+          {
+            "code": 3,
+            "meaning": "The service could not be reached or did not give a usable answer. Once the request id is printed, kynes collect resumes."
+          },
+          {
+            "code": 5,
+            "meaning": "With --wait: --timeout ended the command before the voucher was collected; kynes collect resumes."
+          }
+        ],
+        "modes": [
+          {
+            "machine-readable": false,
+            "name": "text"
+          },
+          {
+            "machine-readable": true,
+            "name": "json"
+          }
+        ]
+      },
+      "summary": "Propose a voucher for an operator to review, and with --wait collect it on the approved terms"
+    },
+    {
+      "examples": [
+        "kynes collect 0123456789abcdef0123456789abcdef --wait --timeout 10m",
+        "kynes collect 0123456789abcdef0123456789abcdef --json"
+      ],
+      "mode": "non-interactive",
+      "name": "collect",
+      "options": [
+        {
+          "description": "Wait until the request is decided, then collect the result",
+          "flags": [
+            "--wait"
+          ],
+          "kind": "flag",
+          "name": "wait",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait",
+          "flags": [
+            "--timeout"
+          ],
+          "kind": "option",
+          "name": "timeout",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "duration"
+          }
+        },
+        {
+          "description": "Print the outcome as one JSON object",
+          "flags": [
+            "--json"
+          ],
+          "kind": "flag",
+          "name": "json",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Read this configuration file in place of the default locations. Also KYNES_CONFIG",
+          "env-vars": [
+            "KYNES_CONFIG"
+          ],
+          "flags": [
+            "--config",
+            "-c"
+          ],
+          "kind": "option",
+          "name": "config",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Make no network call: use only pinned keys, and do not check revocation [client: KYNES_OFFLINE]",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--offline"
+          ],
+          "kind": "flag",
+          "name": "offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Sets `offline` to false",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--no-offline"
+          ],
+          "kind": "flag",
+          "name": "no-offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS",
+          "env-vars": [
+            "KYNES_CREDENTIALS"
+          ],
+          "flags": [
+            "--credentials"
+          ],
+          "kind": "option",
+          "name": "credentials",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Print help (see a summary with '-h')",
+          "flags": [
+            "--help",
+            "-h"
+          ],
+          "kind": "flag",
+          "name": "help",
+          "repeatable": false,
+          "required": false
+        }
+      ],
+      "output": {
+        "exit-codes": [
+          {
+            "code": 0,
+            "meaning": "The result was collected; for a token or voucher its file is named in the output."
+          },
+          {
+            "code": 1,
+            "meaning": "There is no result to collect: an operator denied the request or cancelled its voucher, the service stopped while it was signing the token, the token has expired or been revoked, the voucher has expired, or the service refused or does not know the request. Standard error says which."
+          },
+          {
+            "code": 2,
+            "meaning": "The command line or the configuration is wrong, offline mode is in effect, the state directory does not hold the request or cannot be used, or the client's credentials are missing, cannot be read or were refused."
+          },
+          {
+            "code": 3,
+            "meaning": "The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown; run the command again."
+          },
+          {
+            "code": 5,
+            "meaning": "The request is not decided yet, or --timeout ended the command before the result was collected; run the command again."
+          }
+        ],
+        "modes": [
+          {
+            "machine-readable": false,
+            "name": "text"
+          },
+          {
+            "machine-readable": true,
+            "name": "json"
+          }
+        ]
+      },
+      "positional-arguments": [
+        {
+          "description": "The request's id, as `kynes request` printed it",
+          "name": "id",
+          "required": true,
+          "value": {
+            "type": "string"
+          }
+        }
+      ],
+      "summary": "Collect the result of a request submitted from this machine, as often as needed while it is available"
+    },
+    {
+      "examples": [
+        "kynes templates",
+        "kynes templates release --json"
+      ],
+      "mode": "non-interactive",
+      "name": "templates",
+      "options": [
+        {
+          "description": "Print the team's templates as a JSON array, or one named template as a JSON object",
+          "flags": [
+            "--json"
+          ],
+          "kind": "flag",
+          "name": "json",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Read this configuration file in place of the default locations. Also KYNES_CONFIG",
+          "env-vars": [
+            "KYNES_CONFIG"
+          ],
+          "flags": [
+            "--config",
+            "-c"
+          ],
+          "kind": "option",
+          "name": "config",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Make no network call: use only pinned keys, and do not check revocation [client: KYNES_OFFLINE]",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--offline"
+          ],
+          "kind": "flag",
+          "name": "offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Sets `offline` to false",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--no-offline"
+          ],
+          "kind": "flag",
+          "name": "no-offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "The URL of the Kynes service that publishes operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
+          "env-vars": [
+            "KYNES_SERVICE_URL"
+          ],
+          "flags": [
+            "--service-url"
+          ],
+          "kind": "option",
+          "name": "service-url",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "url"
+          }
+        },
+        {
+          "description": "Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS",
+          "env-vars": [
+            "KYNES_CREDENTIALS"
+          ],
+          "flags": [
+            "--credentials"
+          ],
+          "kind": "option",
+          "name": "credentials",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Print help (see a summary with '-h')",
+          "flags": [
+            "--help",
+            "-h"
+          ],
+          "kind": "flag",
+          "name": "help",
+          "repeatable": false,
+          "required": false
+        }
+      ],
+      "output": {
+        "exit-codes": [
+          {
+            "code": 0,
+            "meaning": "The team's templates, or the one named, are on standard output."
+          },
+          {
+            "code": 1,
+            "meaning": "No team template has that name."
+          },
+          {
+            "code": 2,
+            "meaning": "The command line or configuration is wrong, offline mode is in effect, or the client's credentials are missing, cannot be read or were refused."
+          },
+          {
+            "code": 3,
+            "meaning": "The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown."
+          }
+        ],
+        "modes": [
+          {
+            "machine-readable": false,
+            "name": "text"
+          },
+          {
+            "machine-readable": true,
+            "name": "json"
+          }
+        ]
+      },
+      "positional-arguments": [
+        {
+          "description": "Print only the team template with this name",
+          "name": "name",
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        }
+      ],
+      "summary": "List the team's templates, or show one by name"
     },
     {
       "examples": [
@@ -1583,6 +2524,22 @@
               }
             },
             {
+              "description": "Read this file of the client's credentials in place of the default locations. Also `KYNES_CREDENTIALS`",
+              "env-vars": [
+                "KYNES_CREDENTIALS"
+              ],
+              "flags": [
+                "--credentials"
+              ],
+              "kind": "option",
+              "name": "credentials",
+              "repeatable": false,
+              "required": false,
+              "value": {
+                "type": "path"
+              }
+            },
+            {
               "description": "Print the result as one JSON object",
               "flags": [
                 "--json"
@@ -2336,6 +3293,22 @@
               }
             },
             {
+              "description": "Read this file of the client's credentials in place of the default locations. Also `KYNES_CREDENTIALS`",
+              "env-vars": [
+                "KYNES_CREDENTIALS"
+              ],
+              "flags": [
+                "--credentials"
+              ],
+              "kind": "option",
+              "name": "credentials",
+              "repeatable": false,
+              "required": false,
+              "value": {
+                "type": "path"
+              }
+            },
+            {
               "description": "Print the result as one JSON object",
               "flags": [
                 "--json"
@@ -3078,6 +4051,7 @@
   "notes": [
     "Generated from the command line's definitions in src/cli. `KYNES_BLESS=1 cargo test --test command_line` rewrites it; a test fails when it and the binary differ.",
     "No command takes a token as an argument or a flag value: verify and attenuate read it from KYNES_TOKEN, --token-file or --token-stdin, and a flag wins over the variable.",
+    "No command takes a voucher as an argument or a flag value: request reads it from KYNES_VOUCHER, --voucher-file or --voucher-stdin, and a flag wins over the variable.",
     "The settings' flags and environment variables are derived from docs/specifications/configuration.client.schema.json and configuration.server.schema.json, as docs/specifications/configuration.yml says."
   ],
   "tool": {

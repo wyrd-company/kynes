@@ -9,6 +9,8 @@ use clap::Args;
 use reqwest::{StatusCode, Url};
 use serde::Deserialize;
 
+use super::output::say;
+
 /// Timeout for a single health probe request.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -57,7 +59,7 @@ pub async fn run(args: HealthArgs) -> u8 {
     let url = match resolve_url(args.url.as_deref(), listen_address.as_deref()) {
         Ok(url) => url,
         Err(message) => {
-            eprintln!("error: {message}");
+            say!("error: {message}");
             return 2;
         }
     };
@@ -69,38 +71,38 @@ pub async fn run(args: HealthArgs) -> u8 {
     let client = match builder.build() {
         Ok(client) => client,
         Err(error) => {
-            eprintln!("error: cannot build HTTP client: {error}");
+            say!("error: cannot build HTTP client: {error}");
             return 1;
         }
     };
     let response = match client.get(url.clone()).header("Accept", "application/json").send().await {
         Ok(response) => response,
         Err(error) => {
-            eprintln!("error: health check at {url} failed: {error}");
+            say!("error: health check at {url} failed: {error}");
             return 1;
         }
     };
     let status = response.status();
     if status != StatusCode::OK {
-        eprintln!("error: health check at {url} answered {status}");
+        say!("error: health check at {url} answered {status}");
         return 1;
     }
     let bytes = match response.bytes().await {
         Ok(bytes) => bytes,
         Err(error) => {
-            eprintln!("error: health check at {url} returned an unreadable body: {error}");
+            say!("error: health check at {url} returned an unreadable body: {error}");
             return 1;
         }
     };
     let body: HealthBody = match serde_json::from_slice(&bytes) {
         Ok(body) => body,
         Err(error) => {
-            eprintln!("error: health check at {url} returned an unreadable body: {error}");
+            say!("error: health check at {url} returned an unreadable body: {error}");
             return 1;
         }
     };
     if body.status != "ok" {
-        eprintln!("error: health check at {url} reported status {:?}", body.status);
+        say!("error: health check at {url} reported status {:?}", body.status);
         return 1;
     }
     0

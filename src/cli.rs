@@ -6,13 +6,23 @@
 
 use clap::{Args, Parser, Subcommand};
 
+pub mod agent;
+mod answers;
 pub mod config;
 pub mod health;
 pub mod holder;
+mod output;
+pub mod pickup;
 mod render;
 pub mod request;
+pub mod request_template;
+pub mod request_voucher;
 pub mod serve;
 pub mod spec;
+pub mod templates;
+pub mod voucher;
+
+use output::{say, show, show_text};
 
 /// Kynes: a delegated security system.
 ///
@@ -34,9 +44,21 @@ pub enum Command {
     /// Pass a token on: append a delegation to a recipient and print the new token alone.
     #[command(after_long_help = help_tail(&["attenuate"]))]
     Attenuate(holder::AttenuateArgs),
-    /// Submit a token request to the Kynes service for an operator to review.
+    /// Submit a token request to the Kynes service for an operator to review, and with --wait collect the token. With a voucher it is approved at once, and the token is collected.
     #[command(after_long_help = help_tail(&["request"]))]
     Request(request::RequestArgs),
+    /// Propose a new template or a revision of a team template for an operator to review.
+    #[command(after_long_help = help_tail(&["request-template"]))]
+    RequestTemplate(request_template::RequestTemplateArgs),
+    /// Propose a voucher for an operator to review, and with --wait collect it on the approved terms.
+    #[command(after_long_help = help_tail(&["request-voucher"]))]
+    RequestVoucher(request_voucher::RequestVoucherArgs),
+    /// Collect the result of a request submitted from this machine, as often as needed while it is available.
+    #[command(after_long_help = help_tail(&["collect"]))]
+    Collect(pickup::CollectArgs),
+    /// List the team's templates, or show one by name.
+    #[command(after_long_help = help_tail(&["templates"]))]
+    Templates(templates::TemplatesArgs),
     /// Print the holder identities detected from the environment, one per line.
     #[command(after_long_help = help_tail(&["whoami"]))]
     Whoami(WhoamiArgs),
@@ -100,13 +122,77 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
     (
         &["request"],
         &[
-            (0, "The token request was submitted; its id and review URL are on standard output."),
-            (1, "The service refused the token request; the field and reason are on standard error."),
+            (0, "The request is stored; with --wait or a voucher, the token was collected and its file is named in the output."),
+            (
+                1,
+                "The service refused the request or its voucher, an operator denied the request or cancelled the voucher, or the service stopped while it was signing the token; with --wait or a voucher also when the token has already expired or been revoked, or the service no longer knows the request. Standard error says which.",
+            ),
             (
                 2,
-                "The command line or the configuration is wrong, --offline was set, or no unambiguous subject identity was detected or given.",
+                "The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the voucher cannot be read or is given with a flag it rules out, the state directory cannot be used, or the client's credentials are missing, cannot be read or were refused. When they were refused, kynes collect resumes.",
             ),
-            (3, "The service could not be reached or failed to accept the request."),
+            (
+                3,
+                "The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown. Once the request id is printed, kynes collect resumes.",
+            ),
+            (5, "With --wait: --timeout ended the command before the token was collected; kynes collect resumes."),
+        ],
+    ),
+    (
+        &["request-template"],
+        &[
+            (0, "The proposal is stored; with --wait, the approval result was collected."),
+            (1, "The service refused the proposal, an operator denied it, or the service no longer knows the request."),
+            (2, "The command line, template file, identity, credentials, configuration or state directory cannot be used."),
+            (3, "The service could not be reached or its answer could not be used. Once the request id is printed, kynes collect resumes."),
+            (5, "With --wait: --timeout ended the command before the approval result was collected; kynes collect resumes."),
+        ],
+    ),
+    (
+        &["request-voucher"],
+        &[
+            (0, "The request is stored; with --wait, the voucher was collected and its file, terms and limits are in the output."),
+            (
+                1,
+                "The service refused the request, an operator denied it, the voucher expired or was cancelled, or the service no longer knows the request. Standard error says which.",
+            ),
+            (
+                2,
+                "The command line, requester identity, configuration, state directory or client credentials could not be used, or offline mode is in effect.",
+            ),
+            (3, "The service could not be reached or did not give a usable answer. Once the request id is printed, kynes collect resumes."),
+            (5, "With --wait: --timeout ended the command before the voucher was collected; kynes collect resumes."),
+        ],
+    ),
+    (
+        &["templates"],
+        &[
+            (0, "The team's templates, or the one named, are on standard output."),
+            (1, "No team template has that name."),
+            (
+                2,
+                "The command line or configuration is wrong, offline mode is in effect, or the client's credentials are missing, cannot be read or were refused.",
+            ),
+            (3, "The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown."),
+        ],
+    ),
+    (
+        &["collect"],
+        &[
+            (0, "The result was collected; for a token or voucher its file is named in the output."),
+            (
+                1,
+                "There is no result to collect: an operator denied the request or cancelled its voucher, the service stopped while it was signing the token, the token has expired or been revoked, the voucher has expired, or the service refused or does not know the request. Standard error says which.",
+            ),
+            (
+                2,
+                "The command line or the configuration is wrong, offline mode is in effect, the state directory does not hold the request or cannot be used, or the client's credentials are missing, cannot be read or were refused.",
+            ),
+            (
+                3,
+                "The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown; run the command again.",
+            ),
+            (5, "The request is not decided yet, or --timeout ended the command before the result was collected; run the command again."),
         ],
     ),
     (&["whoami"], &[(0, "The identities were printed; there may be none."), (2, "The command line is wrong.")]),
@@ -148,9 +234,23 @@ pub const EXAMPLES: &[(CommandPath, &[&str])] = &[
     (
         &["request"],
         &[
+            "kynes request --template release --grant merge=wyrd-company/kynes --wait",
             "kynes request --label \"Kynes 0.2.0 release\" --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h",
             "kynes request --label \"Review PR\" --as t3-thread:4f1c --grant merge=wyrd-company/kynes --json",
+            "kynes request --label \"Review PR\" --grant merge=wyrd-company/kynes --ttl 2h --wait --timeout 10m",
+            "KYNES_VOUCHER=\"$voucher\" kynes request",
+            "kynes request --voucher-file voucher.txt --as t3-thread:4f1c --grant merge=wyrd-company/kynes --ttl 2h",
         ],
+    ),
+    (&["templates"], &["kynes templates", "kynes templates release --json"]),
+    (&["request-template"], &["kynes templates release --json > release.json", "kynes request-template --file release.json --wait"]),
+    (
+        &["request-voucher"],
+        &["kynes request-voucher --template release --grant merge=wyrd-company/kynes --max-tokens 5 --valid-for 8h --wait"],
+    ),
+    (
+        &["collect"],
+        &["kynes collect 0123456789abcdef0123456789abcdef --wait --timeout 10m", "kynes collect 0123456789abcdef0123456789abcdef --json"],
     ),
     (&["whoami"], &["kynes whoami"]),
     (&["skill"], &["kynes skill > SKILL.md"]),
@@ -188,14 +288,14 @@ pub fn whoami(args: &WhoamiArgs) -> u8 {
     let identities = crate::identity::detect(&holder::environment());
     if args.json {
         let identities: Vec<String> = identities.iter().map(ToString::to_string).collect();
-        println!("{}", serde_json::json!({ "identities": identities }));
+        show!("{}", serde_json::json!({ "identities": identities }));
     } else {
         for identity in &identities {
-            println!("{}", render::plain(&identity.to_string()));
+            show!("{}", render::plain(&identity.to_string()));
         }
     }
     if identities.is_empty() {
-        eprintln!(
+        say!(
             "No holder identity was detected: T3CODE_THREAD_ID is not set, and DAG_NAME and DAG_RUN_ID are not both set. \
              Pass --as <kind>:<id> to kynes verify or kynes attenuate to say who you are."
         );
@@ -208,6 +308,6 @@ pub const SKILL: &str = include_str!("../skills/kynes/SKILL.md");
 
 /// `kynes skill`.
 pub fn skill() -> u8 {
-    print!("{SKILL}");
+    show_text!("{SKILL}");
     0
 }

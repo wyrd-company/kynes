@@ -8,6 +8,8 @@ use serde_json::{Map, Value, json};
 
 use super::Cli;
 use super::holder::TOKEN_ENV;
+use super::voucher::VOUCHER_ENV;
+use crate::config::credentials::CREDENTIALS_ENV;
 use crate::config::{CONFIG_ENV, Mode};
 
 /// The ontology's format for a CLI command specification.
@@ -17,7 +19,9 @@ pub const FORMAT: &str = "https://commonclischema.org/draft/2026-04/schema";
 fn env_vars(id: &str) -> Vec<String> {
     match id {
         "config" => vec![CONFIG_ENV.to_owned()],
+        "credentials" => vec![CREDENTIALS_ENV.to_owned()],
         "token_file" | "token_stdin" => vec![TOKEN_ENV.to_owned()],
+        "voucher_file" | "voucher_stdin" => vec![VOUCHER_ENV.to_owned()],
         "as" => ["T3CODE_THREAD_ID", "DAG_NAME", "DAG_RUN_ID"].map(str::to_owned).to_vec(),
         _ => [Mode::Client, Mode::Server]
             .iter()
@@ -88,7 +92,10 @@ fn command(command: &clap::Command, path: &mut Vec<String>) -> Value {
     object.insert("mode".into(), json!("non-interactive"));
     let positionals: Vec<Value> = command
         .get_positionals()
-        .map(|arg| json!({ "name": arg.get_id().as_str(), "required": arg.is_required_set(), "value": value_type(arg) }))
+        .map(|arg| {
+            let description = text(arg.get_long_help().or(arg.get_help())).unwrap_or_default();
+            json!({ "name": arg.get_id().as_str(), "description": description, "required": arg.is_required_set(), "value": value_type(arg) })
+        })
         .collect();
     if !positionals.is_empty() {
         object.insert("positional-arguments".into(), json!(positionals));
@@ -144,6 +151,7 @@ pub fn spec() -> Value {
         "notes": [
             "Generated from the command line's definitions in src/cli. `KYNES_BLESS=1 cargo test --test command_line` rewrites it; a test fails when it and the binary differ.",
             "No command takes a token as an argument or a flag value: verify and attenuate read it from KYNES_TOKEN, --token-file or --token-stdin, and a flag wins over the variable.",
+            "No command takes a voucher as an argument or a flag value: request reads it from KYNES_VOUCHER, --voucher-file or --voucher-stdin, and a flag wins over the variable.",
             "The settings' flags and environment variables are derived from docs/specifications/configuration.client.schema.json and configuration.server.schema.json, as docs/specifications/configuration.yml says.",
         ],
     })

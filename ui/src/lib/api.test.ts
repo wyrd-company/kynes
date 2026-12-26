@@ -12,7 +12,12 @@ describe("describeError", () => {
   it("hides the message of a fault, which can name server paths", () => {
     const message = describeError(new ApiError(503, "storage-unavailable", "/var/lib/kynes/kynes.db: disk I/O error"));
     expect(message).not.toContain("/var/lib");
+    expect(message).toMatch(/^Kynes cannot reach its database/);
     expect(describeError(new ApiError(500, "internal", "panic at src/server/api.rs:12"))).not.toContain("src/");
+  });
+
+  it("says that a token which could not be stored is signed", () => {
+    expect(describeError(new ApiError(503, "token-not-stored", "disk full"))).toMatch(/^The token is signed/);
   });
 
   it("says when the service could not be reached", () => {

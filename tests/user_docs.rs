@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
-use kynes::config::{Mode, Setting};
+use kynes::config::{Mode, Setting, credentials};
 use serde_json::{Map, Value};
 
 const CLI_JSON: &str = include_str!("../docs/specifications/command-line.cli.json");
@@ -42,6 +42,7 @@ fn generated() -> Vec<(&'static str, String)> {
         ("http-api.md", http_api()),
         ("schemas/configuration.client.schema.json", Mode::Client.schema().to_owned()),
         ("schemas/configuration.server.schema.json", Mode::Server.schema().to_owned()),
+        ("schemas/configuration.credentials.schema.json", credentials::schema().to_owned()),
         ("schemas/token.schema.json", RESULT_SCHEMA.to_owned()),
         ("schemas/http-api.openapi.yml", OPENAPI.to_owned()),
     ]
@@ -140,7 +141,8 @@ fn command_line() -> String {
     page.push_str(
         "`kynes` is one binary: the command line that verifies and delegates tokens, and the service. Every command prints the same options, \
          examples and exit codes with `--help`.\n\nNo command takes a token as an argument: `kynes verify` and `kynes attenuate` read it from \
-         the `KYNES_TOKEN` environment variable, `--token-file` or `--token-stdin`, and a flag wins over the variable. Each setting of the \
+         the `KYNES_TOKEN` environment variable, `--token-file` or `--token-stdin`, and a flag wins over the variable. Nor does one take a voucher: `kynes \
+         request` reads it from `KYNES_VOUCHER`, `--voucher-file` or `--voucher-stdin` in the same way. Each setting of the \
          [configuration](configuration.md) also has a flag, listed under the commands that read it.\n\n",
     );
     page.push_str("## Global options\n\n| Flag | Description |\n|---|---|\n");
@@ -158,6 +160,13 @@ fn command_section(page: &mut String, command: &Value, path: &mut Vec<String>) {
     path.push(command["name"].as_str().unwrap().to_owned());
     let name = path.join(" ");
     write!(page, "\n## {}\n\n{}\n", code(&name), prose(command["summary"].as_str().unwrap())).unwrap();
+    if let Some(arguments) = command["positional-arguments"].as_array() {
+        page.push_str("\n### Arguments\n\n| Argument | Description |\n|---|---|\n");
+        for argument in arguments {
+            let name = argument["name"].as_str().unwrap().replace('-', "_").to_uppercase();
+            writeln!(page, "| {} | {} |", code(&format!("<{name}>")), cell(&prose(argument["description"].as_str().unwrap()))).unwrap();
+        }
+    }
     let options: Vec<&Value> = command["options"].as_array().unwrap().iter().filter(|option| option["name"] != "help").collect();
     if !options.is_empty() {
         page.push_str("\n### Options\n\n| Flag | Value | Description | Environment |\n|---|---|---|---|\n");
@@ -289,6 +298,9 @@ fn configuration() -> String {
             .unwrap();
         let top = Node::new(&root, &root);
         settings_section(&mut page, &root, &top, &mut Vec::new(), mode);
+        if mode == Mode::Client {
+            credentials_section(&mut page);
+        }
     }
     let server: Value = serde_json::from_str(Mode::Server.schema()).unwrap();
     secrets_section(&mut page, &server);
@@ -297,7 +309,7 @@ fn configuration() -> String {
 }
 
 const CONFIGURATION_INTRO: &str = "The command line (`kynes verify`, `kynes attenuate`) and the service (`kynes serve`) are configured separately, \
-each with its own file and settings. `kynes config validate --mode <client|server>` checks a configuration, and `kynes config show --mode \
+each with its own file and settings, and the client's [credentials](#client-credentials) are in a file of their own. `kynes config validate --mode <client|server>` checks a configuration, and `kynes config show --mode \
 <client|server>` prints it merged, with the source of each value, and every inline secret and the user name and password of every URL setting shown as `<redacted>`. Copyable examples are \
 [`examples/client.yml`](examples/client.yml) and [`examples/server.yml`](examples/server.yml).
 
@@ -315,7 +327,7 @@ Each source overrides the ones before it:
 
 Mappings merge key by key. A list replaces the lower source's list whole, and so does a secret's source and an OpenBao `auth` mapping, so no field of a lower source's survives. A source that does not set a value leaves it as it was, and an explicit `false`, empty string or empty list does override.
 
-Every scalar setting and list of strings has an environment variable and a flag derived from its path: `oidc.client-id` is `KYNES_OIDC_CLIENT_ID` and `--oidc-client-id`. A boolean flag has a `--no-` form. A list is written as a JSON array in a variable or flag, such as `KYNES_OIDC_SCOPES='[\"openid\",\"profile\"]'`. Maps, such as `pinned-keys`, and a secret's own OpenBao `auth` are set only in files. Other `KYNES_` variables, such as `KYNES_TOKEN`, are not settings.
+Every scalar setting and list of strings has an environment variable and a flag derived from its path: `oidc.client-id` is `KYNES_OIDC_CLIENT_ID` and `--oidc-client-id`. A boolean flag has a `--no-` form. A list is written as a JSON array in a variable or flag, such as `KYNES_OIDC_SCOPES='[\"openid\",\"profile\"]'`. Maps, such as `pinned-keys` and `clients`, and a secret's own OpenBao `auth` are set only in files. Other `KYNES_` variables, such as `KYNES_TOKEN`, are not settings.
 
 A relative path in a file is relative to that file's directory, and one from a variable or flag to the working directory. A leading `~/` is the home directory. Each source is validated on its own before they are merged, so a broken file is reported even when a later source overrides it, and every problem names the setting and where it came from.
 
@@ -350,7 +362,8 @@ fn settings_section(page: &mut String, root: &Value, node: &Node, path: &mut Vec
             if let Some(keys) = keys {
                 write!(text, ", whose keys match {}", code(keys)).unwrap();
             }
-            write!(text, ". Each value: {}", value_type(&value)).unwrap();
+            let kind = if value.is("secret") { "a [secret](#secrets).".to_owned() } else { value_type(&value) };
+            write!(text, ". Each value: {kind}").unwrap();
             if let Some(description) = value.descriptions().first() {
                 write!(text, " {}", prose(description)).unwrap();
             }
@@ -475,6 +488,34 @@ fn value_type(node: &Node) -> String {
         }
     }
 }
+
+/// The client's credentials file: a map whose entries each hold a name and a secret.
+fn credentials_section(page: &mut String) {
+    let root: Value = serde_json::from_str(credentials::schema()).unwrap();
+    let file = "configuration.credentials.schema.json";
+    write!(
+        page,
+        "\n## Client credentials\n\n{} The JSON Schema is [`{file}`](schemas/{file}).\n\n{CREDENTIALS_FILES}\n\n\
+         | Field | Type | Description |\n|---|---|---|\n",
+        prose(root["description"].as_str().unwrap())
+    )
+    .unwrap();
+    let entry = Node::new(&root, &root["additionalProperties"]);
+    for (name, node) in entry.properties() {
+        let node = Node::new(&root, node);
+        let kind = if node.is("secret") { "a [secret](#secrets)".to_owned() } else { value_type(&node).trim_end_matches('.').to_owned() };
+        writeln!(page, "| {} | {} | {} Required. |", code(name), cell(&kind), cell(&prose(node.descriptions()[0]))).unwrap();
+    }
+    page.push_str(
+        "\nIn a [`vault` source](#the-vault-source) here, `address` and `auth` are required: the file has no top-level `vault` to give them.\n",
+    );
+}
+
+const CREDENTIALS_FILES: &str = "Only a command that sends the secret reads the file, so `kynes verify` and `kynes attenuate` need none. The system file is \
+`/etc/kynes/credentials.yml` and the user file `$XDG_CONFIG_HOME/kynes/credentials.yml`, or `~/.config/kynes/credentials.yml` when \
+`XDG_CONFIG_HOME` is unset, empty or relative. An entry in the user file replaces the system file's entry for the same service whole. \
+`--credentials <path>`, or the `KYNES_CREDENTIALS` environment variable, names one file that is read in place of both; the flag wins over \
+the variable. No other variable or flag sets anything in it. Each entry holds:";
 
 fn secrets_section(page: &mut String, root: &Value) {
     let secret = Node::new(root, &root["$defs"]["secret"]);
@@ -635,17 +676,20 @@ fn http_api() -> String {
     page.push_str(
         "The Kynes service answers JSON over HTTP, with kebab-case field names and every time in RFC 3339, in UTC. The public endpoints \
          need no credentials: `kynes verify` and `kynes attenuate` read operators' public keys and the revoked list from them, and any \
-         other client may too. The other endpoints serve the web interface for a signed-in operator, whose session is the \
-         `kynes_session` cookie that signing in sets; a request that changes state is accepted only from the service's own origin, with \
-         `Content-Type: application/json`.\n\nEvery error is a JSON object with a `code` that names the kind of error and a `message` a \
-         person can act on. The OpenAPI document, [`http-api.openapi.yml`](schemas/http-api.openapi.yml), defines every request and \
-         response.\n",
+         other client may too. The agent endpoints take a [client's credentials](configuration.md#client-credentials), and `kynes request`, \
+         `kynes collect` and `kynes templates` use them. The other endpoints serve the web interface for a signed-in operator, whose session is the \
+         `kynes_session` cookie that signing in sets. Every session `POST`, `PUT` and `DELETE` under `/api/` comes from the service's own \
+         origin and sends `Content-Type: application/json` and one `Kynes-Operator` header matching the session's operator. Signing out \
+         uses the origin and content type checks and works for whichever session the browser holds.\n\nEvery error is a JSON object \
+         with a `code` that names the kind of error and a `message` a person can act on. The OpenAPI document, \
+         [`http-api.openapi.yml`](schemas/http-api.openapi.yml), defines every request and response.\n",
     );
     let tags = root["tags"].as_array().unwrap();
     for tag in tags {
         let name = tag["name"].as_str().unwrap();
         let title = match name {
             "public" => "Public endpoints",
+            "agent" => "Agent endpoints",
             "sign-in" => "Signing in",
             "session" => "Session endpoints",
             other => other,
@@ -665,11 +709,16 @@ fn http_api() -> String {
                 )
                 .unwrap();
                 if let Some(description) = operation["description"].as_str() {
-                    write!(page, "\n{}\n", prose(description)).unwrap();
+                    // YAML folds the blank line between two paragraphs into one line break.
+                    write!(page, "\n{}\n", prose(description).replace('\n', "\n\n")).unwrap();
                 }
-                if operation.get("security").is_some() {
-                    page.push_str("\nNeeds a session.\n");
-                }
+                let needs = match operation["security"][0].as_object().and_then(|scheme| scheme.keys().next()).map(String::as_str) {
+                    Some("session") => "\nNeeds a session.\n",
+                    Some("client") => "\nNeeds a client's credentials.\n",
+                    Some(other) => panic!("the page does not describe the security scheme {other}"),
+                    None => "",
+                };
+                page.push_str(needs);
                 let parameters: Vec<Value> =
                     operation["parameters"].as_array().into_iter().flatten().map(|parameter| resolve(&root, parameter).clone()).collect();
                 if !parameters.is_empty() {
@@ -948,12 +997,484 @@ fn every_asset_is_listed_and_used_and_every_page_is_in_the_navigation() {
     }
 }
 
+/// Any user of a machine can list the arguments of its running programs, whatever the shell substituted into them.
+#[test]
+fn no_documented_command_gives_openbao_a_secret_as_an_argument() {
+    let mut problems = Vec::new();
+    let mut checked = 0;
+    for page in pages() {
+        for line in code_blocks(&page.body, "sh").iter().flat_map(|block| block.lines()) {
+            for command in line.split('|').map(str::trim).filter(|command| command.starts_with("bao ")) {
+                checked += 1;
+                if command.contains('$') {
+                    problems.push(format!("{}: {line}", page.path.display()));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "give the value on standard input, as `key=-`: {problems:#?}");
+    assert!(checked >= 8, "only {checked} commands were checked");
+}
+
+/// What each secret that the stand-ins create begins with.
+const FIXTURE_SECRET: &str = "fixture-secret-";
+
+/// The AppRole's secret id that a service signs in with before an upgrade.
+const OLD_SECRET_ID: &str = "the-secret-id-that-others-could-read";
+
+const SECRET_ID_FILE: &str = "service/secrets/kynes-openbao-secret-id";
+const CLIENT_SECRET_FILES: [&str; 2] = ["service/secrets/kynes-client-build-server", "client/.config/kynes/client-secret"];
+
+/// Programs that a documented command runs, each with what its stand-in does. Every stand-in records its call first, and fails when it is the
+/// one that should. `bao` answers as OpenBao 2.7.4 does: `Success!` for a secret id it does not know, and an error for an accessor it does not
+/// know or for an empty input.
+const STAND_INS: [(&str, &str); 20] = [
+    ("openssl", r#"printf 'fixture-secret-%s-of-at-least-32-characters\n' "$(wc -l < "$STATE/calls")""#),
+    (
+        "bao",
+        r#"case "$*" in
+  *'-f -field=secret_id '*) n=$(wc -l < "$STATE/calls"); printf 'fixture-secret-id-%s' $n | tee "$STATE/ids/accessor-$n" ;;
+  *secret-id/lookup*) id=$(cat); [ -n "$id" ] || { echo 'missing secret_id' >&2; exit 2; }
+    found=$(grep -lxF -e "$id" "$STATE"/ids/* 2> /dev/null) && basename "$found" || echo 'Success! Data written to: lookup' ;;
+  *secret-id/destroy*) found=$(grep -lxF -e "$(cat)" "$STATE"/ids/* 2> /dev/null) && rm "$found"; echo 'Success! Data written to: destroy' ;;
+  *secret-id-accessor/destroy*) accessor=$(cat); rm "$STATE/ids/${accessor:?missing accessor}" && echo 'Success! Data written to: destroy' ;;
+  'kv put '*) cat > "$STATE/stored/$(printf %s "$4" | tr / .)" ;;
+esac"#,
+    ),
+    // The client's machine has a home of its own, and the same programs.
+    ("ssh", r#"HOME=$CLIENT PATH=$STAND_INS:$REAL_PATH sh -c "$2""#),
+    // Whose file it is cannot be shown without the right to change it.
+    ("sudo", r#"case "$1" in chown) ;; *) exec "$@" ;; esac"#),
+    (
+        "docker",
+        r#"case "$1" in
+  stop) [ -e "$STATE/container" ] || { echo 'No such container' >&2; exit 1; } ;;
+  rm) rm "$STATE/container" ;;
+  run)
+    for arg do
+      case "$arg" in *:/backup:ro) backup=${arg%:/backup:ro} ;; esac
+    done
+    case "$*" in
+      *'busybox cat /data/kynes.db') cat "$STATE/kynes.db" ;;
+      *'busybox sh -ec '*)
+        script=$(printf '%s' "$arg" | sed -e "s|/backup/|$backup/|g" -e "s|/data/|$STATE/|g")
+        PATH=$STAND_INS:$REAL_PATH sh -ec "$script" ;;
+      *--rm*) ;;
+      *) [ ! -e "$STATE/container" ] && printf '%s' "$arg" > "$STATE/container" ;;
+    esac ;;
+esac"#,
+    ),
+    ("curl", r#"echo '{"status":"ok"}'"#),
+    ("brew", ":"),
+    ("kynes", "echo \"kynes $1\""),
+    ("rm", r#"exec rm "$@""#),
+    ("mkdir", r#"exec mkdir "$@""#),
+    ("mv", r#"exec mv "$@""#),
+    ("ls", r#"exec ls "$@""#),
+    ("cat", r#"exec cat "$@""#),
+    ("tr", r#"exec tr "$@""#),
+    ("cp", r#"exec cp "$@""#),
+    ("chmod", r#"exec chmod "$@""#),
+    ("chown", ":"),
+    ("test", r#"exec test "$@""#),
+    ("umask", ":"),
+    ("echo", r#"printf '%s\n' "$*""#),
+];
+
+/// The machine that runs the service and a client's, as the documented commands leave them, with the OpenBao they talk to.
+struct Machines {
+    dir: tempfile::TempDir,
+}
+
+struct Ran {
+    succeeded: bool,
+    /// Standard output and error together.
+    shown: String,
+    /// Each stand-in's call, in order, with `<machines>` for the folder that differs between two [`Machines`].
+    calls: Vec<String>,
+}
+
+impl Machines {
+    /// Machines with `files` that every user can read. When the service has a secret id, OpenBao accepts [`OLD_SECRET_ID`].
+    fn new(files: &[(&str, &str)]) -> Machines {
+        use std::os::unix::fs::PermissionsExt;
+        let machines = Machines { dir: tempfile::tempdir().unwrap() };
+        // An upgrade prints the skill again where an agent keeps it.
+        for folder in ["bin", "service/.claude/skills/kynes", "client", "state/ids", "state/stored"] {
+            std::fs::create_dir_all(machines.path(folder)).unwrap();
+        }
+        if files.iter().any(|(name, _)| *name == SECRET_ID_FILE) {
+            std::fs::write(machines.path("state/ids/accessor-old"), OLD_SECRET_ID).unwrap();
+        }
+        for (name, body) in STAND_INS {
+            let record =
+                r#"printf '%s\n' "$call" >> "$STATE/calls"; [ "$call" != "$FAILING" ] || { echo "$call: stand-in failure" >&2; exit 1; }"#;
+            // Docker's restore command takes a multiline script. Keep its call on one line.
+            let script = format!("#!/bin/sh\nPATH=$REAL_PATH\ncall=$(printf '%s' \"{name} $*\" | tr '\\n' ' ')\n{record}\n{body}\n");
+            std::fs::write(machines.path("bin").join(name), script).unwrap();
+            std::fs::set_permissions(machines.path("bin").join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for (name, text) in files {
+            std::fs::create_dir_all(machines.path(name).parent().unwrap()).unwrap();
+            std::fs::write(machines.path(name), text).unwrap();
+            std::fs::set_permissions(machines.path(name), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        machines
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// Runs commands as an ordinary shell does when they are pasted into it: a failed one does not end it. The call `failing` fails, and does
+    /// nothing. No secret may reach the terminal, which a recording or a provisioning job keeps, or a program's arguments.
+    fn run(&self, commands: &str, failing: Option<&str>) -> Ran {
+        std::fs::write(self.path("state/calls"), "").unwrap();
+        let real_path = std::env::var("PATH").unwrap();
+        let folder = self.dir.path().display().to_string();
+        let failing = failing.unwrap_or("no call").replace("<machines>", &folder);
+        let output = std::process::Command::new("sh")
+            .args(["-c", &format!("umask 022\n{commands}")])
+            .current_dir(self.path("service"))
+            .env("PATH", format!("{}:{real_path}", self.path("bin").display()))
+            .envs([("REAL_PATH", real_path.as_str()), ("FAILING", failing.as_str())])
+            .envs(
+                [("STAND_INS", "bin"), ("STATE", "state"), ("HOME", "service"), ("CLIENT", "client")]
+                    .map(|(name, to)| (name, self.path(to))),
+            )
+            .output()
+            .unwrap();
+        let calls = std::fs::read_to_string(self.path("state/calls")).unwrap();
+        let shown = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        for secret in [FIXTURE_SECRET, OLD_SECRET_ID] {
+            assert!(!shown.contains(secret), "the terminal shows a secret: {shown}\n{commands}");
+            assert!(!calls.contains(secret), "a program has a secret as an argument: {calls}\n{commands}");
+        }
+        Ran { succeeded: output.status.success(), shown, calls: calls.lines().map(|call| call.replace(&folder, "<machines>")).collect() }
+    }
+
+    /// Runs each block, which must succeed.
+    fn run_all(&self, blocks: &[String]) {
+        for block in blocks {
+            let ran = self.run(block, None);
+            assert!(ran.succeeded, "{}\n{block}", ran.shown);
+        }
+    }
+
+    /// The text and mode of each file on the two machines, by its path.
+    fn files(&self) -> BTreeMap<String, (String, u32)> {
+        use std::os::unix::fs::PermissionsExt;
+        let mut files = BTreeMap::new();
+        let mut folders = vec![self.path("service"), self.path("client")];
+        while let Some(folder) = folders.pop() {
+            for file in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+                if file.is_dir() {
+                    folders.push(file);
+                } else {
+                    let name = file.strip_prefix(self.dir.path()).unwrap().display().to_string();
+                    let text = std::fs::read_to_string(&file).unwrap().trim_end().to_owned();
+                    files.insert(name, (text, file.metadata().unwrap().permissions().mode() & 0o777));
+                }
+            }
+        }
+        files
+    }
+
+    /// The text of each file in a folder of the state: the secret ids that OpenBao accepts, or the secrets it stores.
+    fn state(&self, folder: &str) -> BTreeMap<String, String> {
+        let entries = std::fs::read_dir(self.path("state").join(folder)).unwrap().map(|entry| entry.unwrap());
+        entries.map(|entry| (entry.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(entry.path()).unwrap())).collect()
+    }
+
+    fn accepts(&self, secret_id: &str) -> bool {
+        self.state("ids").values().any(|id| id == secret_id)
+    }
+
+    /// What must hold however far the commands got.
+    fn check(&self) {
+        let files = self.files();
+        for (name, (text, mode)) in &files {
+            assert!(!text.starts_with(FIXTURE_SECRET) || *mode == 0o600, "{name} holds a new secret and has the mode {mode:o}");
+        }
+        assert!(self.state("stored").values().all(|secret| secret.starts_with(FIXTURE_SECRET)), "OpenBao stores no empty secret");
+        if let Some((secret_id, _)) = files.get(SECRET_ID_FILE) {
+            assert!(self.accepts(secret_id), "the service cannot sign in with what its file holds: {secret_id:?}");
+            assert!(
+                !self.accepts(OLD_SECRET_ID) || files.values().any(|(text, _)| text == OLD_SECRET_ID),
+                "the old secret id works and no file has it, so it cannot be revoked"
+            );
+        }
+    }
+
+    /// The state in words, without the numbers that differ between two runs.
+    fn summary(&self) -> String {
+        let kind = |text: &str| match text {
+            "" => "empty",
+            OLD_SECRET_ID => "old",
+            text if text.starts_with(FIXTURE_SECRET) => "new",
+            _ => "other",
+        };
+        let files: Vec<String> = self.files().iter().map(|(name, (text, mode))| format!("{name} {} {mode:o}", kind(text))).collect();
+        let stored: Vec<String> = self.state("stored").into_keys().collect();
+        let old = if self.accepts(OLD_SECRET_ID) { "works" } else { "revoked" };
+        format!("files {files:?}, stored {stored:?}, old secret id {old}, container {}", self.path("state/container").exists())
+    }
+}
+
+/// The `sh` blocks in the part of a page between two headings, leaving out the one that is only an option for another. A path outside the
+/// folder they run in is moved into it.
+fn documented_blocks(page: &str, from: Option<&str>, to: Option<&str>) -> Vec<String> {
+    let pages = pages();
+    let body = &pages.iter().find(|found| slug(found) == page).unwrap_or_else(|| panic!("no page {page}")).body;
+    let at = |heading: &str| body.find(&format!("\n## {heading}\n")).unwrap_or_else(|| panic!("{page} has no heading {heading:?}"));
+    let blocks = code_blocks(&body[from.map_or(0, at)..to.map_or(body.len(), at)], "sh");
+    blocks
+        .into_iter()
+        .filter(|block| !block.trim_start().starts_with("-v "))
+        .map(|block| block.replace("<handle>", "alice").replace(" /srv/", " srv/"))
+        .collect()
+}
+
+const CHECK_SECRET_ID: &str = "Check an existing secret id first";
+const WRITE_POLICY: &str = "Write a policy for the service";
+
+#[test]
+fn the_documented_commands_that_create_a_secret_show_it_to_nobody() {
+    let machines = Machines::new(&[]);
+    machines.run_all(&documented_blocks("keep-keys-in-openbao", Some(WRITE_POLICY), None));
+    machines.check();
+    assert_eq!(machines.state("stored").into_keys().collect::<Vec<_>>(), ["kynes.clients.my-workspace", "kynes.service"]);
+    assert_eq!(machines.files().into_keys().collect::<Vec<_>>(), [SECRET_ID_FILE]);
+
+    // The same client's secret on each side, whether or not a file that others can read is in its place.
+    for existing in [&[][..], &CLIENT_SECRET_FILES.map(|file| (file, "earlier"))] {
+        let machines = Machines::new(existing);
+        machines.run_all(&documented_blocks("run-the-service", Some("Let agents submit requests"), Some("Upgrade")));
+        machines.check();
+        let files = machines.files();
+        let [service, client] = CLIENT_SECRET_FILES.map(|file| &files[file]);
+        assert_eq!((files.len(), service), (2, client));
+        assert!(service.0.starts_with(FIXTURE_SECRET), "{files:?}");
+    }
+
+    // No other page creates one.
+    for page in pages() {
+        let creates =
+            code_blocks(&page.body, "sh").iter().any(|block| block.contains("openssl rand") || block.contains("-field=secret_id"));
+        assert!(!creates || ["keep-keys-in-openbao", "run-the-service"].contains(&slug(&page).as_str()), "{} is not run", slug(&page));
+    }
+}
+
+/// A service set up before its secret id was kept private still signs in with the readable one, and the policy that follows this section
+/// would let whoever read it read every client's secret.
+#[test]
+fn an_upgrading_operator_replaces_a_readable_secret_id_before_widening_the_policy() {
+    // Setting up again leaves the readable file as it is, and creates no secret id.
+    let machines = Machines::new(&[(SECRET_ID_FILE, OLD_SECRET_ID)]);
+    let ids = machines.state("ids");
+    for block in documented_blocks("keep-keys-in-openbao", Some("Let the service sign in to OpenBao"), None) {
+        machines.run(&block, None);
+    }
+    assert_eq!(machines.files(), BTreeMap::from([(SECRET_ID_FILE.to_owned(), (OLD_SECRET_ID.to_owned(), 0o644))]));
+    assert_eq!(machines.state("ids"), ids);
+
+    let blocks = documented_blocks("keep-keys-in-openbao", Some(CHECK_SECRET_ID), Some(WRITE_POLICY));
+    let check = machines.run(&blocks[0], None);
+    assert!(check.shown.starts_with("-rw-r--r--"), "the check shows who can read the file: {}", check.shown);
+    machines.run_all(&blocks);
+    machines.check();
+    assert!(!machines.accepts(OLD_SECRET_ID), "the old secret id is revoked");
+    assert_eq!(machines.files().into_keys().collect::<Vec<_>>(), [SECRET_ID_FILE], "no copy of the old one is left");
+
+    // An OpenBao that refuses to revoke it, or says `Success!` without knowing it, leaves the file and says that it did.
+    for (text, failing) in [
+        (OLD_SECRET_ID, Some("bao write auth/approle/role/kynes/secret-id-accessor/destroy secret_id_accessor=-")),
+        ("not the secret id", None),
+    ] {
+        let machines = Machines::new(&[(SECRET_ID_FILE, text)]);
+        machines.run_all(&blocks[..blocks.len() - 1]);
+        let refused = machines.run(&blocks[blocks.len() - 1], failing);
+        assert!(!refused.succeeded && !refused.shown.contains("is revoked"), "{}", refused.shown);
+        assert!(machines.accepts(OLD_SECRET_ID));
+        assert_eq!(machines.files()[&format!("{SECRET_ID_FILE}.old")].0, text);
+        // Looking again shows that the replacement is not finished.
+        assert!(machines.run(&blocks[0], None).shown.contains("kynes-openbao-secret-id.old"));
+        // Starting over from the first step keeps the old one, and finishes.
+        if text == OLD_SECRET_ID {
+            for block in &blocks {
+                machines.run(block, None);
+                machines.check();
+            }
+            assert!(!machines.accepts(OLD_SECRET_ID));
+            assert_eq!(machines.files().into_keys().collect::<Vec<_>>(), [SECRET_ID_FILE]);
+        }
+    }
+
+    // Every way to the policy leads here first: no link goes straight to it, and it says so itself.
+    let page = std::fs::read_to_string(user_docs().join("keep-keys-in-openbao.md")).unwrap();
+    let policy = page.split(&format!("\n## {WRITE_POLICY}\n")).nth(1).unwrap();
+    assert!(policy.split("```").next().unwrap().contains("(#check-an-existing-secret-id-first)"));
+    assert!(
+        page.contains("token_max_ttl=5m") && page.contains("Wait five minutes"),
+        "a revoked secret id's tokens outlive it by that long"
+    );
+    let mut texts: Vec<PathBuf> = pages().into_iter().map(|page| page.path).collect();
+    texts.extend(["README.md", "CHANGELOG.md", "docs/user/CHANGELOG.md", "skills/kynes/SKILL.md"].map(|file| repository().join(file)));
+    texts.extend(std::fs::read_dir(repository().join(".intentional/intents")).into_iter().flatten().map(|entry| entry.unwrap().path()));
+    for file in texts {
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("#write-a-policy-for-the-service"), "{} links past the check", file.display());
+    }
+}
+
+/// Every command of each block that sets up or upgrades something fails in turn. The block must fail too, run nothing that relies on the
+/// command, and leave a state from which the documented recovery reaches the same end. `--nocapture` prints what the operator is left with.
+#[test]
+fn a_documented_block_stops_at_a_failed_command_and_can_be_finished_afterwards() {
+    let old = [(SECRET_ID_FILE, OLD_SECRET_ID)];
+    let earlier = CLIENT_SECRET_FILES.map(|file| (file, "earlier"));
+    let openbao = "keep-keys-in-openbao";
+    let fresh = [documented_blocks(openbao, None, Some(CHECK_SECRET_ID)), documented_blocks(openbao, Some(WRITE_POLICY), None)].concat();
+    let mut walked = 0;
+    for (what, blocks, files) in [
+        ("Replace the secret id", documented_blocks(openbao, Some(CHECK_SECRET_ID), Some(WRITE_POLICY)), &old[..]),
+        ("Set up OpenBao", fresh, &[]),
+        ("Set up the service", documented_blocks("run-the-service", None, Some("Upgrade")), &[]),
+        ("A client's secret again", documented_blocks("run-the-service", Some("Let agents submit requests"), Some("Upgrade")), &earlier),
+        ("Install Kynes", documented_blocks("install", None, None), &[]),
+    ] {
+        let clean = Machines::new(files);
+        clean.run_all(&blocks);
+        let end = clean.summary();
+        for (index, block) in blocks.iter().enumerate() {
+            let before = || {
+                let machines = Machines::new(files);
+                machines.run_all(&blocks[..index]);
+                machines
+            };
+            let calls = before().run(block, None).calls;
+            // A command that only reads leaves nothing behind.
+            let reads = |call: &String| {
+                ["ls ", "curl ", "bao kv metadata ", "kynes ", "docker run --rm "].iter().any(|start| call.starts_with(start))
+            };
+            if calls.iter().all(reads) {
+                continue;
+            }
+            let last = calls.last().unwrap();
+            for failing in calls.iter().collect::<BTreeSet<_>>() {
+                let machines = before();
+                let ran = machines.run(block, Some(failing));
+                let told = format!("{what}: {failing}\n    is left with {}", machines.summary());
+                println!("{told}");
+                walked += 1;
+                assert!(!ran.succeeded, "the block hides the failure. {told}\n{block}");
+                assert!(failing == last || !ran.calls.contains(last), "the block goes on to {last:?}. {told}\n{block}");
+                machines.check();
+
+                // The recovery that the page gives.
+                let rest = if failing.starts_with("docker ") {
+                    // Go on from the command that failed.
+                    let start: String = failing.split(' ').take(2).collect::<Vec<_>>().join(" ");
+                    block[block.find(&start).unwrap()..].to_owned()
+                } else if *failing == "sudo rm secrets/kynes-openbao-secret-id.old" {
+                    // Revoked, and only the file is left. The block says that it does not find the secret id, and the page to delete the file.
+                    let again = machines.run(block, None);
+                    assert!(!again.succeeded && !machines.accepts(OLD_SECRET_ID), "{}", again.shown);
+                    failing.clone()
+                } else {
+                    block.clone()
+                };
+                machines.run_all(&[rest]);
+                machines.run_all(&blocks[index + 1..]);
+                machines.check();
+                assert_eq!(machines.summary(), end, "{told}");
+            }
+        }
+    }
+    println!("{walked} failures");
+    assert!(walked >= 40, "only {walked} failures were walked");
+}
+
+/// Walk the upgrade with a running service and the same shell variables as the
+/// guide, then roll back after the service configuration and database changed.
+#[test]
+fn the_documented_upgrade_and_rollback_stop_at_each_failed_command() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let blocks = documented_blocks("run-the-service", Some("Upgrade"), None);
+    let [backup, start, cli, rollback] = blocks.as_slice() else {
+        panic!("check every shell block in the Upgrade section");
+    };
+    let (variables, backup) = backup.split_once("\n\n").expect("the guide sets the variables before backing up");
+    let phases = [backup, start, cli, rollback];
+    let run = |machines: &Machines, block: &str, failing: Option<&str>| {
+        // Record builtins too, applying the real umask in the calling shell.
+        let shell = r#"
+          test() { "$STAND_INS/test" "$@"; }
+          umask() { "$STAND_INS/umask" "$@" && command umask "$@"; }
+          echo() { "$STAND_INS/echo" "$@"; }
+        "#;
+        machines.run(&format!("{shell}\n{variables}\n{block}"), failing)
+    };
+    let before = |phase: usize| {
+        let machines = Machines::new(&[
+            ("service/server.yml", "old configuration"),
+            ("state/container", "old container"),
+            ("state/kynes.db", "old database"),
+        ]);
+        for (index, block) in phases[..phase].iter().enumerate() {
+            let ran = run(&machines, block, None);
+            assert!(ran.succeeded, "{}\n{block}", ran.shown);
+            // Between the guide's blocks the operator adds clients and
+            // the new service migrates the database.
+            match index {
+                0 => std::fs::write(machines.path("service/server.yml"), "upgraded configuration").unwrap(),
+                1 => std::fs::write(machines.path("state/kynes.db"), "upgraded database").unwrap(),
+                _ => {}
+            }
+        }
+        machines
+    };
+
+    for (phase, block) in phases.iter().enumerate() {
+        let success = run(&before(phase), block, None);
+        assert!(success.succeeded && !success.calls.is_empty(), "{}\n{block}", success.shown);
+        for (index, failing) in success.calls.iter().enumerate() {
+            let machines = before(phase);
+            let ran = run(&machines, block, Some(failing));
+            assert!(!ran.succeeded, "the block hides the failure of {failing}\n{block}");
+            assert_eq!(ran.calls, success.calls[..=index], "the block runs another command after {failing}\n{block}");
+
+            let recovery = if phase == 0 {
+                // A partial backup is kept. Start the backup over in a fresh directory.
+                format!("backup_dir=\"$PWD/backup-retry\"\n{block}")
+            } else if failing.starts_with("docker run -d ") {
+                // The previous container was removed. Retry starting its replacement.
+                block[block.find("docker run -d ").unwrap()..].to_owned()
+            } else {
+                block.to_string()
+            };
+            let resumed = run(&machines, &recovery, None);
+            assert!(resumed.succeeded, "recovery after {failing} failed: {}", resumed.shown);
+        }
+    }
+
+    let restored = before(phases.len());
+    let backup = restored.path("service/kynes-before-upgrade");
+    assert_eq!(backup.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(backup.join("kynes.db").metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read_to_string(restored.path("service/server.yml")).unwrap(), "old configuration");
+    assert_eq!(std::fs::read_to_string(restored.path("state/kynes.db")).unwrap(), "old database");
+    assert!(run(&restored, r#"test "$(cat "$STATE/container")" = "$old_image""#, None).succeeded);
+}
+
 #[test]
 fn every_configuration_snippet_validates_against_a_configuration_schema() {
-    let validators: Vec<(Mode, jsonschema::Validator)> = [Mode::Client, Mode::Server]
-        .into_iter()
-        .map(|mode| (mode, jsonschema::validator_for(&serde_json::from_str(mode.schema()).unwrap()).unwrap()))
-        .collect();
+    let validators: Vec<(&str, jsonschema::Validator)> =
+        [("client", Mode::Client.schema()), ("server", Mode::Server.schema()), ("credentials", credentials::schema())]
+            .into_iter()
+            .map(|(name, schema)| (name, jsonschema::validator_for(&serde_json::from_str(schema).unwrap()).unwrap()))
+            .collect();
     let mut checked = 0;
     let mut problems = Vec::new();
     for page in pages() {
@@ -963,11 +1484,11 @@ fn every_configuration_snippet_validates_against_a_configuration_schema() {
             if !validators.iter().any(|(_, validator)| validator.is_valid(&value)) {
                 let errors: Vec<String> = validators
                     .iter()
-                    .map(|(mode, validator)| {
-                        format!("{}: {:?}", mode.name(), validator.iter_errors(&value).map(|e| e.to_string()).collect::<Vec<_>>())
+                    .map(|(name, validator)| {
+                        format!("{name}: {:?}", validator.iter_errors(&value).map(|e| e.to_string()).collect::<Vec<_>>())
                     })
                     .collect();
-                problems.push(format!("{}: a snippet fits neither schema: {errors:?}\n{block}", page.path.display()));
+                problems.push(format!("{}: a snippet fits no schema: {errors:?}\n{block}", page.path.display()));
             }
         }
     }

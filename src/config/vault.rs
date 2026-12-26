@@ -26,6 +26,15 @@ pub(super) fn hide_userinfo(text: &str) -> String {
     }
 }
 
+/// A server's identity as its URL gives it: the scheme, lower-case host, port
+/// and path without a trailing slash. The path is the one a request is sent
+/// to, so `/a//b` and `/a/b` are two servers.
+pub(super) fn server_id(url: &Url) -> String {
+    let port = url.port_or_known_default().unwrap_or_default();
+    let host = url.host_str().unwrap_or_default().to_lowercase();
+    format!("{}://{host}:{port}{}", url.scheme(), url.path().trim_end_matches('/'))
+}
+
 /// Where an OpenBao server listens. Its `Display` and `Debug` hide a URL's
 /// user name and password, and leave out its query and fragment, which do not
 /// identify the server.
@@ -57,14 +66,7 @@ impl VaultAddress {
     /// host, port and path of a URL, or a socket's canonical path.
     pub fn server_id(&self) -> String {
         match self {
-            VaultAddress::Http(url) => {
-                let port = url.port_or_known_default().unwrap_or_default();
-                let host = url.host_str().unwrap_or_default().to_lowercase();
-                let path = clean(Path::new(url.path()));
-                let path = path.to_string_lossy();
-                let path = path.trim_end_matches('/');
-                format!("{}://{host}:{port}{path}", url.scheme())
-            }
+            VaultAddress::Http(url) => server_id(url),
             VaultAddress::Unix(path) => format!("unix://{}", path.display()),
         }
     }
@@ -328,7 +330,8 @@ impl VaultClient {
     }
 }
 
-fn error_chain(error: &dyn std::error::Error) -> String {
+/// An error's text followed by that of each of its causes, which say more.
+pub(crate) fn error_chain(error: &dyn std::error::Error) -> String {
     let mut text = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {

@@ -18,9 +18,83 @@ bao secrets enable -path=secret kv-v2
 
 To use another mount or prefix, set `key-custody.mount` and `key-custody.path-prefix` in the service's configuration.
 
+## Check an existing secret id first
+
+Skip this step for a new service, and for one that does not sign in to OpenBao with an AppRole.
+
+The policy in the next step lets whoever holds the service's AppRole secret id read every client's secret, as it already lets them read operators' private keys. So before you write it, check who can read the file that holds the secret id. The commands here use `secrets/kynes-openbao-secret-id`; use the path of yours.
+
+```sh
+ls -l secrets/kynes-openbao-secret-id*
+```
+
+- When it lists `kynes-openbao-secret-id.old`, an earlier replacement stopped before the old secret id was revoked: go on with step 2.
+- A line that starts with `-rw-------` or `-r--------` means its owner alone can read the file. When that is so, and always was, go on to the policy.
+- When the line holds another `r`, as `-rw-r--r--` does, or when others could read the file at any time before, replace the secret id with the steps below.
+
+Each block below prints a last line that says what it did. Go on only when you see that line. Without it, a command failed and the ones after it did not run: correct what its message says, and run the same block again. Do not write the policy before the last step is done.
+
+1. Keep the old secret id, so that you can revoke it later:
+
+   ```sh
+   sudo ln secrets/kynes-openbao-secret-id secrets/kynes-openbao-secret-id.old &&
+   echo 'Kept the old secret id.'
+   ```
+
+   When it says that the file exists already, the old one is kept from an earlier run: go on with step 2.
+
+2. Create a new one in a file that only the user the container runs as can read, and put it in place:
+
+   ```sh
+   (umask 077 && rm -f secrets/kynes-openbao-secret-id.new && bao write -f -field=secret_id auth/approle/role/kynes/secret-id > secrets/kynes-openbao-secret-id.new) &&
+   sudo chown 65532:65532 secrets/kynes-openbao-secret-id.new &&
+   sudo mv secrets/kynes-openbao-secret-id.new secrets/kynes-openbao-secret-id &&
+   echo 'The new secret id is in place.'
+   ```
+
+   The service reads the file each time it signs in to OpenBao, so it uses the new one at once. When the container mounts the file itself and not its folder, create the container again.
+
+3. Check that the service signs in to OpenBao. It does when this answers `{"status":"ok"}`:
+
+   ```sh
+   curl -fsS https://kynes.example.com/healthz
+   ```
+
+   When it does not, `sudo ln -f secrets/kynes-openbao-secret-id.old secrets/kynes-openbao-secret-id` puts the old one back while you find out why. Then go on from step 2.
+
+4. Revoke the old one, and only then delete its file:
+
+   ```sh
+   (
+     old_id=$(sudo cat secrets/kynes-openbao-secret-id.old) &&
+     accessor=$(printf '%s' "$old_id" | tr -d '[:space:]' |
+       bao write -field=secret_id_accessor auth/approle/role/kynes/secret-id/lookup secret_id=-) &&
+     case "$accessor" in
+       'Success! Data written to: auth/approle/role/kynes/secret-id/lookup')
+         printf '%s\n' "$accessor" >&2
+         exit 1 ;;
+       '')
+         echo 'OpenBao returned an empty accessor.' >&2
+         exit 1 ;;
+     esac &&
+     printf '%s' "$accessor" |
+       bao write auth/approle/role/kynes/secret-id-accessor/destroy secret_id_accessor=-
+   ) &&
+   sudo rm secrets/kynes-openbao-secret-id.old &&
+   echo 'The old secret id is revoked.'
+   ```
+
+   `Success! Data written to: auth/approle/role/kynes/secret-id/lookup` is OpenBao's answer when the role has no such secret id, for example when an earlier run revoked it and could not delete the file. When you see that exact answer, delete the file with `sudo rm secrets/kynes-openbao-secret-id.old`. If OpenBao reports an error or an empty accessor, keep the file, fix the lookup, and retry.
+
+   Then run the check of step 3 again. If the service no longer signs in, it was still using the old one: create the container again.
+
+5. Wait five minutes before you write the policy, or as long as the role's `token_max_ttl` if you set another. A token that the old secret id got before you revoked it can last that long, and it gains the new policy at once.
+
 ## Write a policy for the service
 
-The service creates and reads keys under its prefix, and reads its own secrets. Save this policy as `kynes.hcl`:
+**When the service already signs in to OpenBao with an AppRole, do not write this policy yet.** First follow [Check an existing secret id first](#check-an-existing-secret-id-first) to its end, and stop there if a step of it fails: with this policy, whoever holds the secret id reads every client's secret.
+
+The service creates and reads keys under its prefix, and reads its own secrets and its clients'. Save this policy as `kynes.hcl`:
 
 ```hcl
 path "secret/data/kynes/operators/*" {
@@ -30,20 +104,24 @@ path "secret/data/kynes/operators/*" {
 path "secret/data/kynes/service" {
   capabilities = ["read"]
 }
+
+path "secret/data/kynes/clients/*" {
+  capabilities = ["read"]
+}
 ```
 
 ```sh
 bao policy write kynes kynes.hcl
 ```
 
-The second path is for the secrets the service reads from OpenBao, such as the cookie key below. Leave it out when they come from files.
+The second path is for the secrets the service reads from OpenBao, such as the cookie key below, and the third for the secrets of the clients whose agents submit requests. Leave out each one whose secrets come from files.
 
 ## Store the service's own secrets
 
-Keep the cookie key in OpenBao, and the OIDC client secret too if you like, at the path the policy names. The cookie key is random text of at least 32 bytes:
+Keep the cookie key in OpenBao, and the OIDC client secret too if you like, at the path the policy names. The cookie key is random text of at least 32 bytes. This creates one and gives it to `bao` on standard input, so it is in no program's arguments, which other users of the machine can list, and nothing is stored when creating it fails:
 
 ```sh
-bao kv put -mount=secret kynes/service cookie-key="$(openssl rand -base64 48)"
+(value=$(openssl rand -base64 48) && printf %s "$value" | bao kv put -mount=secret kynes/service cookie-key=-)
 ```
 
 The configuration then names it by path and key:
@@ -55,20 +133,68 @@ cookie-key:
     key: cookie-key
 ```
 
+## Store the secret of each client
+
+A [client](run-the-service.md#let-agents-submit-requests) and the service read the same secret. A service that was set up without clients has a policy that does not allow it: to change that, begin with [Check an existing secret id first](#check-an-existing-secret-id-first), which leads to the policy. Keep each client's secret at a path of its own, and create it as the cookie key above:
+
+```sh
+(value=$(openssl rand -base64 48) && printf %s "$value" | bao kv put -mount=secret kynes/clients/my-workspace secret=-)
+```
+
+The service's configuration names it for that client:
+
+```yaml
+clients:
+  my-workspace:
+    vault:
+      path: kynes/clients/my-workspace
+      key: secret
+```
+
+The client's agents read it with OpenBao credentials of their own, which need to reach that one path and no other client's:
+
+```hcl
+path "secret/data/kynes/clients/my-workspace" {
+  capabilities = ["read"]
+}
+```
+
 ## Let the service sign in to OpenBao
 
 Choose how the service authenticates, and write it under `vault.auth` in its configuration. Every secret read from OpenBao uses the same server and authentication unless it names its own.
 
 **AppRole**, for a service that runs on its own:
 
-The service signs in to OpenBao again for each signature, and for each request with a session when the cookie key is kept in OpenBao, so give its tokens a short lifetime: each sign-in creates a token that OpenBao keeps until it expires.
+The service signs in to OpenBao again for each signature, for each request with a session when the cookie key is kept in OpenBao, and for each request from a client whose secret is, so give its tokens a short lifetime: each sign-in creates a token that OpenBao keeps until it expires.
+
+Enable the AppRole method, unless your server has it at `approle/` already:
 
 ```sh
 bao auth enable approle
-bao write auth/approle/role/kynes token_policies=kynes token_ttl=1m token_max_ttl=5m
-bao read -field=role_id auth/approle/role/kynes/role-id
-bao write -f -field=secret_id auth/approle/role/kynes/secret-id > kynes-openbao-secret-id
 ```
+
+Create the service's role. This prints its role id:
+
+```sh
+bao write auth/approle/role/kynes token_policies=kynes token_ttl=1m token_max_ttl=5m &&
+bao read -field=role_id auth/approle/role/kynes/role-id
+```
+
+Create its secret id, in a file that only the user the container runs as, 65532, can read. Whoever reads that file can read every secret the policy allows:
+
+```sh
+if [ -e secrets/kynes-openbao-secret-id ]; then
+  echo 'There is a secret id already, and nothing was changed.'
+else
+  mkdir -p secrets &&
+  (umask 077 && rm -f secrets/kynes-openbao-secret-id.new && bao write -f -field=secret_id auth/approle/role/kynes/secret-id > secrets/kynes-openbao-secret-id.new) &&
+  sudo chown 65532:65532 secrets/kynes-openbao-secret-id.new &&
+  sudo mv secrets/kynes-openbao-secret-id.new secrets/kynes-openbao-secret-id &&
+  echo 'The secret id is in secrets/kynes-openbao-secret-id.'
+fi
+```
+
+When there is one already, [check it](#check-an-existing-secret-id-first) instead. When neither line is printed, a command failed and the ones after it did not run: correct what its message says, and run the block again.
 
 ```yaml
 vault:
@@ -80,7 +206,7 @@ vault:
       file: /run/secrets/kynes-openbao-secret-id
 ```
 
-Replace `<role-id>` with the role id the third command printed, and mount the secret id file into the container at the path the configuration names.
+Replace `<role-id>` with the role id printed above, and mount the `secrets` folder into the container at `/run/secrets`, as [Run the service](run-the-service.md#start-the-service) does.
 
 **An OpenBao agent socket**, when an agent beside the service authenticates for it and adds its token to each request:
 

@@ -29,8 +29,8 @@ COPY --from=ui /ui/dist ./ui/dist
 RUN --mount=type=cache,id=kynes-cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry \
     --mount=type=cache,id=kynes-cargo-target-${TARGETARCH},target=/src/target \
     cargo build --release --locked --bin kynes && cp target/release/kynes /kynes
-# An empty state directory for the runtime image, which has no shell to create it.
-RUN mkdir /data
+# Copy the state directory as a child so Docker preserves its mode.
+RUN mkdir /state && mkdir -m 0700 /state/data
 
 # The stand-in OpenID Connect provider, for the local stack in tests/stack only.
 # It is never part of the published image: build it with `--target stand-in`.
@@ -50,8 +50,8 @@ ENTRYPOINT ["/usr/local/bin/oidc-stand-in"]
 # distroless/cc ships glibc and the CA bundle rustls-platform-verifier needs.
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f AS runtime
 COPY --from=build /kynes /usr/local/bin/kynes
-# Owned by nonroot (65532) so a fresh named volume mounted here is writable.
-COPY --from=build --chown=65532:65532 /data /data
+# Private and writable by nonroot (65532), including in a fresh named volume.
+COPY --from=build --chown=65532:65532 /state/ /
 # The container's own defaults. Like every KYNES_ variable they override the
 # configuration file; pass -e to change them.
 ENV KYNES_STATE_DIR=/data \

@@ -1,7 +1,7 @@
 ---
 name: kynes
 description: >-
-  Use when you are given a Kynes token (text starting `kynes.`), when you are asked to act on authority an operator granted, when you request a token from an operator, or when you pass part of that authority to another thread or workflow. Covers what a valid token means, verifying one, grants and directives, what to do when a grant is not held or a token is invalid, requesting a token, and delegating to a T3 Code thread or a Dagu workflow. Not for running the Kynes service or signing tokens, which an operator does in its web interface.
+  Use when you are given a Kynes token (text starting `kynes.`) or a voucher (text starting `kynes-voucher.`), when you are asked to act on authority an operator granted, when you need authority from an operator and request a token or voucher, or when you pass part of that authority to another thread or workflow. Covers what a valid token means, verifying one, grants and directives, what to do when a grant is not held or a token is invalid, requesting and collecting tokens and vouchers, proposing a new template or a revision, getting tokens with a voucher, and delegating to a T3 Code thread or a Dagu workflow. Not for running the Kynes service or signing tokens, which an operator does in its web interface.
 ---
 
 A Kynes token is an operator's signed statement of what one thread or workflow may do on their behalf. It names the operator, the holder it was issued to, each grant (an authority such as `merge` for `wyrd-company/kynes`), and each directive (a rule in prose). Any holder can pass on a narrower copy. `kynes verify` checks the signature against the operator's public key and tells you, in plain sentences, what the token says.
@@ -70,7 +70,7 @@ Pass on only the grants the recipient's work needs, and only for as long as it n
 new_token=$(KYNES_TOKEN='<token>' kynes attenuate --to <kind>:<id> --keep <name>=<value> --ttl 2h)
 ```
 
-You can pass on a grant only when you hold it and it is marked "may be passed on". Add `--directive '<text>'` for a rule of your own that should bind the recipient. With no `--keep`, the recipient gets the directives and no grant. The recipient is named by its identity, so it must exist first.
+You can pass on a grant only when you hold it and it is marked "may be passed on". `Sealed: no` in the verification result means the token may be delegated, and each grant still has its own restriction. Add `--directive '<text>'` for a rule of your own that should bind the recipient. With no `--keep`, the recipient gets the directives and no grant. The recipient is named by its identity, so it must exist first.
 
 **A T3 Code thread** has its id only once it is started, so work in this order:
 
@@ -84,12 +84,102 @@ You can pass on a grant only when you hold it and it is marked "may be passed on
 
 ## Request a token
 
-When your work needs authority you do not hold, propose a token request for an operator to review in the Kynes web interface:
+When your work needs authority you do not hold, ask an operator for it. You propose the token, an operator reviews it in the Kynes web interface, and you collect what they signed. The operator gives you nothing by hand, so never ask them to paste a token.
+
+1. Submit the request. It returns as soon as the request is stored, and prints its id and the review URL. With `--json`, read the `id` and `review-url` fields:
+
+   ```sh
+   kynes request --label 'Merge the Kynes changes' --grant merge=wyrd-company/kynes --ttl 2h
+   ```
+
+   Ask only for what the work needs. The label says what it is for, and `--directive` proposes a rule. Use `--grant` for a grant only the subject needs and `--delegable-grant` when the holder will pass the grant on. Ask for the operator choice with `--operator-choice`, or with `--operator-choice-delegable` when the holder will pass it on. `--ttl` is how long the token lasts once it is signed, so do not add the time the review may take.
+
+2. Give the operator the review URL and say what the token is for. They can change anything before they sign it, or deny it.
+
+3. Collect the token. With `--wait` the command ends once the operator has decided. Give it a `--timeout` below the time your own commands may run:
+
+   ```sh
+   kynes collect <request id> --wait --timeout 9m
+   ```
+
+   When it exits `5` the token is not collected yet, and standard error says how the request stands. When it is approved, run the command again: the token is ready, and the operator has nothing left to do. When it is not decided yet, run it again while you have other work to do. When you have none, do not wait on: end your turn with the review URL and the request id, say what is waiting for the token, and collect it when you are resumed.
+
+4. It prints the path of a file that holds the token. Verify that file before you act, because what was signed may differ from what you asked for:
+
+   ```sh
+   kynes verify --token-file <path>
+   ```
+
+The file stays yours to read with `--token-file` for as long as you work under the token. When you have lost it, run `kynes collect <request id>` again: it returns the same token until it expires or is revoked. Only this machine can collect it, because the secret that does is kept here, in the directory that holds the token file. Leave that directory alone, and never print or send what is in it, apart from a token you pass on.
+
+`kynes request --wait` does all of it in one command, for a script or a command that you run in the background: it writes the review URL to standard error once the request is stored, and ends with the path of the token file.
+
+List team templates with `kynes templates` or inspect one with `kynes templates release --json`. Give one `--grant <name>=<value>` for each value shown as `(blank)` or `null` in JSON. A grant with no matching row is added. `--label` and `--ttl` replace the template's label and lifetime.
+
+To fill the release template's repository blank, run the following command **in the background** and pass the review URL from standard error to the operator while it waits. On approval it prints the token file path. Verify that file as in step 4.
 
 ```sh
-kynes request --label 'Release kynes 0.2.0' --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h
+kynes request --template release --grant merge=wyrd-company/kynes --wait --timeout 9m
 ```
 
-`kynes request` detects your holder identity from the environment (or takes `--as <kind>:<id>`), sends the proposal to the Kynes service, and prints the request id and review URL (pass `--json` for machine-readable output). Send the review URL to the operator so they can review, edit, approve and sign, or deny the request.
+Treat a template's directives as proposed terms until a signed token states them. Personal templates are absent from the list. If the owner gives you one, use `--template <operator>/<name>`. A stored request confirms the name exists. The owner reviews it and fills any remaining blanks.
 
-A submitted request grants no authority until an operator signs it and gives you the signed token. Wait for the signed token and verify it with `kynes verify` before acting. `kynes request` exits `0` when stored, `1` when the service rejects the proposal, `2` on usage or configuration errors (including `--offline`), and `3` when the service cannot be reached.
+**For another thread.** Name it with `--as t3-thread:<its thread id>` when you submit, and collect the token yourself. It is made out to that thread, so you pass it on as it is: do not run `kynes attenuate`, and expect your own `kynes verify` to say `not-holder`. Read the token file and send its content to the thread in a message, with what the work is and the service's address. Tell it to verify the token before it acts, because the operator may have changed what you asked for, and that `kynes skill` explains how.
+
+## Propose a template or revision
+
+1. Export a team template with `kynes templates release --json > release.json`. Edit its terms in the file and keep its id, name and revision.
+2. Submit with `kynes request-template --file release.json`. Give the operator the review URL it prints. If the revision changed before submission, export it again and apply your edits to the current revision.
+3. Collect with `kynes collect <request-id> --wait --timeout 9m`. It prints the approved team revision, or says that the proposal was approved as a personal template. You can collect an approved proposal again.
+
+For a new template, give its name and terms without an id. The default scope is team. Use `--scope personal` to propose a personal template, and `--file -` to read from standard input.
+
+## Resume an agent request
+
+Act on the exit code of `kynes collect`, `kynes request`, `kynes request-template` or `kynes request-voucher`.
+
+| Exit | Meaning | What you do |
+|---|---|---|
+| `0` | A submission is stored. A collection prints the token's file path, the template approval, or the voucher's private file path with the approved terms and limits. | Read what was approved, then go on with the next step. |
+| `5` | The operator has not decided, or the time was up before the result was collected. Standard error says which. | When it is approved, collect again. When it is not decided, make sure the operator has the review URL, which standard error repeats, do the work that needs no token, and collect again later. |
+| `1` | Standard error explains the refusal, unknown request, denial, interrupted signing, expired or revoked token, or expired or cancelled voucher. | Correct a refusal and submit again. Submit again if signing was interrupted or the result expired and you still need it. Tell the operator if the service no longer knows the request. Treat denial, revocation and cancellation as the operator's answer. Do what you can without the authority and report what remains. |
+| `3` | The service did not answer, or not in a way that can be shown. | Use `kynes collect` if an id was printed. Run the original command again when the message says nothing was sent. |
+| `2` | The command or its configuration is wrong, or the service refused this machine's credentials. | Fix the command from the message. For credentials, tell the operator what it says. Once they are right, `kynes collect` goes on with the same request. |
+
+A request command prints the id before it sends anything, so when it is stopped at any point, `kynes collect` with that id sends what was not sent, once, and goes on. It is then the first to print the review URL: whenever `kynes collect` prints one that you have not passed on, after a stopped command or an exit `2` or `3`, give it to the operator.
+
+## Agent credentials
+
+`kynes request`, `kynes request-template`, `kynes request-voucher`, `kynes collect` and `kynes templates` send the name and secret of the client you run in, such as this workspace, which whoever set the workspace up keeps in `~/.config/kynes/credentials.yml`. Do not look for a secret elsewhere, and do not read or print the one they use. `kynes verify` and `kynes attenuate` need no credentials.
+
+## Request a voucher
+
+Ask for a voucher when you expect to issue several tokens on the same terms, such as for workers you are about to start. Ask for an individual token if one thread needs authority for one job.
+
+Read `kynes templates` and pick one whose grants and directives fit, or propose your own terms with `--label`. Fill the known blanks, ask for only the grants the job needs, and set the lowest count, shortest issuance window and shortest token lifetime that fit. `--valid-for` counts from approval, and `--ttl` counts separately from when each token is signed. Add `--as <kind>:<id>` when the detected identity is missing or ambiguous.
+
+Fill the release template's repository blank with the following command. Run it **in the background** and pass the review URL from standard error to the operator as soon as it appears. If your shell cannot show output while a command runs, omit `--wait --timeout 9m`, send the URL when the command returns, and collect separately.
+
+```sh
+kynes request-voucher --template release --grant merge=wyrd-company/kynes --max-tokens 5 --valid-for 8h --wait --timeout 9m
+```
+
+Use `kynes collect <request-id> --wait --timeout 9m` from the same state directory to collect separately, resume or recover a lost file. The operator can edit your proposal. Read the approved terms and limits printed with the private voucher file path before using it. To get a token for another thread, use `kynes request --voucher-file <path> --as t3-thread:<thread-id>`, then pass the token privately to that thread.
+
+## Get tokens with a voucher
+
+A voucher is an operator's approval, given in advance, for tokens on fixed terms, up to a time, a number of tokens or both. It starts with `kynes-voucher.`. It is not a token: `kynes verify` does not accept it, and holding it lets you do nothing yet. Get a token with it, and act on that:
+
+```sh
+KYNES_VOUCHER='<voucher>' kynes request
+```
+
+No operator reviews this request, so the command collects the token at once and prints the path of its file. Verify the file and act on it as on any other token, and act on the exit code by the table under [Resume an agent request](#resume-an-agent-request): `0` always means that the token is in the file.
+
+The voucher states the label, the directives and how long a token lasts, so leave out `--label`, `--directive` and `--template`. The token holds every grant of the voucher, until you name the ones that the work needs. `--grant`, `--delegable-grant` and the operator choice flags then name all that it holds, `--no-grants` asks for none, and `--ttl` ends it earlier.
+
+**For another thread.** When you start a thread that needs this authority, get it a token of its own with `--as t3-thread:<its thread id>` and pass that on, as you do with a token you requested for it. The voucher stays with you: whoever has its text can use all that is left of it from any configured client, for any thread. If the text leaks, tell the operator which voucher it was without repeating the text. They can cancel it and revoke its tokens in Vouchers. Pass on the voucher itself only when the operator said that the other thread is to have it. Do not print it, or write it to a file that others read.
+
+**Each token is one use.** When you have lost a token, run `kynes collect <request id>` instead of presenting the voucher again. The same command goes on after one that was stopped or exited `3` or `5`, without a second use.
+
+**When it is refused.** Exit `1` leaves nothing for an operator to review. When standard error names a voucher (`voucher-used-up`, `voucher-expired`, `voucher-cancelled` or `voucher-unknown`), it gives no more tokens: `voucher-cancelled` is the operator's answer, and for the others ask them for a new one, or request the token without it. When it names a grant or a time instead, the voucher does not cover what you asked for. Request that without the voucher, so that an operator decides. A request without a voucher needs `KYNES_VOUCHER` to be unset.

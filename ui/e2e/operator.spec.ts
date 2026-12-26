@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
-import { checkView } from "./check";
+import { submitRequest } from "./agent";
+import { checkView, marks } from "./check";
 
 // One operator's story through every view, in order: the service keeps its state between the tests.
 test.describe.configure({ mode: "serial" });
@@ -58,9 +59,8 @@ test("a visitor without a session is sent to sign in, and a refused sign-in says
   await expect(page.getByRole("alert")).toContainText("Your account has no kynes_operator claim");
   // Anyone can write such a link: the claim is plain text, and its hidden characters show.
   await page.goto("/sign-in?refused=invalid-handle&claim=%3Cb%3E%E2%80%AEevil");
-  await expect(page.getByRole("alert")).toContainText(
-    "Your <b>U+202E (right-to-left override)evil claim is not a handle",
-  );
+  await expect(page.getByRole("alert")).toContainText("Your <b>\u202Eevil claim is not a handle");
+  await expect(marks(page.getByRole("alert"), "U+202E").first()).toBeVisible();
   await page.goto("/sign-in?refused=missing-claim&claim=operator");
   await expect(page.getByRole("alert")).toContainText("Your account has no operator claim");
   await expect(page.getByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/auth/login");
@@ -247,6 +247,9 @@ test("the token is in the live list, copies from it, and leaves it when revoked"
   await expect(dialog).toHaveCount(0);
   await expect(revoke).toBeFocused();
 
+  // The list is the service's, and other tests revoke tokens too.
+  const revoked = async () => (await (await page.request.get("/api/public/revocations")).json()).revoked;
+  const before: string[] = await revoked();
   await revoke.click();
   await expect(dialog).toContainText("Revoke Kynes release night?");
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
@@ -255,8 +258,7 @@ test("the token is in the live list, copies from it, and leaves it when revoked"
 
   await expect(page.getByRole("heading", { name: "Kynes release night" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "No live tokens" })).toBeVisible();
-  const revocations = await (await page.request.get("/api/public/revocations")).json();
-  expect(revocations.revoked).toHaveLength(1);
+  expect((await revoked()).filter((id: string) => !before.includes(id))).toHaveLength(1);
 
   await page.getByLabel("Show expired and revoked tokens").click();
   await expect(page).toHaveURL(/all=true/);
@@ -269,7 +271,7 @@ test("characters that would be invisible show as marks", async ({ page, baseURL 
   await signIn(page);
   await page.goto("/tokens/new");
   await page.getByLabel("Label").fill("invoice\u202Etxt.exe");
-  await expect(page.getByText("This holds characters you cannot see")).toContainText("U+202E");
+  await expect(marks(page.getByText("This holds characters you cannot see"), "U+202E")).toBeVisible();
   await page.getByLabel("Id").fill("other-thread");
   const grant = page.getByRole("group", { name: "Grant 1" });
   await grant.getByLabel("Name").fill("deploy");
@@ -277,7 +279,7 @@ test("characters that would be invisible show as marks", async ({ page, baseURL 
   await page.getByRole("button", { name: "Preview" }).click();
 
   const preview = page.getByTestId("preview");
-  for (const mark of ["U+202E", "U+200B"]) await expect(preview).toContainText(mark);
+  for (const mark of ["U+202E", "U+200B"]) await expect(marks(preview, mark)).toBeVisible();
   await checkView(page, "new-token-hidden-characters");
   await page.getByRole("button", { name: "Sign token" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Token signed" })).toBeVisible();
@@ -285,7 +287,7 @@ test("characters that would be invisible show as marks", async ({ page, baseURL 
   // A text area turns a carriage return into a line feed, so a token holding one is signed through the HTTP interface, as
   // another client could sign it.
   const signed = await page.request.post("/api/tokens", {
-    headers: { Origin: baseURL ?? "" },
+    headers: { Origin: baseURL ?? "", "Kynes-Operator": OPERATOR },
     data: { label: "two\rlines", subject: { kind: "other", id: "x" }, directives: ["Line one\rLine two"] },
   });
   expect(signed.status()).toBe(201);
@@ -294,9 +296,8 @@ test("characters that would be invisible show as marks", async ({ page, baseURL 
   const live = page.getByRole("list", { name: "Live tokens" });
   const item = (label: RegExp) =>
     live.getByRole("listitem").filter({ has: page.getByRole("heading", { name: label }) });
-  await expect(item(/^two/)).toContainText("twoU+000D (carriage return)lines");
-  await expect(item(/^two/)).toContainText("Line oneU+000D (carriage return)Line two");
-  for (const mark of ["U+202E", "U+200B"]) await expect(item(/^invoice/)).toContainText(mark);
+  await expect(marks(item(/^two/), "U+000D")).toHaveCount(2);
+  for (const mark of ["U+202E", "U+200B"]) await expect(marks(item(/^invoice/), mark)).toBeVisible();
   await checkView(page, "tokens-hidden-characters");
 });
 
@@ -307,40 +308,34 @@ test("an agent submits token requests and the operator edits and approves one, d
 }) => {
   const futureExpiry = new Date(Date.now() + 24 * 3_600_000).toISOString().replace(/\.\d{3}Z$/, "Z");
 
-  // 1. Agent submits a token request through the public endpoint (no session or Origin needed).
-  const submitted = await request.post("/api/public/token-requests", {
-    data: {
-      label: "Agent requested deploy",
-      subject: { kind: "t3-thread", id: "agent-thread-1" },
-      "operator-choice": { delegable: true },
-      grants: [
-        { name: "merge", value: "wyrd-company/kynes", delegable: true },
-        { name: "release", value: "wyrd-company/kynes", delegable: false },
-      ],
-      directives: ["Wait for CI"],
-      "expires-at": futureExpiry,
-    },
+  // 1. Agent submits a token request with its client's credentials (no session or Origin needed).
+  const submitted = await submitRequest(request, baseURL ?? "", {
+    label: "Agent requested deploy",
+    subject: { kind: "t3-thread", id: "agent-thread-1" },
+    "operator-choice": { delegable: true },
+    grants: [
+      { name: "merge", value: "wyrd-company/kynes", delegable: true },
+      { name: "release", value: "wyrd-company/kynes", delegable: false },
+    ],
+    directives: ["Wait for CI"],
+    "expires-at": futureExpiry,
   });
   expect(submitted.status()).toBe(201);
   const firstReq = await submitted.json();
   expect(firstReq.status).toBe("pending");
 
   // 2. Agent submits a second request to test denial, plus a third to test repeat-decision conflict.
-  const secondSubmitted = await request.post("/api/public/token-requests", {
-    data: {
-      label: "Too broad\u200B request",
-      subject: { kind: "other", id: "untrusted-agent" },
-      grants: [{ name: "release", value: "wyrd-company/kynes", delegable: true }],
-    },
+  const secondSubmitted = await submitRequest(request, baseURL ?? "", {
+    label: "Too broad\u200B request",
+    subject: { kind: "other", id: "untrusted-agent" },
+    grants: [{ name: "release", value: "wyrd-company/kynes", delegable: true }],
   });
   expect(secondSubmitted.status()).toBe(201);
 
-  const thirdSubmitted = await request.post("/api/public/token-requests", {
-    data: {
-      label: "Concurrent race request",
-      subject: { kind: "t3-thread", id: "agent-thread-3" },
-      grants: [{ name: "merge", value: "wyrd-company/kynes", delegable: false }],
-    },
+  const thirdSubmitted = await submitRequest(request, baseURL ?? "", {
+    label: "Concurrent race request",
+    subject: { kind: "t3-thread", id: "agent-thread-3" },
+    grants: [{ name: "merge", value: "wyrd-company/kynes", delegable: false }],
   });
   expect(thirdSubmitted.status()).toBe(201);
   const thirdReq = await thirdSubmitted.json();
@@ -352,9 +347,10 @@ test("an agent submits token requests and the operator edits and approves one, d
   await requestsNav.click();
   await expect(page).toHaveURL(/\/requests$/);
   await expect(page.getByRole("heading", { level: 1, name: "Requests" })).toBeVisible();
-  const list = page.getByRole("list", { name: "Pending token requests" });
+  const list = page.getByRole("list", { name: "Requests waiting for you" });
   await expect(list).toContainText("Agent requested deploy");
-  await expect(list).toContainText("U+200B");
+  await expect(marks(list, "U+200B").first()).toBeVisible();
+  await expect(list.getByText("From client development")).toHaveCount(3);
   await checkView(page, "requests-pending");
 
   // Operator reviews the first request, edits label and removes the second grant, previews, and signs.
@@ -363,6 +359,7 @@ test("an agent submits token requests and the operator edits and approves one, d
   await expect(page).toHaveURL(new RegExp(`/requests/${firstReq.id}$`));
   await expect(page.getByRole("heading", { level: 1, name: "Review token request" })).toBeVisible();
   await expect(page.getByLabel("Label")).toHaveValue("Agent requested deploy");
+  await expect(page.getByText("From client development")).toBeVisible();
   await checkView(page, "request-review");
 
   await page.getByLabel("Label").fill("Agent deploy (edited)");
@@ -381,7 +378,7 @@ test("an agent submits token requests and the operator edits and approves one, d
   // Operator denies the second request via the confirmation dialog (Cancel focused by default).
   await page.getByRole("link", { name: "Back to requests" }).click();
   await expect(page).toHaveURL(/\/requests$/);
-  const secondRow = page.getByRole("list", { name: "Pending token requests" }).getByRole("listitem").filter({
+  const secondRow = page.getByRole("list", { name: "Requests waiting for you" }).getByRole("listitem").filter({
     hasText: "Too broad",
   });
   await secondRow.getByRole("link", { name: "Review" }).click();
@@ -390,20 +387,143 @@ test("an agent submits token requests and the operator edits and approves one, d
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
   await dialog.getByRole("button", { name: "Deny request" }).click();
   await expect(page.getByText("No token was signed for this request.")).toBeVisible();
+  await expect(page.getByText("From client development")).toBeVisible();
   await checkView(page, "request-denied");
 
   // Simulate a concurrent decision on the third request before the operator clicks Approve.
   await page.goto(`/requests/${thirdReq.id}`);
   await page.getByRole("button", { name: "Preview" }).click();
   await expect(page.getByTestId("preview")).toBeVisible();
-  const concurrentDeny = await page.request.post(`/api/token-requests/${thirdReq.id}/deny`, {
-    headers: { Origin: baseURL ?? "" },
+  const concurrentDeny = await page.request.post(`/api/requests/${thirdReq.id}/deny`, {
+    headers: { Origin: baseURL ?? "", "Kynes-Operator": OPERATOR },
     data: {},
   });
   expect(concurrentDeny.status()).toBe(200);
   await page.getByRole("button", { name: "Approve and sign token" }).click();
   await expect(page.getByText("This request was already decided")).toBeVisible();
   await expect(page.getByText("No token was signed for this request.")).toBeVisible();
+});
+
+test("an operator finishes an approval whose token could not be stored", async ({ page, request, baseURL }) => {
+  const submitted = await submitRequest(request, baseURL ?? "", {
+    label: "Signed on a full disk",
+    subject: { kind: "t3-thread", id: "agent-thread-4" },
+    grants: [{ name: "merge", value: "wyrd-company/kynes", delegable: true }],
+  });
+  const { id } = await submitted.json();
+  await signIn(page);
+  await page.goto(`/requests/${id}`);
+  await page.getByLabel("Label").fill("Signed on a full disk (edited)");
+  await page.getByRole("button", { name: "Preview" }).click();
+  await page.request.get("/dev/storing?works=false");
+  await page.getByRole("button", { name: "Approve and sign token" }).click();
+  await expect(page.getByText("The token is signed but not stored")).toBeVisible();
+  await expect(page.getByText("Signed on a full disk (edited)")).toBeVisible();
+  // What was approved can only be stored: there is no field to edit, and nothing to deny.
+  await expect(page.getByRole("textbox")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Deny request" })).toHaveCount(0);
+  await checkView(page, "request-not-stored");
+
+  // It waits for them in the list, also after they went away.
+  const nav = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: /Requests/ });
+  await expect(nav).toContainText("1");
+  await nav.click();
+  const item = page.getByRole("listitem").filter({ hasText: "Signed on a full disk (edited)" });
+  await expect(item).toContainText("Token not stored");
+  await checkView(page, "requests-not-stored");
+  await page.reload();
+  await item.getByRole("link", { name: "Finish" }).click();
+
+  // While storing still fails it says so and stays; once it works, the approval ends as any other does.
+  await page.getByRole("button", { name: "Store the token" }).click();
+  await expect(page.getByText("The token was not stored")).toBeVisible();
+  await checkView(page, "request-still-not-stored");
+  await page.request.get("/dev/storing?works=true");
+  await page.getByRole("button", { name: "Store the token" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Token signed" })).toBeVisible();
+  await expect(page.getByText("The agent that asked collects this token by itself")).toBeVisible();
+  // The way on comes before the token, which fills a phone's screen.
+  const back = await page.getByRole("link", { name: "Back to requests" }).boundingBox();
+  const token = await page.getByTestId("signed-token").boundingBox();
+  expect((back?.y ?? Infinity) + (back?.height ?? 0)).toBeLessThanOrEqual(token?.y ?? 0);
+  await expect(page.getByTestId("signed-token")).toContainText(`kynes.${OPERATOR}.`);
+  await expect(nav).not.toContainText("1");
+  await checkView(page, "request-stored");
+  await page.goto(`/requests/${id}`);
+  await expect(page.getByText("Approved", { exact: true })).toBeVisible();
+  const tokens = await (await page.request.get("/api/tokens")).json();
+  const label = "Signed on a full disk (edited)";
+  expect(tokens.tokens.filter((token: { label: string }) => token.label === label)).toHaveLength(1);
+});
+
+test("a request whose signing was interrupted says that it yields no token", async ({ page, request, baseURL }) => {
+  const submitted = await submitRequest(request, baseURL ?? "", {
+    label: "Interrupted by a restart",
+    subject: { kind: "t3-thread", id: "agent-thread-5" },
+  });
+  const { id } = await submitted.json();
+  await signIn(page);
+  const denied = await page.request.post(`/api/requests/${id}/deny`, {
+    headers: { Origin: baseURL ?? "", "Kynes-Operator": OPERATOR },
+    data: {},
+  });
+  expect(denied.status()).toBe(200);
+  // The development service cannot be stopped while it signs, so its answers are given what such a request has after the next start.
+  await page.route(/\/api\/requests(\?|\/)/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const entry of body.requests ?? [body])
+      if (entry.id === id) Object.assign(entry, { status: "interrupted", approved: entry.requested });
+    await route.fulfill({ response, json: body });
+  });
+  await page.goto("/requests");
+  await page.getByLabel("Show decided requests").click();
+  const item = page.getByRole("listitem").filter({ hasText: "Interrupted by a restart" });
+  await expect(item).toContainText("Interrupted");
+  // It has no token, so neither view calls it approved.
+  await expect(item).not.toContainText(/approved/i);
+  await item.getByRole("link", { name: "View" }).click();
+  await expect(page.getByText("The agent has to submit a new request.")).toBeVisible();
+  await expect(page.getByRole("main")).not.toContainText(/approved/i);
+  await expect(page.getByRole("button", { name: /Store|Copy/ })).toHaveCount(0);
+  await checkView(page, "request-interrupted");
+});
+
+test("a request from before clients had credentials is shown as not authenticated", async ({
+  page,
+  request,
+  baseURL,
+}) => {
+  const submitted = await submitRequest(request, baseURL ?? "", {
+    label: "Sent before the upgrade",
+    subject: { kind: "t3-thread", id: "earlier" },
+  });
+  const { id } = await submitted.json();
+  // The development service starts with an empty database, so its answers are given the null that such a request has.
+  await page.route(/\/api\/requests(\?|\/)/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const entry of body.requests ?? [body]) entry.client = null;
+    await route.fulfill({ response, json: body });
+  });
+
+  await signIn(page);
+  await page.goto("/requests");
+  const item = page.getByRole("listitem").filter({ hasText: "Sent before the upgrade" });
+  await expect(item).toContainText("Client not authenticated");
+  await expect(page.getByText("From client")).toHaveCount(0);
+  await checkView(page, "requests-not-authenticated");
+  await item.getByRole("link", { name: "Review" }).click();
+  await expect(page.getByText("Client not authenticated")).toBeVisible();
+  await expect(page.getByText("anyone who could reach Kynes may have sent it")).toBeVisible();
+  await checkView(page, "request-review-not-authenticated");
+
+  await page.unroute(/\/api\/requests(\?|\/)/);
+  const denied = await page.request.post(`/api/requests/${id}/deny`, {
+    headers: { Origin: baseURL ?? "", "Kynes-Operator": OPERATOR },
+    data: {},
+  });
+  expect(denied.status()).toBe(200);
 });
 
 test("untouched request expiry round-trips, cross-operator conflicts stay visible, and long labels fit mobile dialogs", async ({
@@ -414,13 +534,11 @@ test("untouched request expiry round-trips, cross-operator conflicts stay visibl
 }) => {
   // 1. Approving an untouched request with seconds during a DST fallback hour preserves the exact instant.
   const exactExpiry = "2031-11-02T09:30:47Z";
-  const dstSubmitted = await request.post("/api/public/token-requests", {
-    data: {
-      label: "Exact DST expiry",
-      subject: { kind: "t3-thread", id: "agent-dst" },
-      grants: [{ name: "merge", value: "wyrd-company/kynes", delegable: false }],
-      "expires-at": exactExpiry,
-    },
+  const dstSubmitted = await submitRequest(request, baseURL ?? "", {
+    label: "Exact DST expiry",
+    subject: { kind: "t3-thread", id: "agent-dst" },
+    grants: [{ name: "merge", value: "wyrd-company/kynes", delegable: false }],
+    "expires-at": exactExpiry,
   });
   expect(dstSubmitted.status()).toBe(201);
   const dstReq = await dstSubmitted.json();
@@ -430,7 +548,7 @@ test("untouched request expiry round-trips, cross-operator conflicts stay visibl
   await page.getByRole("button", { name: "Preview" }).click();
   await expect(page.getByTestId("preview")).toBeVisible();
   const approveResponse = page.waitForResponse(
-    (resp) => resp.url().endsWith(`/api/token-requests/${dstReq.id}/approve`) && resp.status() === 201,
+    (resp) => resp.url().endsWith(`/api/requests/${dstReq.id}/approve`) && resp.status() === 201,
   );
   await page.getByRole("button", { name: "Approve and sign token" }).click();
   const approvedBody = await (await approveResponse).json();
@@ -446,12 +564,10 @@ test("untouched request expiry round-trips, cross-operator conflicts stay visibl
   await expect(alicePage.getByTestId("public-key")).toBeVisible();
 
   for (const staleAction of ["approve", "deny"] as const) {
-    const submitted = await request.post("/api/public/token-requests", {
-      data: {
-        label: `Cross-operator ${staleAction}`,
-        subject: { kind: "t3-thread", id: `race-${staleAction}` },
-        grants: [{ name: "merge", value: "wyrd-company/kynes", delegable: false }],
-      },
+    const submitted = await submitRequest(request, baseURL ?? "", {
+      label: `Cross-operator ${staleAction}`,
+      subject: { kind: "t3-thread", id: `race-${staleAction}` },
+      grants: [{ name: "merge", value: "wyrd-company/kynes", delegable: false }],
     });
     expect(submitted.status()).toBe(201);
     const raced = await submitted.json();
@@ -465,8 +581,8 @@ test("untouched request expiry round-trips, cross-operator conflicts stay visibl
     }
 
     // boblangley denies the request in his own session before alice submits her decision.
-    const bobDeny = await page.request.post(`/api/token-requests/${raced.id}/deny`, {
-      headers: { Origin: baseURL ?? "" },
+    const bobDeny = await page.request.post(`/api/requests/${raced.id}/deny`, {
+      headers: { Origin: baseURL ?? "", "Kynes-Operator": OPERATOR },
       data: {},
     });
     expect(bobDeny.status()).toBe(200);
@@ -477,20 +593,21 @@ test("untouched request expiry round-trips, cross-operator conflicts stay visibl
       await alicePage.getByRole("button", { name: "Deny request" }).click();
       await alicePage.getByRole("alertdialog").getByRole("button", { name: "Deny request" }).click();
     }
-    await expect(alicePage.getByText("This request was already decided")).toBeVisible();
-    await expect(alicePage.getByText("This token request has already been decided.")).toBeVisible();
-    await expect(alicePage.getByText("Token request not found")).toHaveCount(0);
+    const notice = alicePage.getByRole("alert");
+    await expect(notice).toContainText("Another operator has decided this request.");
+    await expect(notice).toContainText(`Cross-operator ${staleAction}`);
+    await expect(notice).toBeFocused();
+    await expect(alicePage.getByRole("button", { name: /Approve and sign token|Deny request/ })).toHaveCount(0);
+    await expect(alicePage.getByText("Request not found")).toHaveCount(0);
   }
   await aliceContext.close();
 
   // 3. A 64-character unbroken label fits inside a 390px phone viewport denial dialog without clipping buttons.
   const longLabel = "A".repeat(64);
-  const longSubmitted = await request.post("/api/public/token-requests", {
-    data: {
-      label: longLabel,
-      subject: { kind: "other", id: "mobile-dialog" },
-      grants: [],
-    },
+  const longSubmitted = await submitRequest(request, baseURL ?? "", {
+    label: longLabel,
+    subject: { kind: "other", id: "mobile-dialog" },
+    grants: [],
   });
   expect(longSubmitted.status()).toBe(201);
   const longReq = await longSubmitted.json();

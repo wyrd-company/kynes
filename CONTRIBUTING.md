@@ -26,7 +26,7 @@ task check
 
 Run a single Rust test with `cargo test <name>`, or the web interface's tests with `pnpm test` in `ui/`. `task test` needs neither Docker nor the network.
 
-`task test:openbao` runs the key custody test against an OpenBao development server that it starts in Docker and removes afterwards. CI runs it as a job of its own.
+`task test:openbao` runs the key custody test, and the test that reads a client's secret on both sides, against an OpenBao development server that it starts in Docker and removes afterwards. CI runs it as a job of its own.
 
 `task test:browser` runs the browser test of the web interface, in `ui/e2e/`, with Playwright and one worker. It starts the development service described below, so it needs neither OpenBao nor a sign-in provider. Install its browser with `pnpm exec playwright install chromium-headless-shell` in `ui/`, and rerun that command after a Playwright update that changes the browser revision. With `KYNES_SCREENSHOTS` set to a folder, it also saves a screenshot of each view it checks, in light and dark, at a desktop and a phone width. CI runs it as a job of its own.
 
@@ -68,7 +68,9 @@ task test:stack    # the end-to-end test of the issue's acceptance scenario, aga
 task stack:down    # removes the containers, the network, the volumes and the state; the images stay
 ```
 
-Open <http://127.0.0.1:7470> to use it. Signing in shows the stand-in provider's page, which asks whether to sign in as `boblangley`, whose `operator` claim is `boblangley`, or as a user with no claim, whom Kynes refuses. The browser must reach both Kynes and the provider, on `127.0.0.1:7470` and `127.0.0.1:7471`; Kynes shares the provider's network namespace, so it reaches the provider at the same address. `KYNES_STACK_PORT` and `KYNES_STACK_OIDC_PORT` choose other ports, `KYNES_STACK_PROJECT` another Compose project name, and `KYNES_STACK_DATA` the host directory for Kynes's state, `/tmp/kynes-stack/data` by default. Give all of them again to `task test:stack` and `task stack:down`.
+Open <http://127.0.0.1:7470> to use it. Signing in shows the stand-in provider's page, which asks whether to sign in as `boblangley`, whose `operator` claim is `boblangley`, or as a user with no claim, whom Kynes refuses. The browser must reach both Kynes and the provider, on `127.0.0.1:7470` and `127.0.0.1:7471`. Kynes shares the provider's network namespace, so it reaches the provider at the same address. The stack configures the `local-workspace` client, whose secret both sides read from the development OpenBao. The end-to-end test reaches OpenBao at `127.0.0.1:7472` and signs in with a test AppRole that can read that secret.
+
+`KYNES_STACK_PORT`, `KYNES_STACK_OIDC_PORT` and `KYNES_STACK_BAO_PORT` choose other ports, `KYNES_STACK_PROJECT` another Compose project name, and `KYNES_STACK_DATA` the host directory for Kynes's state, `/tmp/kynes-stack/data` by default. Set `KYNES_IMAGE` and `KYNES_STACK_OIDC_IMAGE` to use distinct image tags on a shared machine. Give the same settings to `task test:stack` and `task stack:down`.
 
 The state directory is bind-mounted into the container, as a deployment does it, and belongs to the image's user, so `task stack:down` removes its contents from a container. OpenBao keeps the keypairs in memory, so they last until `task stack:down`; replacing the Kynes container keeps the keypairs, the tokens and the sessions. The end-to-end test replaces it part way through to show that. It can run again against the same stack. `docker image rm kynes:dev kynes-stand-in:dev` removes the images.
 
@@ -80,13 +82,17 @@ The state directory is bind-mounted into the container, as a deployment does it,
 task docs:generate
 ```
 
-The README's demo, `docs/user/assets/demo.gif`, is recorded with [VHS](https://github.com/charmbracelet/vhs) from `docs/demo/demo.tape`. The token-request terminal recording (`docs/user/assets/request-demo.gif`) and web interface screenshots (`docs/user/assets/requests-pending.png`, `docs/user/assets/request-review.png` and `docs/user/assets/request-signed.png`) are generated from synthetic data with VHS and Playwright. Regenerate them after changing those flows:
+The README's demo, `docs/user/assets/demo.gif`, is recorded with [VHS](https://github.com/charmbracelet/vhs) from `docs/demo/demo.tape`. The token-request terminal recording (`docs/user/assets/request-demo.gif`) and web interface screenshots (`docs/user/assets/requests-pending.png`, `docs/user/assets/request-review.png` and `docs/user/assets/request-signed.png`) are generated from synthetic data with VHS and Playwright, as are the screenshots of templates (`docs/user/assets/template-revisions.png` and `docs/user/assets/new-token-from-template.png`). Regenerate them after changing those flows:
 
 ```sh
 task demo
 task demo:request
 task docs:capture:request
+task docs:capture:templates
+task docs:capture:vouchers
 ```
+
+The voucher recording and detail screenshot use the local development service with synthetic data and the one-time text covered. `task docs:capture:vouchers` uses Playwright and FFmpeg to regenerate `docs/user/assets/voucher-detail.png` and `docs/user/assets/voucher-workflow.gif`.
 
 ## Working on the web interface
 
@@ -99,7 +105,16 @@ task dev:service   # http://127.0.0.1:8080
 task dev           # http://127.0.0.1:5173
 ```
 
-The development service, `examples/dev-service.rs`, is the real HTTP interface with keys in memory and its database in a scratch directory, both gone when it stops. It reads no configuration and no OpenBao settings. It has one route the service does not: open <http://127.0.0.1:5173/dev/sign-in?operator=alice> to sign in as `alice`.
+The development service, `examples/dev-service.rs`, is the real HTTP interface with keys in memory and its database in a scratch directory, both gone when it stops. It reads no configuration and no OpenBao settings. It has two routes the service does not: open <http://127.0.0.1:5173/dev/sign-in?operator=alice> to sign in as `alice`, and <http://127.0.0.1:5173/dev/storing?works=false> to make storing a token fail until you open it with `works=true`.
+
+It accepts requests from one client, `development`, whose secret is in `examples/dev-service.rs`. To submit one with `kynes request --service-url http://127.0.0.1:8080`, put this in a file and name it with `--credentials`:
+
+```yaml
+http://127.0.0.1:8080:
+  name: development
+  secret:
+    value: the-development-client-secret-not-a-secret
+```
 
 `task dev` sends `/api`, `/auth`, `/dev` and `/healthz` to the service at `KYNES_URL`, `http://127.0.0.1:8080` by default. The service accepts a changing request only from its own origin, so the Vite server rewrites the browser's `Origin` header to the service's. To work against a full `kynes serve` instead, set `KYNES_URL` to its address and its `public-url` to the same. Sign-in then returns the browser to the service's own address; the session cookie is for the host, so open the Vite server on the same host name afterwards. When you run `kynes serve` by hand in a workspace that sets `BAO_ADDR` or `VAULT_ADDR`, unset both first, and give it a throwaway OpenBao.
 

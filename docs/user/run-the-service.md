@@ -11,7 +11,7 @@ You need:
 - Docker, or another container runtime, on the host that runs the service.
 - An OpenBao server with a KV version 2 store, where the service keeps operators' private keys: see [Keep operators' keys in OpenBao](keep-keys-in-openbao.md).
 - An OpenID Connect provider that puts each operator's handle in a claim: see [Sign operators in with Pocket ID](sign-in-with-pocket-id.md) for the worked example.
-- The URL operators will open the service at. Serve it over HTTPS, through your reverse proxy, so session cookies are marked `Secure`. Set `public-url` to exactly that URL: the service accepts authenticated requests that change state only from that origin (public agent token-request submissions require no session or `Origin` header).
+- The URL operators will open the service at. Serve it over HTTPS, through your reverse proxy, so session cookies are marked `Secure`. Set `public-url` to exactly that URL: the service accepts authenticated requests that change state only from that origin. Let the proxy keep a request open for at least 40 seconds: an agent that waits for a decision asks Kynes to hold its request for 30. Agents' requests need no such origin; they carry [a client's credentials](#let-agents-submit-requests).
 
 ## Write the configuration
 
@@ -60,10 +60,10 @@ It exits `0` when the configuration is valid. `kynes config show --mode server` 
 
 ## Start the service
 
-Mount the configuration, the files its secrets name, and a volume for `/data`, which holds the service's database, `kynes.db`. The service runs as the image's user `nonroot`, user and group id 65532, so the files its secrets name must be readable by that user.
+Mount the configuration, the files its secrets name, and a volume for `/data`, which holds the service's database, `kynes.db`. The database contains live tokens. Give only the service user access to the state directory and restrict access to any database backups. The service runs as the image's user `nonroot`, user and group id 65532, so the files its secrets name must be readable by that user.
 
 ```sh
-docker volume create kynes-data
+docker volume create kynes-data &&
 docker run -d --name kynes \
   -p 8080:8080 \
   -v "$PWD/server.yml:/etc/kynes/server.yml:ro" \
@@ -75,8 +75,9 @@ docker run -d --name kynes \
 To keep the state in a directory on the host instead of a volume, give the directory to that user first, then mount it in place of the volume:
 
 ```sh
-sudo mkdir -p /srv/kynes/data
-sudo chown 65532:65532 /srv/kynes/data
+sudo mkdir -p /srv/kynes/data &&
+sudo chown 65532:65532 /srv/kynes/data &&
+sudo chmod 0700 /srv/kynes/data
 ```
 
 ```sh
@@ -84,6 +85,14 @@ sudo chown 65532:65532 /srv/kynes/data
 ```
 
 The container runs `kynes serve` as a user that is not root. At start-up the service opens the state directory, reads the cookie key and signs in to OpenBao; when one of them fails, it exits with a message that says why. It prints `listening on` and its address once it is ready, and stops cleanly on an interrupt or terminate signal.
+
+### Restrict an existing state directory
+
+Stop the service and set the state directory mode to `0700`. For a bind mount, apply the ownership and mode commands above to your existing directory. For a named volume, mount it temporarily with a tool that can change the directory mode. Replace `kynes-data` with your volume's name:
+
+```sh
+docker run --rm -v kynes-data:/data busybox chmod 0700 /data
+```
 
 ## Check that it runs
 
@@ -98,29 +107,120 @@ The container image also defines a Docker `HEALTHCHECK` that runs `kynes health`
 
 Then open the public URL in a browser and sign in, as [Create and revoke a token](create-a-token.md) describes. The command line on agents' machines points at the same URL, as [Install Kynes](install.md#point-it-at-your-service) describes.
 
+## Let agents submit requests
+
+The service accepts requests only from the clients it is configured with. A client is a place where agents run, such as one workspace. It has a name and a secret, which its agents share, and the web interface shows the name on each request, so you see where it came from. A service with no `clients` accepts no request, and agents can still verify and delegate tokens.
+
+1. Choose a name for the client in lower-case letters, digits and hyphens, such as `my-workspace`.
+2. Create its secret, of at least 32 characters, where both the service and that client's agents can read it. The commands here never show it, so it stays out of a recorded terminal or a job's log.
+
+   In OpenBao, follow [Store the secret of each client](keep-keys-in-openbao.md#store-the-secret-of-each-client).
+
+   In files, write it beside the service's other secrets, readable by you alone, then to the client's machine for the user its agents run as, and then give the service's copy to the user the container runs as. Replace `agents@build-server.example.com` with that user and machine:
+
+   ```sh
+   mkdir -p secrets &&
+   (umask 077 && rm -f secrets/kynes-client-build-server.new && openssl rand -base64 48 > secrets/kynes-client-build-server.new) &&
+   ssh agents@build-server.example.com 'umask 077 && mkdir -p ~/.config/kynes && rm -f ~/.config/kynes/client-secret.new && cat > ~/.config/kynes/client-secret.new && mv ~/.config/kynes/client-secret.new ~/.config/kynes/client-secret' < secrets/kynes-client-build-server.new &&
+   sudo chown 65532:65532 secrets/kynes-client-build-server.new &&
+   sudo mv secrets/kynes-client-build-server.new secrets/kynes-client-build-server &&
+   echo 'Both sides have the secret.'
+   ```
+
+   Each command runs only when the one before it succeeded. When the last line is not printed, the two sides may hold different secrets, and the service refuses the client: correct what the message says and run the block again.
+
+3. Add the client to `server.yml`, with the source the service reads the secret from. This names one client whose secret is in OpenBao and one whose secret is in a file:
+
+   ```yaml
+   clients:
+     my-workspace:
+       vault:
+         path: kynes/clients/my-workspace
+         key: secret
+     build-server:
+       file: /run/secrets/kynes-client-build-server
+   ```
+
+4. Restart the service, which reads the list of clients when it starts.
+5. On the client's machine, name the client and where its secret is, as [Install Kynes](install.md#let-its-agents-submit-requests) describes, and run `kynes request` there: the request appears under **Requests** with the client's name.
+
+The service reads a client's secret for each request, so a changed secret takes effect at once, without a restart, and affects no other client. To stop a client, remove it from `clients` and restart the service.
+
 ## Upgrade
 
 Each release publishes three image tags to GitHub Container Registry: the exact version (`ghcr.io/wyrd-company/kynes:X.Y.Z`), the minor line (`ghcr.io/wyrd-company/kynes:X.Y`), and `ghcr.io/wyrd-company/kynes:latest`. Pin to `:X.Y.Z` for controlled rollouts or `:X.Y` to follow patch releases.
 
-To upgrade the service container, pull the target tag, stop and remove the running container, and start a new one mounted to the same configuration, secrets and `/data` volume or host directory:
+**Decide how long you can roll back before you upgrade.** Restoring the old database discards revocations made after the backup, so those tokens verify again if they are still within their lifetime. Tokens signed after the backup still verify until they expire, or indefinitely if they have no expiry. They are absent from the restored Tokens page, so there is no entry there to revoke. Pause signing until you decide to keep the upgrade. If you roll back, do it early and reapply revocations from the restored Tokens page before returning the service to use. If you have already signed tokens and cannot accept these effects, keep the upgraded database and fix the service in place.
+
+Requests go back to their state at the backup. A request that was pending then becomes **Pending** again even if you approved or denied it after the backup. Check whether you already approved it before signing again. A second approval signs a second token while the first stays valid and unlisted. Requests submitted after the backup disappear, so the agents must submit them again if they still need a token.
+
+Upgrade the service before any agent's CLI. The 0.1.4 `kynes request` command fails against the upgraded service, and the upgraded command fails against a 0.1.4 service. If a command fails during the upgrade or rollback, fix the error before continuing.
+
+1. **Prepare client secrets.** When you use OpenBao for them, follow [Keep operators' keys in OpenBao](keep-keys-in-openbao.md), including the check for an existing AppRole secret ID before widening the service policy. Prepare the credentials for each requesting workspace. Keep the running service's `server.yml` in place until it is stopped.
+2. **Stop and back up the old service.** In the directory containing `server.yml`, set the image tags, the container name and the state mount to match your installation. For a bind mount, set `state_mount` to the absolute host directory. Choose a backup directory that does not yet exist. Keep the old image available for rollback and reuse these variables for the commands below.
+
+   ```sh
+   old_image=ghcr.io/wyrd-company/kynes:0.1.4
+   new_image=ghcr.io/wyrd-company/kynes:0.2.0
+   container=kynes
+   state_mount=kynes-data
+   backup_dir="$PWD/kynes-before-upgrade"
+
+   docker pull "$new_image" &&
+   docker stop "$container" &&
+   (umask 077 &&
+     mkdir "$backup_dir" &&
+     cp -p server.yml "$backup_dir/server.yml" &&
+     docker run --rm -v "$state_mount:/data:ro" busybox cat /data/kynes.db > "$backup_dir/kynes.db" &&
+     test -s "$backup_dir/kynes.db") &&
+   echo 'Saved the old configuration and database.'
+   ```
+
+   Go on only after you see the last line. If the backup fails, fix the error and use a fresh backup directory on the next attempt. The backup directory is private. The copy preserves the configuration file's mode for when you restore it. Follow [Restrict an existing state directory](#restrict-an-existing-state-directory) before starting the new container.
+3. **Configure and start the upgraded service.** While the old service is still stopped, add the [`clients` entries](#let-agents-submit-requests) to `server.yml`. The old service would refuse that setting on restart. If you use a reverse proxy, give it a request timeout of at least 40 seconds so agents can wait for decisions. Reuse the existing port, secrets mount, and any other Docker options for your installation:
+
+   ```sh
+   docker rm "$container" &&
+   docker run -d --name "$container" \
+     -p 8080:8080 \
+     -v "$PWD/server.yml:/etc/kynes/server.yml:ro" \
+     -v "$PWD/secrets:/run/secrets:ro" \
+     -v "$state_mount:/data" \
+     "$new_image"
+   ```
+
+   Check [that it runs](#check-that-it-runs). Startup upgrades the database in place. Operators' keys remain in OpenBao, and the tokens, requests and grant names remain in the database. A request being signed at shutdown becomes **Interrupted**, and the agent submits a new one. An agent waiting for a decision goes on by itself when the service is back within five minutes.
+4. **Upgrade and configure the requesting workspaces.** Once the upgraded service is healthy, upgrade their CLI, [configure the client's credentials](install.md#let-its-agents-submit-requests), and re-export the bundled skill if agents keep a copy. For Homebrew and Claude Code:
+
+   ```sh
+   brew upgrade wyrd-company/tools/kynes &&
+   kynes skill > ~/.claude/skills/kynes/SKILL.md
+   ```
+
+   Request a token from a configured workspace and check that the request shows its client name.
+
+### Roll back the service
+
+Use the same variables and installation options as above. The old image needs both the old configuration and the old database. Stop the upgraded service before restoring either file. Continue to the last command only when both restores succeed:
 
 ```sh
-docker pull ghcr.io/wyrd-company/kynes:0.2.0
-docker stop kynes
-docker rm kynes
-docker run -d --name kynes \
+test -s "$backup_dir/server.yml" &&
+test -s "$backup_dir/kynes.db" &&
+docker stop "$container" &&
+cp -p "$backup_dir/server.yml" server.yml &&
+docker run --rm -v "$state_mount:/data" -v "$backup_dir:/backup:ro" busybox sh -ec '
+  cp /backup/kynes.db /data/kynes.db.restore
+  chown 65532:65532 /data/kynes.db.restore
+  chmod 0600 /data/kynes.db.restore
+  mv /data/kynes.db.restore /data/kynes.db
+' &&
+docker rm "$container" &&
+docker run -d --name "$container" \
   -p 8080:8080 \
   -v "$PWD/server.yml:/etc/kynes/server.yml:ro" \
   -v "$PWD/secrets:/run/secrets:ro" \
-  -v kynes-data:/data \
-  ghcr.io/wyrd-company/kynes:0.2.0
+  -v "$state_mount:/data" \
+  "$old_image"
 ```
 
-Replace `0.2.0` with the version you are upgrading to. Operators' private keys live in OpenBao, and the tokens, requests and grant names live in `/data/kynes.db` (upgraded automatically on start-up), so both survive the container replacement. Check `/healthz` or `docker inspect --format '{{.State.Health.Status}}' kynes` once it starts.
-
-Upgrade the command line on agent machines with Homebrew, and re-export the bundled skill if your agents keep a copy:
-
-```sh
-brew upgrade wyrd-company/tools/kynes
-kynes skill > ~/.claude/skills/kynes/SKILL.md
-```
+Check [that it runs](#check-that-it-runs) and reapply any revocations made after the backup. Workspaces that already upgraded need the 0.1.4 CLI to submit requests to the restored service.

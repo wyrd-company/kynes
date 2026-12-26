@@ -608,6 +608,12 @@ pub fn operator_of(token: &str) -> Option<&str> {
     split_wire(token).map(|(operator, _)| operator)
 }
 
+/// Whether the text has a token's wire form, down to a Biscuit that can be
+/// read. It says nothing about whether the token is valid.
+pub fn has_wire_form(token: &str) -> bool {
+    split_wire(token).is_some_and(|(_, encoded)| UnverifiedBiscuit::from_base64(encoded).is_ok())
+}
+
 /// `kynes.<operator>.<biscuit>` split into the operator and the Biscuit part.
 fn split_wire(token: &str) -> Option<(&str, &str)> {
     token.strip_prefix("kynes.").and_then(|rest| rest.split_once('.')).filter(|(operator, _)| is_name(operator))

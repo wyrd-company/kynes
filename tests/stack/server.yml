@@ -11,6 +11,12 @@ cookie-key:
     path: kynes/service
     key: cookie-key
 
+clients:
+  local-workspace:
+    vault:
+      path: kynes/clients/local-workspace
+      key: secret
+
 vault:
   address: http://openbao:8200
   auth:

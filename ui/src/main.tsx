@@ -3,15 +3,13 @@ import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { ApiError } from "@/lib/api";
+import { followSession, sessionEnded } from "@/lib/session";
 import { createAppRouter } from "@/router";
 import "./index.css";
 
 // A session that ends while the interface is open sends the browser to sign in again.
 function onError(error: unknown) {
-  if (error instanceof ApiError && error.signedOut && window.location.pathname !== "/sign-in") {
-    queryClient.clear();
-    void router.navigate({ to: "/sign-in" });
-  }
+  if (error instanceof ApiError && error.signedOut) sessionEnded();
 }
 
 const queryClient: QueryClient = new QueryClient({
@@ -30,7 +28,14 @@ const router = createAppRouter(queryClient);
 const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root element");
 
-createRoot(root).render(
+const app = createRoot(root);
+followSession(queryClient, () => {
+  app.unmount();
+  queryClient.clear();
+  // A view's title can name what it shows.
+  document.title = "Kynes";
+});
+app.render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />

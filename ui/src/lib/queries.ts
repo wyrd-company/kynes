@@ -11,11 +11,25 @@ export const tokensQuery = (state: "live" | "all") =>
 export const tokenQuery = (id: string) =>
   queryOptions({ queryKey: ["tokens", "item", id], queryFn: () => api.token(id) });
 
-export const tokenRequestsQuery = (state: "pending" | "all") =>
-  queryOptions({ queryKey: ["token-requests", state], queryFn: () => api.tokenRequests(state) });
+export const requestsQuery = (state: "pending" | "all") =>
+  queryOptions({ queryKey: ["requests", state], queryFn: () => api.requests(state) });
 
-export const tokenRequestQuery = (id: string) =>
-  queryOptions({ queryKey: ["token-requests", "item", id], queryFn: () => api.tokenRequest(id) });
+export const requestQuery = (id: string) =>
+  queryOptions({ queryKey: ["requests", "item", id], queryFn: () => api.request(id) });
+
+export const vouchersQuery = (state: "live" | "all") =>
+  queryOptions({ queryKey: ["vouchers", state], queryFn: () => api.vouchers(state) });
+
+export const voucherQuery = (id: string) =>
+  queryOptions({ queryKey: ["vouchers", "item", id], queryFn: () => api.voucher(id) });
+
+export const templatesQuery = queryOptions({ queryKey: ["templates"], queryFn: api.templates });
+
+export const templateQuery = (id: string) =>
+  queryOptions({ queryKey: ["templates", "item", id], queryFn: () => api.template(id) });
+
+export const templateRevisionsQuery = (id: string) =>
+  queryOptions({ queryKey: ["templates", "revisions", id], queryFn: () => api.templateRevisions(id) });
 
 export const grantNamesQuery = queryOptions({ queryKey: ["grant-names"], queryFn: api.grantNames });
 

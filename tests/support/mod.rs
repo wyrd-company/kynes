@@ -35,21 +35,46 @@ impl OpenApi {
             .collect()
     }
 
+    /// Every documented method and path that takes a request body, also one that says it is empty.
+    pub fn endpoints_with_a_body(&self) -> BTreeSet<String> {
+        let has_body = |endpoint: &String| {
+            let (method, path) = endpoint.split_once(' ').unwrap();
+            self.paths()[path][method.to_lowercase()].get("requestBody").is_some()
+        };
+        self.endpoints().into_iter().filter(has_body).collect()
+    }
+
     /// The documented paths.
     pub fn path_templates(&self) -> Vec<String> {
         self.paths().keys().cloned().collect()
     }
 
+    /// Whether this operation lists the named shared parameter.
+    pub fn has_parameter(&self, method: &str, path: &str, parameter: &str) -> bool {
+        let reference = format!("#/components/parameters/{parameter}");
+        self.paths()[path][method.to_ascii_lowercase()]["parameters"]
+            .as_array()
+            .is_some_and(|parameters| parameters.iter().any(|parameter| parameter["$ref"] == reference))
+    }
+
     /// The operations marked with the `session` security scheme.
     pub fn session_endpoints(&self) -> BTreeSet<String> {
+        self.secured_endpoints("session")
+    }
+
+    /// The operations marked with the `client` security scheme.
+    pub fn agent_endpoints(&self) -> BTreeSet<String> {
+        self.secured_endpoints("client")
+    }
+
+    fn secured_endpoints(&self, wanted: &'static str) -> BTreeSet<String> {
         self.paths()
             .iter()
             .flat_map(|(path, item)| {
                 METHODS.iter().filter_map(move |method| {
                     let operation = item.get(*method)?;
-                    let secured = operation["security"]
-                        .as_array()
-                        .is_some_and(|schemes| schemes.iter().any(|scheme| scheme.get("session").is_some()));
+                    let secured =
+                        operation["security"].as_array().is_some_and(|schemes| schemes.iter().any(|scheme| scheme.get(wanted).is_some()));
                     secured.then(|| format!("{} {path}", method.to_uppercase()))
                 })
             })
@@ -111,7 +136,7 @@ impl OpenApi {
         self.doc["components"]["schemas"][name].clone()
     }
 
-    /// Checks one exchange: the route is documented for the method (or the service answered 404 or 405 with an `Error`), the status is documented for the operation, the response body has the documented shape, and a request body the service accepted has the documented shape.
+    /// Checks one exchange: the route is documented for the method (or the service answered 404 or 405 with an `Error`, or 401 under `/api/agent/`), the status is documented for the operation, the response body has the documented shape, and a request body the service accepted has the documented shape.
     pub fn check(
         &self,
         method: &str,
@@ -126,7 +151,7 @@ impl OpenApi {
         let what = format!("{} {uri} answered {status}", method.to_uppercase());
         let template = self.template(path).filter(|template| self.paths()[template].get(&method).is_some());
         let Some(template) = template else {
-            if status != 404 && status != 405 {
+            if status != 404 && status != 405 && !(status == 401 && path.starts_with("/api/agent/")) {
                 return Err(format!("{what}, but the route is not documented"));
             }
             let body: Value = serde_json::from_slice(body).map_err(|_| format!("{what} without a JSON body"))?;

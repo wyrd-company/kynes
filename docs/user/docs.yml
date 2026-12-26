@@ -5,14 +5,19 @@ assets:
   - assets/favicon.svg
   - assets/logo-dark.svg
   - assets/logo.svg
+  - assets/new-token-from-template.png
   - assets/request-demo.gif
   - assets/request-review.png
   - assets/request-signed.png
   - assets/requests-pending.png
   - assets/social-image.png
+  - assets/template-revisions.png
+  - assets/voucher-detail.png
+  - assets/voucher-workflow.gif
   - examples/client.yml
   - examples/server.yml
   - schemas/configuration.client.schema.json
+  - schemas/configuration.credentials.schema.json
   - schemas/configuration.server.schema.json
   - schemas/http-api.openapi.yml
   - schemas/token.schema.json
@@ -33,10 +38,10 @@ products:
     highlights:
       - Sign a token for one T3 Code thread, Dagu workflow or run, with grants, directives and a time to live.
       - Submit token requests from the command line for an operator to review, edit, sign or deny in the web interface.
-      - Verify a token with the operator's public key alone, and read who granted what to whom in plain sentences.
+      - Keep personal or team templates with revisions to compare and restore. Start a token or voucher from a template.
+      - Verify a token with the operator's public key and read who granted what to whom. A bundled skill guides agents.
       - Delegate by keeping a subset of the grants you may pass on; a delegation never adds to what it received.
       - See your live tokens and revoke one together with every token delegated from it.
-      - Ship a skill in the binary that tells an agent what a valid token means.
     media:
       - src: assets/demo.gif
         caption: A thread verifies its token, delegates the merge grant to a second thread, and the second thread finds it holds no release grant.
@@ -56,7 +61,7 @@ products:
           - group: Tutorials
             pages: [getting-started]
           - group: How-to guides
-            pages: [install, verify-a-token, delegate-a-token, request-a-token, create-a-token]
+            pages: [install, verify-a-token, delegate-a-token, request-a-token, create-a-token, use-templates, use-vouchers]
           - group: Explanation
             pages: [overview]
       - section: Administration

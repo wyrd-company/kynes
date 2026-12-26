@@ -1,40 +1,57 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { CircleAlertIcon, FileTextIcon, ListPlusIcon, PenLineIcon, PlusIcon, Trash2Icon } from "lucide-react";
-import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { BookmarkPlusIcon, CircleAlertIcon, FileTextIcon, PenLineIcon } from "lucide-react";
+import { type FocusEvent, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { CopyButton } from "@/components/copy-button";
-import { Field, FieldError } from "@/components/field";
+import { Field } from "@/components/field";
 import { PageHeading, Section } from "@/components/page";
+import { SetApart } from "@/components/set-apart";
+import { SourceMark } from "@/components/source-mark";
+import { SteadyLabel } from "@/components/steady-label";
+import { SummaryRow } from "@/components/summary-row";
+import { TemplatePicker } from "@/components/template-picker";
+import {
+  DurationChoice,
+  Hidden,
+  OperatorChoice,
+  type Register,
+  rowOrder,
+  TermsRows,
+  useFieldErrors,
+} from "@/components/terms-fields";
 import { DirectiveList, GrantList } from "@/components/token-contents";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
 import { VisibleText } from "@/components/visible-text";
-import { ApiError, api, describeError, type SubjectKind, type TokenEntry, type TokenRequest } from "@/lib/api";
-import { grantNamesQuery, useMe } from "@/lib/queries";
+import {
+  ApiError,
+  api,
+  describeError,
+  type ProposedToken,
+  type SubjectKind,
+  type Template,
+  type TokenEntry,
+  type TokenRequest,
+} from "@/lib/api";
+import { useMe } from "@/lib/queries";
+import { useStillHere } from "@/lib/still-here";
 import { SUBJECT_KINDS, subjectKindLabel } from "@/lib/terms";
-import { formatDateTime, PRESETS, type Ttl, toLocalInput } from "@/lib/time";
+import { DEFAULT_DURATION, formatDateTime, formatDuration, toLocalInput } from "@/lib/time";
 import {
   type Errors,
-  emptyDirective,
-  emptyGrant,
   errorKeyFor,
   formExpiry,
+  formFromTemplate,
   localErrors,
-  type Row,
-  rowField,
   sentence,
   subjectFromInput,
   type TokenForm,
   toRequest,
 } from "@/lib/token-form";
-import { cn } from "@/lib/utils";
-import { hasHidden } from "@/lib/visible";
 
 /** A clock that ticks every 30 seconds, so the expiry the form shows stays true. */
 function useNow(): Date {
@@ -46,148 +63,207 @@ function useNow(): Date {
   return now;
 }
 
-interface Previewed {
+/** All that the editor holds, to go on from when it is left for another form. */
+export interface TokenDraft {
+  form: TokenForm;
+  filledIn: FilledIn | null;
+  previewed: Previewed | null;
+  errors: Errors;
+  /** What the error of the form as a whole kept from being done. */
+  failed: Failed;
+  /** Why the form could not be filled in from a template. */
+  notFilledIn: string | undefined;
+}
+
+type Failed = "previewed" | "signed";
+
+export interface Previewed {
   request: TokenRequest;
   datalog: string;
+  /** The lifetime the operator approves, in seconds, when the request has one. */
+  lifetime: number | null;
   /** The form the preview was made from: a change to it makes the preview stale. */
   form: string;
 }
 
 export interface TokenEditorProps {
   initialForm: TokenForm;
+  /** What an earlier editor for the same token or request held, in place of the initial form. */
+  draft?: TokenDraft;
+  /** The template that fills the form in at first. */
+  initialTemplate?: Template;
+  /** Whether the operator can fill the form in from a template. */
+  offersTemplates?: boolean;
   intro: ReactNode;
   signFn: (request: TokenRequest) => Promise<TokenEntry>;
   onSigned: (entry: TokenEntry) => void;
-  onConflict?: (error: ApiError) => void;
-  /** Extra controls placed beside the Preview button (such as Deny request on a pending request). */
+  onDecisionFailure?: (error: unknown, request: TokenRequest) => Promise<void>;
+  approvalFailure?: ReactNode;
+  onPreviewRequest?: () => void;
+  /** What else can be done with what the form is about, such as denying the request, apart from the everyday actions. */
   secondaryActions?: ReactNode;
+  /** Something else is being done with what the form is about, such as denying the request. */
+  locked?: boolean;
+  /** The request was decided while the operator had this draft open. */
+  requestClosed?: boolean;
+  onDraftChange?: (initial: TokenForm, current: TokenForm) => void;
   signLabel?: string;
+  /** Takes what the form holds to the template editor. */
+  onSaveAsTemplate: (draft: TokenDraft) => void;
+}
+
+/** Where a form's content came from, until the operator changes it. */
+export interface FilledIn {
+  template: Template;
+  /** The form as it was filled in. */
+  after: string;
+  /** What it was before that, which may have come from another template. */
+  before: { form: TokenForm; filledIn: FilledIn | null };
+}
+
+function fillIn(template: Template, before: FilledIn["before"]): { form: TokenForm; filledIn: FilledIn } {
+  const form = formFromTemplate(template, before.form);
+  return { form, filledIn: { template, before, after: JSON.stringify(form) } };
+}
+
+function begin(initialForm: TokenForm, initialTemplate?: Template): TokenDraft {
+  const blank = { form: initialForm, filledIn: null };
+  return {
+    ...blank,
+    ...(initialTemplate && fillIn(initialTemplate, blank)),
+    previewed: null,
+    errors: {},
+    failed: "previewed",
+    notFilledIn: undefined,
+  };
 }
 
 /** Shared token editor, Datalog preview, and signing flow used by New Token and Review Token Request. */
 export function TokenEditor({
   initialForm,
+  draft,
+  initialTemplate,
+  offersTemplates = false,
   intro,
   signFn,
   onSigned,
-  onConflict,
+  onDecisionFailure,
+  approvalFailure,
+  onPreviewRequest,
   secondaryActions,
+  locked = false,
+  requestClosed = false,
+  onDraftChange,
   signLabel = "Sign token",
+  onSaveAsTemplate,
 }: TokenEditorProps) {
-  const [form, setForm] = useState<TokenForm>(initialForm);
-  const [errors, setErrors] = useState<Errors>({});
-  const [previewed, setPreviewed] = useState<Previewed | null>(null);
-  const fields = useRef<Record<string, HTMLElement | null>>({});
+  const [start] = useState(() => draft ?? begin(initialForm, initialTemplate));
+  const [form, setForm] = useState<TokenForm>(start.form);
+  const [filledIn, setFilledIn] = useState<FilledIn | null>(start.filledIn);
+  const { errors, register, ...fieldErrors } = useFieldErrors(start.errors);
+  const [previewed, setPreviewed] = useState<Previewed | null>(start.previewed);
+  const [failed, setFailed] = useState(start.failed);
+  const [notFilledIn, setNotFilledIn] = useState(start.notFilledIn);
   const previewHeading = useRef<HTMLHeadingElement>(null);
+  const focusPreview = useRef<Previewed | null>(null);
   const me = useMe();
   const now = useNow();
+  const here = useStillHere();
   const formText = JSON.stringify(form);
+  // As it is once a template has been fetched, which the operator may have changed meanwhile.
+  const latest = useRef({ form, filledIn });
+  latest.current = { form, filledIn };
   const current = previewed?.form === formText ? previewed : null;
+  useEffect(() => onDraftChange?.(initialForm, form), [form, initialForm, onDraftChange]);
+  useLayoutEffect(() => {
+    if (previewed && previewed === focusPreview.current) {
+      focusPreview.current = null;
+      if (current) previewHeading.current?.focus();
+    }
+  }, [current, previewed]);
 
-  const register = (key: string) => (element: HTMLElement | null) => {
-    fields.current[key] = element;
-  };
-
-  function focusFirst(found: Errors) {
+  function show(found: Errors) {
     const order = [
       "label",
       "subject.kind",
       "subject.id",
       "operator-choice",
-      ...form.rows.flatMap((row) => [rowField(row.key, "name"), rowField(row.key, "value"), rowField(row.key, "text")]),
+      ...rowOrder(form.rows),
       "expires-at",
       "form",
     ];
-    const first = order.find((key) => found[key]);
-    if (first) requestAnimationFrame(() => fields.current[first]?.focus());
+    return fieldErrors.show(found, order);
   }
 
-  function update(change: Partial<TokenForm>) {
-    setForm((old) => ({ ...old, ...change }));
-  }
-
-  function updateRow(key: string, change: Partial<Row>) {
-    setForm((old) => ({
-      ...old,
-      rows: old.rows.map((row) => (row.key === key ? ({ ...row, ...change } as Row) : row)),
-    }));
-  }
-
-  function clearError(...keys: string[]) {
-    if (!keys.some((key) => errors[key] || errors.form)) return;
-    setErrors((old) => {
-      const next = { ...old };
-      for (const key of [...keys, "form"]) delete next[key];
-      return next;
+  function update(change: Partial<TokenForm>, field: keyof NonNullable<TokenForm["source"]>) {
+    setForm((old) => {
+      if (!old.source) return { ...old, ...change };
+      const source = { ...old.source };
+      delete source[field];
+      return { ...old, ...change, source };
     });
   }
 
-  function checkOnLeave(key: string) {
-    const found = localErrors(form, new Date());
-    setErrors((old) => {
-      const next = { ...old };
-      if (found[key]) next[key] = found[key];
-      else delete next[key];
-      return next;
-    });
-  }
+  const left = (key: string, event: FocusEvent) => fieldErrors.left(key, event, localErrors(form, new Date()));
 
-  function serviceError(error: unknown) {
-    if (error instanceof ApiError && error.code === "request-already-decided" && onConflict) {
-      onConflict(error);
-      return;
-    }
+  function serviceError(error: unknown, what: Failed) {
+    setFailed(what);
     if (error instanceof ApiError && error.code === "invalid-request") {
-      const key = errorKeyFor(error.field, form);
-      const found = { [key]: sentence(error.message) };
-      setErrors(found);
-      focusFirst(found);
+      show({ [errorKeyFor(error.field, form)]: sentence(error.message) });
     } else {
-      const found = { form: describeError(error) };
-      setErrors(found);
-      focusFirst(found);
+      show({ form: describeError(error) });
     }
   }
 
   const preview = useMutation({
-    mutationFn: async (request: TokenRequest) => ({ request, datalog: await api.preview(request) }),
-    onSuccess: ({ request, datalog }) => {
-      setPreviewed({ request, datalog, form: formText });
-      setErrors({});
-      requestAnimationFrame(() => previewHeading.current?.focus());
+    mutationFn: async ({ request, form }: { request: TokenRequest; form: string }) => {
+      const { datalog, "lifetime-seconds": lifetime } = await api.preview(request);
+      return { request, datalog, lifetime, form };
     },
-    onError: serviceError,
+    onSuccess: (made) => {
+      focusPreview.current = made;
+      setPreviewed(made);
+      fieldErrors.clear();
+    },
+    onError: (error) => serviceError(error, "previewed"),
   });
 
   const sign = useMutation({
     mutationFn: signFn,
     onSuccess: (entry) => {
+      if (!here.current) toast.success("The token you left is signed. It is in your tokens.");
       onSigned(entry);
     },
-    onError: (error) => {
+    onError: async (error, sent) => {
+      if (!here.current) {
+        // An approval can also have been decided, or its token signed and not stored, which its own message says.
+        const said = error instanceof ApiError && ["request-already-decided", "token-not-stored"].includes(error.code);
+        toast.error(`${said ? "" : "The token you left was not signed. "}${describeError(error)}`, {
+          duration: Infinity,
+        });
+        return;
+      }
       setPreviewed(null);
-      serviceError(error);
+      if (onDecisionFailure && !(error instanceof ApiError && error.code === "invalid-request" && error.field)) {
+        await onDecisionFailure(error, sent);
+      } else {
+        serviceError(error, "signed");
+      }
     },
   });
 
   function onPreview(event: React.FormEvent) {
     event.preventDefault();
-    const at = new Date();
-    const found = localErrors(form, at);
-    setErrors(found);
-    if (Object.keys(found).length > 0) {
-      focusFirst(found);
-      return;
-    }
-    preview.mutate(toRequest(form, at));
+    if (requestClosed || locked) return;
+    onPreviewRequest?.();
+    if (show(localErrors(form, new Date()))) return;
+    preview.mutate({ request: toRequest(form), form: formText });
   }
 
   const hasKeypair = me.data?.["has-keypair"] ?? true;
-  const expiry = formExpiry(form, now);
-
   return (
     <>
-      {!hasKeypair && (
+      {!requestClosed && !hasKeypair && (
         <Alert variant="warning" className="mb-6">
           <CircleAlertIcon aria-hidden />
           <AlertTitle>You need a keypair to sign a token</AlertTitle>
@@ -202,181 +278,208 @@ export function TokenEditor({
           </AlertDescription>
         </Alert>
       )}
-      <form noValidate onSubmit={onPreview} className="flex flex-col gap-6" aria-describedby="token-editor-intro">
-        <div id="token-editor-intro" className="text-muted-foreground -mt-2 max-w-prose">
-          {intro}
-        </div>
+      <form noValidate onSubmit={onPreview} aria-describedby="token-editor-intro">
+        {/* What is signed is what was previewed, so nothing written meanwhile would be part of it. */}
+        <fieldset disabled={!requestClosed && (sign.isPending || locked)} className="flex min-w-0 flex-col gap-6">
+          <div id="token-editor-intro" className="text-muted-foreground -mt-2 max-w-prose">
+            {intro}
+          </div>
 
-        <Section title="What it is for">
-          <div className="grid max-w-3xl gap-5">
-            <Field
-              label="Label"
-              hint="Your name for the token, shown in your tokens and to every holder."
-              error={errors.label}
-            >
-              {(control) => (
-                <Input
-                  {...control}
-                  ref={register("label")}
-                  value={form.label}
-                  autoComplete="off"
-                  placeholder="Kynes release night"
-                  onChange={(event) => {
-                    update({ label: event.target.value });
-                    clearError("label");
-                  }}
-                  onBlur={() => checkOnLeave("label")}
-                />
-              )}
-            </Field>
-            <Hidden text={form.label} />
-            <fieldset className="grid gap-4 sm:grid-cols-[14rem_1fr]">
-              <legend className="mb-2 text-sm font-medium">Subject</legend>
-              <Field label="Kind" error={errors["subject.kind"]}>
-                {(control) => (
-                  <Select
-                    value={form.kind}
-                    onValueChange={(kind) => {
-                      update({ kind: kind as SubjectKind });
-                      clearError("subject.kind", "subject.id");
-                    }}
-                  >
-                    <SelectTrigger {...control} ref={register("subject.kind")}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {SUBJECT_KINDS.map((kind) => (
-                        <SelectItem key={kind.value} value={kind.value}>
-                          {kind.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-              </Field>
+          {offersTemplates && (
+            <TemplatePicker
+              filledIn={filledIn}
+              unchanged={filledIn?.after === formText}
+              operator={me.data?.operator ?? ""}
+              error={notFilledIn}
+              onError={setNotFilledIn}
+              onPick={(template) => {
+                const filled = fillIn(template, latest.current);
+                setForm(filled.form);
+                setFilledIn(filled.filledIn);
+                fieldErrors.clear();
+              }}
+              onUndo={(before) => {
+                setForm(before.form);
+                setFilledIn(before.filledIn);
+                fieldErrors.clear();
+              }}
+            />
+          )}
+
+          <Section title="What it is for">
+            <div className="grid max-w-3xl gap-5">
               <Field
-                label="Id"
-                hint={SUBJECT_KINDS.find((kind) => kind.value === form.kind)?.hint}
-                error={errors["subject.id"]}
+                label={
+                  <>
+                    Label <SourceMark source={form.source?.label} reserve={Boolean(form.source)} />
+                  </>
+                }
+                hint="Your name for the token, shown in your tokens and to every holder."
+                error={errors.label}
               >
                 {(control) => (
                   <Input
                     {...control}
-                    ref={register("subject.id")}
-                    value={form.id}
+                    ref={register("label")}
+                    value={form.label}
                     autoComplete="off"
-                    spellCheck={false}
-                    className="font-mono"
+                    placeholder="Kynes release night"
                     onChange={(event) => {
-                      update(subjectFromInput(form.kind, event.target.value));
-                      clearError("subject.kind", "subject.id");
+                      update({ label: event.target.value }, "label");
+                      fieldErrors.changing("label");
                     }}
-                    onBlur={() => checkOnLeave("subject.id")}
+                    onBlur={(event) => left("label", event)}
                   />
                 )}
               </Field>
-              <Hidden text={form.id} />
-            </fieldset>
-          </div>
-        </Section>
-
-        <Section
-          title="What it grants"
-          description={
-            <p>
-              A holder may pass a delegable grant on to another thread or workflow. A grant that is not delegable counts
-              only for the subject. Directives are rules in prose that bind every holder.
-            </p>
-          }
-        >
-          <OperatorChoice
-            operator={me.data?.operator ?? ""}
-            form={form}
-            update={(change) => {
-              update(change);
-              clearError("operator-choice");
-            }}
-            error={errors["operator-choice"]}
-            register={register}
-          />
-          <GrantRows
-            form={form}
-            errors={errors}
-            register={register}
-            updateRow={(key, change) => {
-              updateRow(key, change);
-              clearError(rowField(key, "name"), rowField(key, "value"), rowField(key, "text"));
-            }}
-            removeRow={(key) => update({ rows: form.rows.filter((row) => row.key !== key) })}
-            checkOnLeave={checkOnLeave}
-          />
-          <div className="mt-4 flex flex-wrap gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => update({ rows: [...form.rows, emptyGrant()] })}
-            >
-              <PlusIcon aria-hidden />
-              Add grant
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => update({ rows: [...form.rows, emptyDirective()] })}
-            >
-              <ListPlusIcon aria-hidden />
-              Add directive
-            </Button>
-          </div>
-        </Section>
-
-        <Section title="How long it lasts">
-          <TimeToLive
-            form={form}
-            update={update}
-            expiry={expiry}
-            error={errors["expires-at"]}
-            register={register}
-            clearError={() => clearError("expires-at")}
-          />
-        </Section>
-
-        <div className="flex flex-col gap-3">
-          {errors.form && (
-            <div ref={register("form")} tabIndex={-1} className="outline-none">
-              <Alert variant="destructive">
-                <CircleAlertIcon aria-hidden />
-                <AlertTitle>The token was not {current || sign.isError ? "signed" : "previewed"}</AlertTitle>
-                <AlertDescription>
-                  <p>{errors.form}</p>
-                </AlertDescription>
-              </Alert>
+              <Hidden text={form.label} />
+              <fieldset className="grid gap-4 sm:grid-cols-[14rem_1fr]">
+                <legend className="mb-2 text-sm font-medium">
+                  Subject <SourceMark source={form.source?.subject} reserve={Boolean(form.source)} />
+                </legend>
+                <Field label="Kind" error={errors["subject.kind"]}>
+                  {(control) => (
+                    <Select
+                      value={form.kind}
+                      onValueChange={(kind) => {
+                        update({ kind: kind as SubjectKind }, "subject");
+                        fieldErrors.changing("subject.kind", "subject.id");
+                      }}
+                    >
+                      <SelectTrigger {...control} ref={register("subject.kind")}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {SUBJECT_KINDS.map((kind) => (
+                          <SelectItem key={kind.value} value={kind.value}>
+                            {kind.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                </Field>
+                <Field
+                  label="Id"
+                  hint={SUBJECT_KINDS.find((kind) => kind.value === form.kind)?.hint}
+                  error={errors["subject.id"]}
+                >
+                  {(control) => (
+                    <Input
+                      {...control}
+                      ref={register("subject.id")}
+                      value={form.id}
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="font-mono"
+                      onChange={(event) => {
+                        update(subjectFromInput(form.kind, event.target.value), "subject");
+                        fieldErrors.changing("subject.kind", "subject.id");
+                      }}
+                      onBlur={(event) => left("subject.id", event)}
+                    />
+                  )}
+                </Field>
+                <Hidden text={form.id} />
+              </fieldset>
             </div>
-          )}
-          <div className="flex flex-wrap items-center gap-3">
-            <Button type="submit" variant={current ? "outline" : "default"} disabled={preview.isPending}>
-              <FileTextIcon aria-hidden />
-              {preview.isPending ? "Previewing…" : current ? "Preview again" : "Preview"}
-            </Button>
-            {secondaryActions}
-            {previewed && !current && (
-              <p role="status" className="text-warning text-sm">
-                You changed the form since the preview. Preview it again to sign it.
+          </Section>
+
+          <Section
+            title="What it grants"
+            description={
+              <p>
+                A holder may pass a delegable grant on to another thread or workflow. A grant that is not delegable
+                counts only for the subject. Directives are rules in prose that bind every holder.
               </p>
+            }
+          >
+            <OperatorChoice
+              operator={me.data?.operator ?? "your handle"}
+              form={form}
+              source={form.source?.choice}
+              reserveSource={Boolean(form.source)}
+              update={(change) => {
+                update(change, "choice");
+                fieldErrors.changing("operator-choice");
+              }}
+              error={errors["operator-choice"]}
+              register={register}
+            />
+            <TermsRows
+              rows={form.rows}
+              setRows={(change) => setForm((old) => ({ ...old, rows: change(old.rows) }))}
+              errors={errors}
+              register={register}
+              changing={fieldErrors.changing}
+              left={left}
+              reserveSources={Boolean(form.source)}
+            />
+          </Section>
+
+          <Section title="How long it lasts">
+            <TimeToLive
+              form={form}
+              original={initialForm}
+              update={(change) => {
+                update(change, "lifetime");
+                fieldErrors.changing("expires-at");
+              }}
+              now={now}
+              error={errors["expires-at"]}
+              register={register}
+            />
+          </Section>
+
+          <div className="flex flex-col gap-3">
+            {approvalFailure}
+            {!requestClosed && errors.form && (
+              <div ref={register("form")} tabIndex={-1} className="outline-none">
+                <Alert variant="destructive">
+                  <CircleAlertIcon aria-hidden />
+                  <AlertTitle>The token was not {failed}</AlertTitle>
+                  <AlertDescription>
+                    <p>{errors.form}</p>
+                  </AlertDescription>
+                </Alert>
+              </div>
             )}
+            <div className="flex flex-wrap items-center gap-3">
+              {!requestClosed && (
+                <Button type="submit" variant={current ? "outline" : "default"} disabled={preview.isPending}>
+                  <SteadyLabel
+                    icon={<FileTextIcon aria-hidden />}
+                    labels={["Preview", "Preview again", "Previewing…"]}
+                    shown={preview.isPending ? "Previewing…" : current ? "Preview again" : "Preview"}
+                  />
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => onSaveAsTemplate({ form, filledIn, previewed, errors, failed, notFilledIn })}
+              >
+                <BookmarkPlusIcon aria-hidden />
+                Save as template
+              </Button>
+              {!requestClosed && secondaryActions && <SetApart>{secondaryActions}</SetApart>}
+              {!requestClosed && previewed && !current && (
+                <p role="status" className="text-warning text-sm">
+                  You changed the form since the preview. Preview it again to sign it.
+                </p>
+              )}
+            </div>
           </div>
-        </div>
+        </fieldset>
       </form>
 
-      {current && (
+      {!requestClosed && current && (
         <section aria-labelledby="preview-heading" className="bg-card mt-6 rounded-lg border p-6">
           <h2
             id="preview-heading"
             ref={previewHeading}
             tabIndex={-1}
-            className="mb-1 text-lg font-semibold outline-none"
+            className="focus-visible:outline-ring mb-1 text-lg font-semibold focus-visible:outline-2 focus-visible:outline-offset-2"
           >
             Preview
           </h2>
@@ -389,12 +492,22 @@ export function TokenEditor({
             data-testid="preview"
             className="bg-muted mt-4 rounded-md border p-4 font-mono text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere"
           >
-            <VisibleText text={current.datalog} multiline />
+            {/* The last statement ends its line, which is no part of what it says. */}
+            <VisibleText text={current.datalog.replace(/\n$/, "")} multiline />
           </pre>
+          {current.lifetime !== null && (
+            <p className="text-muted-foreground mt-2 max-w-prose text-sm">
+              The times above are an example: those of a token signed at the moment of this preview. The token you sign
+              expires {formatDuration(current.lifetime)} from its signing.
+            </p>
+          )}
           <div className="mt-4 flex flex-wrap items-center gap-3">
-            <Button onClick={() => sign.mutate(current.request)} disabled={sign.isPending || !hasKeypair}>
-              <PenLineIcon aria-hidden />
-              {sign.isPending ? "Signing…" : signLabel}
+            <Button onClick={() => sign.mutate(current.request)} disabled={sign.isPending || locked || !hasKeypair}>
+              <SteadyLabel
+                icon={<PenLineIcon aria-hidden />}
+                labels={[signLabel, "Signing…"]}
+                shown={sign.isPending ? "Signing…" : signLabel}
+              />
             </Button>
             {!hasKeypair && (
               <p className="text-muted-foreground text-sm">
@@ -411,239 +524,63 @@ export function TokenEditor({
   );
 }
 
-/** A note under a field whose text holds characters that would otherwise be invisible. */
-function Hidden({ text, multiline = false }: { text: string; multiline?: boolean }) {
-  if (!hasHidden(text, multiline ? "\n" : "")) return null;
-  return (
-    <p className="text-warning -mt-3 text-sm">
-      This holds characters you cannot see: <VisibleText text={text} multiline={multiline} />
-    </p>
-  );
-}
-
-function OperatorChoice({
-  operator,
-  form,
-  update,
-  error,
-  register,
-}: {
-  operator: string;
-  form: TokenForm;
-  update: (change: Partial<TokenForm>) => void;
-  error?: string;
-  register: (key: string) => (element: HTMLElement | null) => void;
-}) {
-  const id = useId();
-  return (
-    <fieldset className="mb-6 rounded-md border p-4">
-      <legend className="px-1 text-sm font-medium">Operator choice</legend>
-      <div className="flex flex-wrap items-center gap-x-8 gap-y-3">
-        <div className="flex items-center gap-2">
-          <Checkbox
-            id={`${id}-choice`}
-            ref={register("operator-choice")}
-            className="size-5"
-            checked={form.choice}
-            onCheckedChange={(checked) =>
-              update({ choice: checked === true, choiceDelegable: checked === true ? form.choiceDelegable : false })
-            }
-            aria-describedby={`${id}-hint`}
-          />
-          <Label htmlFor={`${id}-choice`} className="text-base font-normal">
-            Include the operator choice
-          </Label>
-        </div>
-        <div className="flex items-center gap-2">
-          <Checkbox
-            id={`${id}-delegable`}
-            className="size-5"
-            checked={form.choiceDelegable}
-            disabled={!form.choice}
-            onCheckedChange={(checked) => update({ choiceDelegable: checked === true })}
-          />
-          <Label htmlFor={`${id}-delegable`} className="text-base font-normal">
-            Delegable
-          </Label>
-        </div>
-      </div>
-      <p id={`${id}-hint`} className="text-muted-foreground mt-2 text-sm">
-        Adds the grant <code className="font-mono">operator = {operator || "your handle"}</code>: the holder works for
-        you. It may register you as the operator for its commits and pushes, and act on your behalf within the token's
-        other grants and directives. It still brings you the decisions it would otherwise bring you.
-      </p>
-      <FieldError error={error} />
-    </fieldset>
-  );
-}
-
-function GrantRows({
-  form,
-  errors,
-  register,
-  updateRow,
-  removeRow,
-  checkOnLeave,
-}: {
-  form: TokenForm;
-  errors: Errors;
-  register: (key: string) => (element: HTMLElement | null) => void;
-  updateRow: (key: string, change: Partial<Row>) => void;
-  removeRow: (key: string) => void;
-  checkOnLeave: (key: string) => void;
-}) {
-  const names = useQuery(grantNamesQuery);
-  const listId = useId();
-  let grantNumber = 0;
-  let directiveNumber = 0;
-  if (form.rows.length === 0)
-    return <p className="text-muted-foreground text-sm">No grants or directives. Add a grant or a directive below.</p>;
-  return (
-    <>
-      <datalist id={listId}>
-        {(names.data ?? []).map((name) => (
-          <option key={name} value={name} />
-        ))}
-      </datalist>
-      <ol className="flex flex-col gap-3">
-        {form.rows.map((row) => {
-          const title = row.type === "grant" ? `Grant ${++grantNumber}` : `Directive ${++directiveNumber}`;
-          return (
-            <li key={row.key}>
-              <fieldset className="bg-muted/50 relative rounded-md border p-4">
-                <legend className="float-left mb-2 h-9 text-sm leading-9 font-medium">{title}</legend>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="absolute top-4 right-4"
-                  onClick={() => removeRow(row.key)}
-                  aria-label={`Remove ${title.toLowerCase()}`}
-                >
-                  <Trash2Icon aria-hidden />
-                  Remove
-                </Button>
-                <div className="clear-both" />
-                {row.type === "grant" ? (
-                  <div className="grid items-start gap-4 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto]">
-                    <Field label="Name" error={errors[rowField(row.key, "name")]}>
-                      {(control) => (
-                        <Input
-                          {...control}
-                          ref={register(rowField(row.key, "name"))}
-                          list={listId}
-                          value={row.name}
-                          autoComplete="off"
-                          spellCheck={false}
-                          className="font-mono"
-                          placeholder={names.data?.[0] ?? "merge"}
-                          onChange={(event) => updateRow(row.key, { name: event.target.value })}
-                          onBlur={() => checkOnLeave(rowField(row.key, "name"))}
-                        />
-                      )}
-                    </Field>
-                    <Field label="Value" error={errors[rowField(row.key, "value")]}>
-                      {(control) => (
-                        <Input
-                          {...control}
-                          ref={register(rowField(row.key, "value"))}
-                          value={row.value}
-                          autoComplete="off"
-                          spellCheck={false}
-                          className="font-mono"
-                          placeholder="wyrd-company/kynes"
-                          onChange={(event) => updateRow(row.key, { value: event.target.value })}
-                          onBlur={() => checkOnLeave(rowField(row.key, "value"))}
-                        />
-                      )}
-                    </Field>
-                    <DelegableBox checked={row.delegable} onChange={(delegable) => updateRow(row.key, { delegable })} />
-                  </div>
-                ) : (
-                  <Field label="Text" error={errors[rowField(row.key, "text")]}>
-                    {(control) => (
-                      <Textarea
-                        {...control}
-                        ref={register(rowField(row.key, "text"))}
-                        value={row.text}
-                        rows={2}
-                        placeholder="Do not merge until CI is green"
-                        onChange={(event) => updateRow(row.key, { text: event.target.value })}
-                      />
-                    )}
-                  </Field>
-                )}
-                <div className="mt-3 empty:hidden">
-                  {row.type === "grant" ? <Hidden text={row.value} /> : <Hidden text={row.text} multiline />}
-                </div>
-              </fieldset>
-            </li>
-          );
-        })}
-      </ol>
-    </>
-  );
-}
-
-function DelegableBox({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
-  const id = useId();
-  return (
-    <div className="flex h-10 items-center gap-2 sm:mt-6">
-      <Checkbox id={id} className="size-5" checked={checked} onCheckedChange={(value) => onChange(value === true)} />
-      <Label htmlFor={id} className="text-base font-normal">
-        Delegable
-      </Label>
-    </div>
-  );
-}
-
 function TimeToLive({
   form,
+  original,
   update,
-  expiry,
+  now,
   error,
   register,
-  clearError,
 }: {
   form: TokenForm;
+  original: TokenForm;
   update: (change: Partial<TokenForm>) => void;
-  expiry: Date | null | undefined;
+  now: Date;
   error?: string;
-  register: (key: string) => (element: HTMLElement | null) => void;
-  clearError: () => void;
+  register: Register;
 }) {
   const id = useId();
   const dateId = `${id}-expires-at`;
+  const expiry = formExpiry(form, now);
+  const byDate = form.ttl === "date";
   return (
-    <fieldset aria-describedby={`${id}-result`}>
-      <legend id={`${id}-legend`} className="mb-3 text-sm font-medium">
-        Time to live
-      </legend>
-      <RadioGroup
-        aria-labelledby={`${id}-legend`}
-        value={form.ttl}
-        onValueChange={(ttl) => {
-          const change: Partial<TokenForm> = { ttl: ttl as Ttl, exactExpiresAt: undefined };
-          if (ttl === "date" && !form.date) change.date = toLocalInput(new Date(Date.now() + 24 * 3_600_000));
-          update(change);
-          clearError();
-        }}
-        className="flex flex-wrap gap-2"
-      >
-        {PRESETS.map((preset) => (
-          <Label
-            key={preset.value}
-            htmlFor={`${id}-${preset.value}`}
-            className={cn(
-              "has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-accent bg-card flex h-10 cursor-pointer items-center gap-2 rounded-md border px-3 text-base font-normal",
-            )}
-          >
-            <RadioGroupItem id={`${id}-${preset.value}`} value={preset.value} />
-            {preset.label}
-          </Label>
-        ))}
-      </RadioGroup>
-      {form.ttl === "date" && (
+    <DurationChoice
+      legend={
+        <>
+          Time to live <SourceMark source={form.source?.lifetime} reserve={Boolean(form.source)} />
+        </>
+      }
+      value={form.ttl}
+      other={form.otherDuration}
+      others={[
+        { value: "date", label: "Until a date" },
+        { value: "none", label: "No expiry" },
+      ]}
+      onChange={(ttl) => {
+        const change: Partial<TokenForm> = { ttl };
+        if (ttl === "date" && !form.date) change.date = toLocalInput(new Date(Date.now() + DEFAULT_DURATION * 1000));
+        update(change);
+      }}
+      error={error}
+      errorRef={byDate ? () => {} : register("expires-at")}
+      hint={
+        expiry === null ? (
+          "The token never expires. You can still revoke it."
+        ) : expiry && typeof form.ttl === "number" ? (
+          <>
+            Expires <strong className="font-semibold">{formatDuration(form.ttl)} from signing</strong>:{" "}
+            {formatDateTime(expiry)} if you sign it now.
+          </>
+        ) : expiry ? (
+          <>
+            Expires <strong className="font-semibold">{formatDateTime(expiry)}</strong>.
+          </>
+        ) : (
+          <span className="text-muted-foreground">Choose when the token expires.</span>
+        )
+      }
+    >
+      {byDate && (
         <div className="mt-4 max-w-xs">
           <Label htmlFor={dateId} className="mb-2">
             Expires at (your local time)
@@ -655,61 +592,53 @@ function TimeToLive({
             value={form.date}
             min={toLocalInput(new Date())}
             aria-invalid={error ? true : undefined}
-            aria-describedby={error ? `${id}-error` : undefined}
-            onChange={(event) => {
-              update({ date: event.target.value, exactExpiresAt: undefined });
-              clearError();
-            }}
+            onChange={(event) =>
+              update({
+                date: event.target.value,
+                exactExpiresAt: event.target.value === original.date ? original.exactExpiresAt : undefined,
+              })
+            }
           />
         </div>
       )}
-      <p id={`${id}-result`} className="mt-4" aria-live="polite">
-        {expiry === null ? (
-          <>The token never expires. You can still revoke it.</>
-        ) : expiry ? (
-          <>
-            Expires <strong className="font-semibold">{formatDateTime(expiry)}</strong>
-            {form.ttl !== "date" && <span className="text-muted-foreground"> if you sign it now</span>}.
-          </>
-        ) : (
-          <span className="text-muted-foreground">Choose when the token expires.</span>
-        )}
-      </p>
-      {form.ttl !== "date" && error && <span ref={register("expires-at")} tabIndex={-1} />}
-      <FieldError id={`${id}-error`} error={error} />
-    </fieldset>
+    </DurationChoice>
   );
 }
 
-export function PreviewSummary({ request, operator }: { request: TokenRequest; operator: string }) {
-  const expires = request["expires-at"];
+export function PreviewSummary({ request, operator }: { request: ProposedToken; operator: string }) {
+  const [expires, lifetime] = [request["expires-at"], request["lifetime-seconds"]];
+  const supplied = request.template ? new Set(request.template.supplied) : undefined;
+  const agent = (...fields: string[]) =>
+    fields.some((field) => supplied?.has(field)) ? <SourceMark source="agent" /> : null;
   return (
     <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-[8rem_1fr]">
       <SummaryRow term="Label">
-        <VisibleText text={request.label} />
+        <VisibleText text={request.label} /> {agent("label")}
       </SummaryRow>
       <SummaryRow term="Subject">
-        {subjectKindLabel(request.subject.kind)}: <VisibleText text={request.subject.id} className="font-mono" />
+        {subjectKindLabel(request.subject.kind)}: <VisibleText text={request.subject.id} className="font-mono" />{" "}
+        {agent("subject")}
       </SummaryRow>
       <SummaryRow term="Grants">
-        <GrantList operator={operator} choice={request["operator-choice"] ?? null} grants={request.grants ?? []} />
+        <GrantList
+          operator={operator}
+          choice={request["operator-choice"] ?? null}
+          grants={request.grants ?? []}
+          supplied={supplied}
+        />
       </SummaryRow>
       {(request.directives ?? []).length > 0 && (
         <SummaryRow term="Directives">
-          <DirectiveList directives={request.directives ?? []} />
+          <DirectiveList directives={request.directives ?? []} supplied={supplied} />
         </SummaryRow>
       )}
-      <SummaryRow term="Expires">{expires ? formatDateTime(expires) : "Never"}</SummaryRow>
+      <SummaryRow term="Expires">
+        {expires && formatDateTime(expires)}
+        {expires && lifetime ? ", " : ""}
+        {lifetime ? `${formatDuration(lifetime)} from signing` : !expires && "Never"}{" "}
+        {agent("expires-at", "lifetime-seconds")}
+      </SummaryRow>
     </dl>
-  );
-}
-
-function SummaryRow({ term, children }: { term: string; children: ReactNode }) {
-  return (
-    <>
-      <dt className="text-muted-foreground text-sm font-medium sm:pt-0.5">{term}</dt>
-      <dd className="min-w-0 break-words">{children}</dd>
-    </>
   );
 }
 
@@ -719,9 +648,12 @@ export function Signed({
   operator,
   onAnother,
   secondaryAction,
+  collected = false,
 }: {
   entry: TokenEntry;
   operator: string;
+  /** Whether the agent that asked for the token collects it, so that nobody has to hand it over. */
+  collected?: boolean;
   onAnother?: () => void;
   secondaryAction?: ReactNode;
 }) {
@@ -733,6 +665,7 @@ export function Signed({
       grants: entry.grants,
       directives: entry.directives,
       "expires-at": entry["expires-at"],
+      "lifetime-seconds": entry["lifetime-seconds"],
     }),
     [entry],
   );
@@ -742,11 +675,15 @@ export function Signed({
       <Section
         description={
           <p>
-            Copy the token and give it to its subject, for example in the thread's prompt. You can copy it again from
-            your tokens.
+            {collected
+              ? "The agent that asked collects this token by itself, so you have nothing to hand over. You can copy it here or from your tokens."
+              : "Copy the token and give it to its subject, for example in the thread's prompt. You can copy it again from your tokens."}
           </p>
         }
       >
+        {/* What there is to do next comes first. When the agent collects the token that is only going on, so it comes before the token, which
+            fills a phone's screen. */}
+        {collected && <div className="mb-4">{secondaryAction}</div>}
         <pre
           data-testid="signed-token"
           className="bg-muted mb-4 rounded-md border p-4 font-mono text-sm break-all whitespace-pre-wrap"
@@ -754,11 +691,11 @@ export function Signed({
           {entry.token}
         </pre>
         <div className="mb-6 flex flex-wrap items-center gap-3">
-          <CopyButton value={entry.token} label="token" variant="default" />
+          <CopyButton value={entry.token} label="token" variant={collected ? "outline" : "default"} />
           <Button asChild variant="outline" size="sm">
             <Link to="/tokens">See your tokens</Link>
           </Button>
-          {secondaryAction}
+          {!collected && secondaryAction}
           {onAnother && (
             <Button variant="ghost" size="sm" onClick={onAnother}>
               New token

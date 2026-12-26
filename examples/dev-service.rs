@@ -1,13 +1,13 @@
 //! A Kynes service for developing and testing the web interface, with no OpenBao and no sign-in provider.
 //!
-//! It keeps keys in memory and its database in a scratch directory that it removes when it stops, and it adds one route the real service does not have: `GET /dev/sign-in?operator=<handle>` starts a session for that operator, the way the sign-in callback does, and sends the browser to `/`. It never reads the workspace's OpenBao settings.
+//! It keeps keys in memory and its database in a scratch directory that it removes when it stops, and it adds two routes the real service does not have. `GET /dev/sign-in?operator=<handle>` starts a session for that operator, the way the sign-in callback does, and sends the browser to `/`. `GET /dev/storing?works=false` makes storing a token fail, as a full disk does, and `works=true` ends that. It never reads the workspace's OpenBao settings.
 //!
 //! ```sh
 //! cargo run --example dev-service              # http://127.0.0.1:8080
 //! cargo run --example dev-service -- 127.0.0.1:0
 //! ```
 //!
-//! The one argument is the address to listen on. It prints `listening on <url>` on standard error once it accepts requests.
+//! The one argument is the address to listen on. It prints `listening on <url>` on standard error once it accepts requests. Agents submit requests to it as the client `development`, whose secret is `CLIENT_SECRET` below.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -19,12 +19,16 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use kynes::config::secret::{Secret, SecretSource, SecretString};
 use kynes::server::auth::Sessions;
+use kynes::server::auth::clients::Clients;
 use kynes::server::custody::Memory;
 use kynes::server::store::Store;
 use kynes::server::{Service, router};
 use reqwest::Url;
 use serde::Deserialize;
 use tokio::net::TcpListener;
+
+/// The secret of the one client, `development`. The browser test and the documentation's captures submit requests with it.
+const CLIENT_SECRET: &str = "the-development-client-secret-not-a-secret";
 
 /// A fixed cookie key: sessions from this service are worth nothing outside it.
 const COOKIE_KEY: &str = "the development service's cookie key, not a secret";
@@ -41,6 +45,21 @@ async fn sign_in(State(service): State<Arc<Service>>, Query(query): Query<SignIn
     }
 }
 
+#[derive(Deserialize)]
+struct Storing {
+    works: bool,
+}
+
+async fn storing(State(service): State<Arc<Service>>, Query(Storing { works }): Query<Storing>) -> StatusCode {
+    let fails =
+        "CREATE TRIGGER storing_fails BEFORE INSERT ON tokens BEGIN SELECT RAISE(ABORT, 'the development service was told to fail'); END;";
+    let change = format!("DROP TRIGGER IF EXISTS storing_fails; {}", if works { "" } else { fails });
+    match rusqlite::Connection::open(service.store().path()).and_then(|database| database.execute_batch(&change)) {
+        Ok(()) => StatusCode::NO_CONTENT,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let address: SocketAddr =
@@ -51,10 +70,16 @@ async fn main() {
 
     let state_dir = tempfile::tempdir().expect("a scratch directory can be created");
     let store = Store::open(state_dir.path()).expect("the scratch database opens");
-    let key = Secret { source: SecretSource::Value(SecretString::new(COOKIE_KEY.to_owned())), dir: Default::default() };
-    let service = Arc::new(Service::new(store, Arc::new(Memory::new()), Sessions::new(key, &public_url)));
+    let fixed = |text: &str| Secret { source: SecretSource::Value(SecretString::new(text.to_owned())), dir: Default::default() };
+    let clients = Clients::new([("development".to_owned(), fixed(CLIENT_SECRET))].into());
+    let sessions = Sessions::new(fixed(COOKIE_KEY), &public_url);
+    let service = Arc::new(Service::new(store, Arc::new(Memory::new()), sessions).with_clients(clients));
 
-    let app = Router::new().route("/dev/sign-in", get(sign_in)).with_state(service.clone()).merge(router(service));
+    let app = Router::new()
+        .route("/dev/sign-in", get(sign_in))
+        .route("/dev/storing", get(storing))
+        .with_state(service.clone())
+        .merge(router(service));
     eprintln!("listening on {public_url}");
     axum::serve(listener, app)
         .with_graceful_shutdown(async {

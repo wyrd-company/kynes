@@ -10,6 +10,7 @@ use std::time::Duration;
 use reqwest::Url;
 use serde_json::Value;
 
+use super::credentials::Credential;
 use super::layer::{Source, sources_under};
 use super::merge::{Merged, lookup, vault_path};
 use super::schema::Schema;
@@ -25,6 +26,8 @@ pub struct ServerConfig {
     pub state_dir: PathBuf,
     pub oidc: OidcConfig,
     pub cookie_key: Secret,
+    /// The secret of each client whose agents may call the service, by the client's name.
+    pub clients: BTreeMap<String, Secret>,
     /// The OpenBao server that keeps operators' private keys.
     pub vault: VaultConnection,
     pub key_custody: KeyCustody,
@@ -74,6 +77,25 @@ pub(super) fn build(schema: &Schema, mode: Mode, merged: &Merged, inputs: &Input
     }
 }
 
+/// The client's credentials from the merged credentials files: `services`
+/// holds each service and the URL its entry is written under.
+pub(super) fn credentials(
+    schema: &Schema,
+    merged: &Merged,
+    inputs: &Inputs,
+    problems: &mut Vec<Problem>,
+    services: BTreeMap<String, String>,
+) -> BTreeMap<String, Credential> {
+    let mut builder = Builder { schema, merged, inputs, problems };
+    services
+        .into_iter()
+        .filter_map(|(service, url)| {
+            let at = [url];
+            Some((service, Credential { name: builder.string(&join(&at, "name"))?, secret: builder.secret(&join(&at, "secret"))? }))
+        })
+        .collect()
+}
+
 fn path(text: &str) -> Vec<String> {
     text.split('.').map(str::to_owned).collect()
 }
@@ -95,7 +117,7 @@ impl Builder<'_> {
 
     fn problem(&mut self, at: &[String], message: impl Into<String>) {
         let source = sources_under(&self.merged.origins, at);
-        self.problems.push(Problem::new(at, source, message.into()));
+        self.problems.push(Problem::new(&self.schema.shown(at), source, message.into()));
     }
 
     fn check_required(&mut self) {
@@ -167,6 +189,9 @@ impl Builder<'_> {
             .and_then(Value::as_array)
             .map(|scopes| scopes.iter().filter_map(Value::as_str).map(str::to_owned).collect());
         let cookie_key = self.secret(&path("cookie-key"));
+        let names: Vec<String> =
+            self.get(&path("clients")).and_then(Value::as_object).map(|clients| clients.keys().cloned().collect()).unwrap_or_default();
+        let clients = names.into_iter().filter_map(|name| Some((name.clone(), self.secret(&join(&path("clients"), &name))?))).collect();
         let vault = self.top_level_vault();
         let key_custody =
             KeyCustody { mount: self.string(&path("key-custody.mount"))?, path_prefix: self.string(&path("key-custody.path-prefix"))? };
@@ -182,6 +207,7 @@ impl Builder<'_> {
                 scopes: scopes?,
             },
             cookie_key: cookie_key?,
+            clients,
             vault: vault?,
             key_custody,
         })

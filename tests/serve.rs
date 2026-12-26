@@ -1,18 +1,29 @@
 //! `kynes serve`, run as an operator runs it: from the server configuration, and failing with a clear message when the configuration, the state directory, the cookie key or OpenBao is unusable. OpenBao is a stand-in on a Unix socket that answers the start-up check.
 
+#[path = "support/oidc.rs"]
+mod oidc;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
+use std::time::{Duration, Instant};
 
+use kynes::config::secret::{Secret, SecretSource, SecretString};
+use kynes::server::auth::Sessions;
+use kynes::token::PrivateKey;
+use reqwest::Url;
 use tempfile::TempDir;
+use time::OffsetDateTime;
 
 const COOKIE_KEY: &str = "a-cookie-key-for-the-tests-of-at-least-32-bytes";
 
-/// A stand-in OpenBao on a Unix socket that answers each request with `status` and an empty JSON object.
-fn stand_in_openbao(path: &Path, status: &'static str) {
+/// A stand-in OpenBao on a Unix socket that answers each request, by its first line, with the status and the body `answer` gives.
+fn stand_in_openbao(path: &Path, answer: impl Fn(&str) -> (&'static str, String) + Send + 'static) {
     let listener = UnixListener::bind(path).unwrap();
     thread::spawn(move || {
         for stream in listener.incoming() {
@@ -25,8 +36,11 @@ fn stand_in_openbao(path: &Path, status: &'static str) {
                     Ok(read) => request.extend_from_slice(&buffer[..read]),
                 }
             }
-            let response =
-                format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
+            let (status, body) = answer(String::from_utf8_lossy(&request).lines().next().unwrap_or_default());
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
             let _ = stream.write_all(response.as_bytes());
         }
     });
@@ -38,9 +52,14 @@ struct Setup {
 }
 
 impl Setup {
+    /// With an OpenBao that answers everything with `openbao_status` and an empty object.
     fn new(openbao_status: &'static str) -> Setup {
+        Setup::with_openbao(move |_| (openbao_status, "{}".to_owned()))
+    }
+
+    fn with_openbao(answer: impl Fn(&str) -> (&'static str, String) + Send + 'static) -> Setup {
         let setup = Setup { dir: tempfile::tempdir().unwrap() };
-        stand_in_openbao(&setup.path("openbao.sock"), openbao_status);
+        stand_in_openbao(&setup.path("openbao.sock"), answer);
         setup.configure(&[]);
         setup
     }
@@ -104,6 +123,12 @@ impl Running {
 
     /// The status line and body of `GET path`, optionally carrying extra request headers.
     fn get_with_headers(&self, path: &str, headers: &[(&str, &str)]) -> (String, String) {
+        let (head, body) = self.head_and_body(path, headers);
+        (head.lines().next().unwrap().to_owned(), body)
+    }
+
+    /// The status line with the headers, and the body, of `GET path`.
+    fn head_and_body(&self, path: &str, headers: &[(&str, &str)]) -> (String, String) {
         let mut stream = TcpStream::connect(&self.address).unwrap();
         write!(stream, "GET {path} HTTP/1.0\r\nHost: {}\r\n", self.address).unwrap();
         for (name, value) in headers {
@@ -113,7 +138,21 @@ impl Running {
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         let (head, body) = response.split_once("\r\n\r\n").unwrap();
-        (head.lines().next().unwrap().to_owned(), body.to_owned())
+        (head.to_owned(), body.to_owned())
+    }
+
+    /// Sends `body` to `path` as the operator with this session cookie does, and returns the status line and the body, or `None` when the service ends first.
+    fn post(&self, path: &str, cookie: &str, body: &str) -> Option<(String, String)> {
+        let mut stream = TcpStream::connect(&self.address).ok()?;
+        let head = format!(
+            "POST {path} HTTP/1.0\r\nHost: {}\r\nOrigin: http://kynes.test\r\nCookie: {cookie}\r\nKynes-Operator: alice",
+            self.address
+        );
+        write!(stream, "{head}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).ok()?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response).ok()?;
+        let (head, body) = response.split_once("\r\n\r\n")?;
+        Some((head.lines().next()?.to_owned(), body.to_owned()))
     }
 
     /// The status line and body of `GET path`.
@@ -159,9 +198,18 @@ fn the_service_starts_from_the_server_configuration_and_serves_the_interface_and
 
 #[test]
 fn the_service_stops_cleanly_when_terminated() {
+    assert_stops_cleanly("-TERM");
+}
+
+#[test]
+fn the_service_stops_cleanly_when_interrupted() {
+    assert_stops_cleanly("-INT");
+}
+
+fn assert_stops_cleanly(signal: &str) {
     let setup = Setup::new("200 OK");
     let mut service = Running::start(&setup);
-    let terminated = Command::new("kill").args(["-TERM", &service.child.id().to_string()]).status().unwrap();
+    let terminated = Command::new("kill").args([signal, &service.child.id().to_string()]).status().unwrap();
     assert!(terminated.success());
     let status = service.child.wait().unwrap();
     assert!(status.success(), "{status}");
@@ -214,6 +262,286 @@ fn a_cookie_key_that_is_too_short_exits_1_and_says_so() {
     let (output, stderr) = setup.fails();
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.starts_with("error: the cookie key is not usable: it is 9 bytes long, and at least 32 are needed"), "{stderr}");
+}
+
+#[test]
+fn the_service_accepts_the_agents_of_its_clients_and_no_log_line_holds_a_secret() {
+    const SECRET: &str = "the-workspace-secret-of-at-least-32-characters";
+    const WRONG: &str = "another-secret-that-has-at-least-32-characters";
+    let setup = Setup::new("200 OK");
+    std::fs::write(setup.path("workspace.secret"), format!("{SECRET}\n")).unwrap();
+    let clients = "clients: { workspace: { file: workspace.secret }, broken: { file: missing.secret } }\ncookie-key:";
+    setup.configure(&[("cookie-key:", clients)]);
+    let service = Running::start(&setup);
+    let url = format!("http://{}", service.address);
+    let request = |name: &str, secret: &str| {
+        let credentials = format!("{url}: {{ name: {name}, secret: {{ value: {secret} }} }}\n");
+        std::fs::write(setup.path("credentials.yml"), credentials).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_kynes"))
+            .env_clear()
+            .env("HOME", setup.dir.path())
+            .current_dir(setup.dir.path())
+            .args(["request", "--as", "other:x", "--label", "demo", "--service-url", &url, "--credentials", "credentials.yml"])
+            .args(["--wait", "--timeout", "1s"])
+            .output()
+            .unwrap();
+        (output.status.code(), String::from_utf8(output.stderr).unwrap())
+    };
+    let (code, stderr) = request("workspace", SECRET);
+    assert_eq!(code, Some(5), "nobody decides it: {stderr}");
+    for (name, secret) in [("workspace", WRONG), ("unknown", SECRET)] {
+        let (code, stderr) = request(name, secret);
+        assert_eq!(code, Some(2), "{name}: {stderr}");
+    }
+    let (code, stderr) = request("broken", SECRET);
+    assert_eq!(code, Some(3), "{stderr}");
+    assert!(stderr.contains("The client's secret could not be read."), "{stderr}");
+    assert!(!stderr.contains("missing.secret"), "{stderr}");
+
+    let log = service.stop_and_read_stderr();
+    assert!(log.contains("error: 503 client-secret-unavailable: the secret of client broken") && log.contains("missing.secret"), "{log}");
+    assert!(!log.contains(SECRET) && !log.contains(WRONG), "{log}");
+}
+
+/// The service and the command are both processes here, so that a kill is one.
+#[test]
+fn a_waiting_command_outlasts_a_killed_and_a_stopped_service_and_no_log_line_holds_what_it_collects() {
+    const SECRET: &str = "the-workspace-secret-of-at-least-32-characters";
+    let key = PrivateKey::new();
+    // OpenBao does not hand out the key for a signature while `stalls` is set, and says when it was asked.
+    let stalls = Arc::new(AtomicBool::new(false));
+    let (asked, was_asked) = mpsc::channel();
+    let setup = Setup::with_openbao({
+        let (key, stalls) = (key.to_prefixed_string(), stalls.clone());
+        move |request| match request.contains("/operators/alice") {
+            true if stalls.swap(false, Ordering::SeqCst) => {
+                asked.send(()).unwrap();
+                thread::sleep(Duration::from_secs(3));
+                ("503 Service Unavailable", "{}".to_owned())
+            }
+            true => ("200 OK", serde_json::json!({ "data": { "data": { "private-key": key.as_str() } } }).to_string()),
+            false => ("200 OK", "{}".to_owned()),
+        }
+    });
+    let clients = ("cookie-key:", format!("clients: {{ workspace: {{ value: {SECRET} }} }}\ncookie-key:"));
+    setup.configure(&[(clients.0, &clients.1)]);
+    let service = Running::start(&setup);
+    // It comes back at the same address.
+    let address = service.address.clone();
+    let url = format!("http://{address}");
+    setup.configure(&[(clients.0, &clients.1), ("127.0.0.1:0", &address)]);
+    std::fs::write(setup.path("credentials.yml"), format!("{url}: {{ name: workspace, secret: {{ value: {SECRET} }} }}\n")).unwrap();
+    let session = Sessions::new(
+        Secret { source: SecretSource::Value(SecretString::new(COOKIE_KEY.to_owned())), dir: Default::default() },
+        &Url::parse("http://kynes.test").unwrap(),
+    );
+    let cookie = tokio::runtime::Runtime::new().unwrap().block_on(session.start("alice", OffsetDateTime::now_utc())).unwrap();
+    let cookie = cookie.to_str().unwrap().split(';').next().unwrap();
+    assert_eq!(service.post("/api/key", cookie, "").unwrap().0, "HTTP/1.0 201 Created");
+
+    let kynes = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kynes"));
+        command.env_clear().env("HOME", setup.dir.path()).current_dir(setup.dir.path()).args(args).args(["--service-url", &url]);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        command
+    };
+    let request = [
+        "request",
+        "--as",
+        "other:x",
+        "--label",
+        "demo",
+        "--directive",
+        "Be careful",
+        "--wait",
+        "--json",
+        "--credentials",
+        "credentials.yml",
+    ];
+    // Starts a request and returns once it is stored, with its id and the content to approve.
+    let start = || {
+        let mut child = kynes(&request).spawn().unwrap();
+        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let mut lines = [String::new(), String::new()];
+        for line in &mut lines {
+            stderr.read_line(line).unwrap();
+        }
+        assert!(lines[1].contains("An operator reviews it at"), "{lines:?}");
+        let id = lines[0].split([' ', ':']).nth(1).unwrap().to_owned();
+        (child, stderr, id)
+    };
+    let approval = r#"{"label":"demo","subject":{"kind":"other","id":"x"},"directives":["Be careful"]}"#;
+
+    // Killed while it signs. The command that waits hears of it from the service that is started next.
+    let (child, mut stderr, id) = start();
+    stalls.store(true, Ordering::SeqCst);
+    let mut service = thread::scope(|scope| {
+        let approving = scope.spawn(|| service.post(&format!("/api/requests/{id}/approve"), cookie, approval));
+        was_asked.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(Command::new("kill").args(["-KILL", &service.child.id().to_string()]).status().unwrap().success());
+        assert_eq!(approving.join().unwrap(), None);
+        Running::start(&setup)
+    });
+    let output = child.wait_with_output().unwrap();
+    let mut said = String::new();
+    stderr.read_to_string(&mut said).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.contains("the service stopped while it was signing the token"), "{said}");
+    assert!(String::from_utf8(output.stdout).unwrap().contains(r#""status":"interrupted""#));
+
+    // Stopped while the command waits: it does not keep the service from stopping.
+    let (child, _stderr, id) = start();
+    thread::sleep(Duration::from_millis(300));
+    let started = Instant::now();
+    let mut log = String::new();
+    assert!(Command::new("kill").args(["-TERM", &service.child.id().to_string()]).status().unwrap().success());
+    assert!(service.child.wait().unwrap().success());
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    service.stderr.take().unwrap().read_to_string(&mut log).unwrap();
+    let service = Running::start(&setup);
+    assert_eq!(service.post(&format!("/api/requests/{id}/approve"), cookie, approval).unwrap().0, "HTTP/1.0 201 Created");
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let outcome: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let token_file = outcome["token-file"].as_str().unwrap();
+    let verified = kynes(&["verify", "--as", "other:x", "--token-file", token_file]).output().unwrap();
+    assert_eq!(verified.status.code(), Some(0), "{}", String::from_utf8_lossy(&verified.stdout));
+
+    log.push_str(&service.stop_and_read_stderr());
+    let token = std::fs::read_to_string(token_file).unwrap();
+    let pickup_secret = std::fs::read_to_string(Path::new(token_file).with_file_name("pickup-secret")).unwrap();
+    for secret in [SECRET, token.trim(), &pickup_secret] {
+        assert!(!log.contains(secret), "{log}");
+    }
+}
+
+/// A voucher that is approved, refused in each way, fails to be signed and fails to be stored, so that everything the service writes about one is written.
+#[test]
+fn no_log_line_and_no_file_of_the_service_holds_a_voucher() {
+    const SECRET: &str = "the-workspace-secret-of-at-least-32-characters";
+    let key = PrivateKey::new().to_prefixed_string();
+    let down = Arc::new(AtomicBool::new(false));
+    let setup = Setup::with_openbao({
+        let down = down.clone();
+        move |request| match request.contains("/operators/alice") {
+            true if down.load(Ordering::SeqCst) => ("503 Service Unavailable", "{}".to_owned()),
+            true => ("200 OK", serde_json::json!({ "data": { "data": { "private-key": key.as_str() } } }).to_string()),
+            false => ("200 OK", "{}".to_owned()),
+        }
+    });
+    setup.configure(&[("cookie-key:", &format!("clients: {{ workspace: {{ value: {SECRET} }} }}\ncookie-key:"))]);
+    let service = Running::start(&setup);
+    let url = format!("http://{}", service.address);
+    std::fs::write(setup.path("credentials.yml"), format!("{url}: {{ name: workspace, secret: {{ value: {SECRET} }} }}\n")).unwrap();
+    let session = Sessions::new(
+        Secret { source: SecretSource::Value(SecretString::new(COOKIE_KEY.to_owned())), dir: Default::default() },
+        &Url::parse("http://kynes.test").unwrap(),
+    );
+    let cookie = tokio::runtime::Runtime::new().unwrap().block_on(session.start("alice", OffsetDateTime::now_utc())).unwrap();
+    let cookie = cookie.to_str().unwrap().split(';').next().unwrap();
+    assert_eq!(service.post("/api/key", cookie, "").unwrap().0, "HTTP/1.0 201 Created");
+    let terms = r#"{"label":"demo","grants":[{"name":"merge","value":"x","delegable":false}],"limits":{"max-tokens":3}}"#;
+    let (status, created) = service.post("/api/vouchers", cookie, terms).unwrap();
+    assert_eq!(status, "HTTP/1.0 201 Created", "{created}");
+    let created: serde_json::Value = serde_json::from_str(&created).unwrap();
+    let voucher = created["text"].as_str().unwrap();
+
+    let presents = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_kynes"))
+            .env_clear()
+            .envs([("HOME", setup.path("home").to_str().unwrap()), ("KYNES_VOUCHER", voucher)])
+            .current_dir(setup.dir.path())
+            .args(["request", "--as", "other:x", "--service-url", &url, "--credentials", "credentials.yml", "--wait", "--timeout", "2s"])
+            .args(args)
+            .output()
+            .unwrap();
+        (output.status.code(), String::from_utf8(output.stderr).unwrap())
+    };
+    let database = |sql: &str| rusqlite::Connection::open(setup.path("state/kynes.db")).unwrap().execute_batch(sql).unwrap();
+    let fail = |what: &str| database(&format!("CREATE TRIGGER fail BEFORE {what} BEGIN SELECT RAISE(ABORT, 'disk full'); END;"));
+    let expect = |args: &[&str], code: i32, says: &str| {
+        let (ended, stderr) = presents(args);
+        assert_eq!(ended, Some(code), "{stderr}");
+        assert!(stderr.contains(says), "{stderr}");
+    };
+    expect(&[], 0, "Request ");
+    expect(&["--grant", "merge=y"], 1, "rejected (grants[0])");
+    down.store(true, Ordering::SeqCst);
+    expect(&[], 3, "The key store could not be reached");
+    down.store(false, Ordering::SeqCst);
+    for (what, says) in [("INSERT ON requests", "database could not be reached"), ("INSERT ON tokens", "signed and could not be stored")] {
+        fail(what);
+        expect(&[], 3, says);
+        database("DROP TRIGGER fail;");
+    }
+    // In places where it does not belong.
+    let label = format!(r#"{{"label":"{voucher}","subject":{{"kind":"other","id":"x"}}}}"#);
+    for (path, body) in [("/api/tokens", label.as_str()), (&format!("/api/tokens/{voucher}/revoke"), "{}"), ("/api/key", &label)] {
+        let (status, answer) = service.post(path, cookie, body).unwrap();
+        assert!(status.starts_with("HTTP/1.0 4") && !answer.contains(voucher), "{path}: {status} {answer}");
+    }
+    for path in [format!("/api/public/operators/{voucher}"), format!("/api/tokens?state={voucher}"), format!("/vouchers/{voucher}")] {
+        assert!(!service.get_with_headers(&path, &[("Cookie", cookie)]).1.contains(voucher), "{path}");
+    }
+    let cancel = format!("/api/vouchers/{}/cancel", created["voucher"]["id"].as_str().unwrap());
+    assert_eq!(service.post(&cancel, cookie, r#"{"revoke-tokens":true}"#).unwrap().0, "HTTP/1.0 200 OK");
+    expect(&[], 1, "rejected (voucher-cancelled)");
+
+    let secret = voucher.strip_prefix("kynes-voucher.").unwrap();
+    let files: Vec<PathBuf> = std::fs::read_dir(setup.path("state")).unwrap().map(|entry| entry.unwrap().path()).collect();
+    assert!(files.contains(&setup.path("state/kynes.db")));
+    for file in files {
+        assert!(!String::from_utf8_lossy(&std::fs::read(&file).unwrap()).contains(secret), "{}", file.display());
+    }
+    let log = service.stop_and_read_stderr();
+    for written in ["503 custody-unavailable", "503 storage-unavailable", "503 token-not-stored"] {
+        assert!(log.contains(written), "{log}");
+    }
+    assert!(!log.contains(secret), "{log}");
+}
+
+/// What a sign-in provider sends is logged when it refuses, and so is a claim that is no handle.
+#[test]
+fn no_log_line_holds_a_voucher_that_the_sign_in_provider_sends() {
+    const SECRET: &str = "Ab3-_Ab3-_Ab3-_Ab3-_Ab3-_Ab3-_Ab3-_Ab3-_Ab3";
+    let voucher = format!("kynes-voucher.{SECRET}");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let provider = runtime.block_on(oidc::StandIn::start(([127, 0, 0, 1], 0).into(), oidc::Options::default())).unwrap();
+    provider.set_user(oidc::User::operator(&voucher));
+    let setup = Setup::new("200 OK");
+    let secret = oidc::Options::default().client_secret;
+    setup.configure(&[("https://id.example.com", provider.issuer()), ("{ value: client-secret }", &format!("{{ value: {secret} }}"))]);
+    let service = Running::start(&setup);
+    let header = |head: &str, name: &str| {
+        let found = head.lines().find_map(|line| line.to_lowercase().starts_with(name).then(|| line[name.len()..].trim().to_owned()));
+        found.unwrap_or_else(|| panic!("no {name} in {head}"))
+    };
+    // Starts a sign-in as a browser does, and returns its cookie and where the provider is.
+    let start = || {
+        let (head, _) = service.head_and_body("/auth/login", &[]);
+        let cookie = header(&head, "set-cookie:").split(';').next().unwrap().to_owned();
+        (cookie, Url::parse(&header(&head, "location:")).unwrap())
+    };
+    let back = |cookie: &str, query: &str| {
+        let (head, _) = service.head_and_body(&format!("/auth/callback?{query}"), &[("Cookie", cookie)]);
+        assert!(header(&head, "location:").starts_with("/sign-in?refused="), "{head}");
+        assert!(!head.contains(SECRET), "{head}");
+    };
+    let (cookie, authorize) = start();
+    let state = authorize.query_pairs().find(|(name, _)| name == "state").unwrap().1.into_owned();
+    back(&cookie, &format!("error=denied+for+{voucher}&state={state}"));
+
+    let (cookie, authorize) = start();
+    kynes::config::vault::ensure_tls_provider();
+    let browser = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let answer = runtime.block_on(browser.get(authorize).send()).unwrap();
+    let callback = Url::parse(answer.headers()["location"].to_str().unwrap()).unwrap();
+    back(&cookie, callback.query().unwrap());
+
+    let log = service.stop_and_read_stderr();
+    assert!(log.contains(r#"the provider did not authorize: "denied for kynes-voucher.<redacted>""#), "{log}");
+    assert!(log.contains(r#"is "kynes-voucher.<redacted>", which is not a valid handle"#), "{log}");
+    assert!(!log.contains(SECRET), "{log}");
 }
 
 #[test]

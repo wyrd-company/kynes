@@ -5,7 +5,7 @@ let firstPage = true;
 /**
  * A view's heading. It names the page in the title, and after a navigation it takes the focus so a screen reader announces the new view.
  */
-export function PageHeading({ title, children }: { title: string; children?: ReactNode }) {
+export function PageHeading({ title, label, children }: { title: string; label?: ReactNode; children?: ReactNode }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     document.title = `${title} · Kynes`;
@@ -14,8 +14,12 @@ export function PageHeading({ title, children }: { title: string; children?: Rea
   }, [title]);
   return (
     <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-      <h1 ref={heading} tabIndex={-1} className="text-2xl font-semibold tracking-tight outline-none">
-        {title}
+      <h1
+        ref={heading}
+        tabIndex={-1}
+        className="min-w-0 text-2xl font-semibold tracking-tight wrap-anywhere outline-none"
+      >
+        {label ?? title}
       </h1>
       {children}
     </div>

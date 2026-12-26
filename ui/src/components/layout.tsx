@@ -1,17 +1,21 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, Outlet, useNavigate } from "@tanstack/react-router";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { Link, Outlet } from "@tanstack/react-router";
 import { ExternalLinkIcon, LogOutIcon } from "lucide-react";
 import { toast } from "sonner";
 import { KynesMark, REPORT_ISSUE_URL } from "@/components/kynes-mark";
+import { LinkedTemplateDrafts } from "@/components/save-as-template";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { describeError, signOutRequest } from "@/lib/api";
-import { tokenRequestsQuery, useMe } from "@/lib/queries";
+import { requestsQuery, useMe } from "@/lib/queries";
+import { signedOut } from "@/lib/session";
 
 const NAV = [
   { to: "/tokens", label: "Tokens", exact: true },
   { to: "/requests", label: "Requests", exact: false },
   { to: "/tokens/new", label: "New token", exact: true },
+  { to: "/vouchers", label: "Vouchers", exact: false },
+  { to: "/templates", label: "Templates", exact: false },
   { to: "/key", label: "Key", exact: true },
   { to: "/settings", label: "Settings", exact: true },
 ] as const;
@@ -19,16 +23,11 @@ const NAV = [
 /** The frame of every view for a signed-in operator: where they are, who they are, and the way out. */
 export function AppLayout() {
   const me = useMe();
-  const pendingRequests = useQuery(tokenRequestsQuery("pending"));
-  const pendingCount = pendingRequests.data?.length ?? 0;
-  const queryClient = useQueryClient();
-  const navigate = useNavigate();
+  const waitingRequests = useQuery(requestsQuery("pending"));
+  const waitingCount = waitingRequests.data?.length ?? 0;
   const signOut = useMutation({
     mutationFn: signOutRequest,
-    onSuccess: async () => {
-      queryClient.clear();
-      await navigate({ to: "/sign-in" });
-    },
+    onSuccess: signedOut,
     onError: (error) => toast.error(`Signing out failed. ${describeError(error)}`, { duration: Infinity }),
   });
 
@@ -52,13 +51,15 @@ export function AppLayout() {
                 <li key={item.to}>
                   <Link
                     to={item.to}
-                    activeOptions={{ exact: item.exact }}
-                    className="text-muted-foreground hover:bg-accent hover:text-accent-foreground aria-[current=page]:text-foreground aria-[current=page]:bg-accent inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-sm font-medium aria-[current=page]:font-semibold aria-[current=page]:underline aria-[current=page]:decoration-2 aria-[current=page]:underline-offset-[6px]"
+                    activeOptions={{ exact: item.exact, includeSearch: false }}
+                    className="group text-muted-foreground hover:bg-accent hover:text-accent-foreground aria-[current=page]:text-foreground aria-[current=page]:bg-accent inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-sm font-medium aria-[current=page]:font-semibold"
                   >
-                    {item.label}
-                    {item.to === "/requests" && pendingCount > 0 && (
-                      <Badge variant="info" aria-label={`${pendingCount} pending`}>
-                        {pendingCount}
+                    <span className="group-aria-[current=page]:underline group-aria-[current=page]:decoration-2 group-aria-[current=page]:underline-offset-[6px]">
+                      {item.label}
+                    </span>
+                    {item.to === "/requests" && waitingCount > 0 && (
+                      <Badge variant="info" aria-label={`${waitingCount} waiting for you`}>
+                        {waitingCount}
                       </Badge>
                     )}
                   </Link>
@@ -80,7 +81,9 @@ export function AppLayout() {
         </div>
       </header>
       <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">
-        <Outlet />
+        <LinkedTemplateDrafts key={me.data?.operator}>
+          <Outlet />
+        </LinkedTemplateDrafts>
       </main>
       <footer className="border-t">
         <div className="mx-auto flex max-w-6xl items-center justify-end px-4 py-1.5 sm:px-6">

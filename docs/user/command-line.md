@@ -8,7 +8,7 @@ order: 20
 
 `kynes` is one binary: the command line that verifies and delegates tokens, and the service. Every command prints the same options, examples and exit codes with `--help`.
 
-No command takes a token as an argument: `kynes verify` and `kynes attenuate` read it from the `KYNES_TOKEN` environment variable, `--token-file` or `--token-stdin`, and a flag wins over the variable. Each setting of the [configuration](configuration.md) also has a flag, listed under the commands that read it.
+No command takes a token as an argument: `kynes verify` and `kynes attenuate` read it from the `KYNES_TOKEN` environment variable, `--token-file` or `--token-stdin`, and a flag wins over the variable. Nor does one take a voucher: `kynes request` reads it from `KYNES_VOUCHER`, `--voucher-file` or `--voucher-stdin` in the same way. Each setting of the [configuration](configuration.md) also has a flag, listed under the commands that read it.
 
 ## Global options
 
@@ -101,26 +101,33 @@ new_token=$(KYNES_TOKEN="$token" kynes attenuate --to t3-thread:9a2e --keep merg
 
 ## `kynes request`
 
-Submit a token request to the Kynes service for an operator to review.
+Submit a token request to the Kynes service for an operator to review, and with --wait collect the token. With a voucher it is approved at once, and the token is collected.
 
 ### Options
 
 | Flag | Value | Description | Environment |
 |---|---|---|---|
-| `--label` | string | Short name for the requested token explaining what it is for (at most 200 characters) Required. |  |
+| `--voucher-file` | path | Present the voucher in this file, which approves the request at once. Without this flag or --voucher-stdin, the one in KYNES_VOUCHER is presented, if any. Not with `--voucher-stdin`. | `KYNES_VOUCHER` |
+| `--voucher-stdin` |  | Present the voucher on standard input, which approves the request at once. Without this flag or --voucher-file, the one in KYNES_VOUCHER is presented, if any. | `KYNES_VOUCHER` |
+| `--label` | string | Short name for the requested token explaining what it is for (at most 200 characters). Required without a template or a voucher, and an error with a voucher, which states it. |  |
+| `--template` | string | Start from a team template (NAME) or a personal template (OPERATOR/NAME). An error with a voucher, which has terms of its own. |  |
 | `--as` | string | Subject identity to request the token for, written &lt;kind&gt;:&lt;id&gt;, in place of the one detected from the environment. | `T3CODE_THREAD_ID`, `DAG_NAME`, `DAG_RUN_ID` |
 | `--operator-choice` |  | Ask for the operator choice grant (`operator=<handle>`) |  |
 | `--operator-choice-delegable` |  | Ask for the operator choice grant (`operator=<handle>`) as delegable; implies --operator-choice. |  |
-| `--grant` | string | Ask for a non-delegable grant, written &lt;name&gt;=&lt;value&gt;. May repeat. |  |
+| `--grant` | string | Ask for a non-delegable grant, written &lt;name&gt;=&lt;value&gt;. May repeat. With a voucher, the token holds what the grant and operator choice flags name and nothing else, or without any of them all that the voucher does. |  |
 | `--delegable-grant` | string | Ask for a delegable grant, written &lt;name&gt;=&lt;value&gt;. May repeat. |  |
-| `--directive` | string | Suggest a directive that binds every holder. May repeat. |  |
-| `--ttl` | duration | Request an expiry this long from now, such as 90m, 2h or 1d. Not with `--expires-at`. |  |
-| `--expires-at` | string | Request an expiry at this RFC 3339 timestamp, such as 2026-12-25T08:00:00Z. Not with `--ttl`. |  |
-| `--json` |  | Print the submitted request as one JSON object. |  |
+| `--no-grants` |  | Ask for a token with none of the voucher's grants. Needs a voucher. Not with `--grant` or `--delegable-grant` or `--operator-choice` or `--operator-choice-delegable`. |  |
+| `--directive` | string | Suggest a directive that binds every holder. May repeat. An error with a voucher, which states its own. |  |
+| `--ttl` | duration | Request a token that lasts this long, counted from when it is signed, such as 90m, 2h or 1d. With a voucher, no longer than its tokens last. Not with `--expires-at`. |  |
+| `--expires-at` | string | Request an expiry at this RFC 3339 timestamp, such as 2026-12-25T08:00:00Z. With a voucher, no later than its tokens expire. Not with `--ttl`. |  |
+| `--wait` |  | Wait until the request is decided, then collect the result. |  |
+| `--timeout` | duration | Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait. |  |
+| `--json` |  | Print the outcome as one JSON object. |  |
 | `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
 | `--service-url` | url | The URL of the Kynes service that publishes operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS. | `KYNES_CREDENTIALS` |
 
 ### Output
 
@@ -130,16 +137,195 @@ Text by default; json with `--json`.
 
 | Code | Meaning |
 |---|---|
-| `0` | The token request was submitted; its id and review URL are on standard output. |
-| `1` | The service refused the token request; the field and reason are on standard error. |
-| `2` | The command line or the configuration is wrong, --offline was set, or no unambiguous subject identity was detected or given. |
-| `3` | The service could not be reached or failed to accept the request. |
+| `0` | The request is stored; with --wait or a voucher, the token was collected and its file is named in the output. |
+| `1` | The service refused the request or its voucher, an operator denied the request or cancelled the voucher, or the service stopped while it was signing the token; with --wait or a voucher also when the token has already expired or been revoked, or the service no longer knows the request. Standard error says which. |
+| `2` | The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the voucher cannot be read or is given with a flag it rules out, the state directory cannot be used, or the client's credentials are missing, cannot be read or were refused. When they were refused, kynes collect resumes. |
+| `3` | The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown. Once the request id is printed, kynes collect resumes. |
+| `5` | With --wait: --timeout ended the command before the token was collected; kynes collect resumes. |
 
 ### Examples
 
 ```sh
+kynes request --template release --grant merge=wyrd-company/kynes --wait
 kynes request --label "Kynes 0.2.0 release" --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h
 kynes request --label "Review PR" --as t3-thread:4f1c --grant merge=wyrd-company/kynes --json
+kynes request --label "Review PR" --grant merge=wyrd-company/kynes --ttl 2h --wait --timeout 10m
+KYNES_VOUCHER="$voucher" kynes request
+kynes request --voucher-file voucher.txt --as t3-thread:4f1c --grant merge=wyrd-company/kynes --ttl 2h
+```
+
+## `kynes request-template`
+
+Propose a new template or a revision of a team template for an operator to review.
+
+### Options
+
+| Flag | Value | Description | Environment |
+|---|---|---|---|
+| `--file` | path | The proposed template as one JSON object. Use - to read from standard input. Required. |  |
+| `--scope` | one of `personal`, `team` | Scope for a new template. Defaults to team. Omit for a revision. |  |
+| `--as` | string | Who says they are asking, written &lt;kind&gt;:&lt;id&gt;. Defaults to the detected identity. | `T3CODE_THREAD_ID`, `DAG_NAME`, `DAG_RUN_ID` |
+| `--wait` |  | Wait until the request is decided, then collect the result. |  |
+| `--timeout` | duration | Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait. |  |
+| `--json` |  | Print the outcome as one JSON object. |  |
+| `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
+| `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
+| `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
+| `--service-url` | url | The URL of the Kynes service that publishes operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS. | `KYNES_CREDENTIALS` |
+
+### Output
+
+Text by default; json with `--json`.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | The proposal is stored; with --wait, the approval result was collected. |
+| `1` | The service refused the proposal, an operator denied it, or the service no longer knows the request. |
+| `2` | The command line, template file, identity, credentials, configuration or state directory cannot be used. |
+| `3` | The service could not be reached or its answer could not be used. Once the request id is printed, kynes collect resumes. |
+| `5` | With --wait: --timeout ended the command before the approval result was collected; kynes collect resumes. |
+
+### Examples
+
+```sh
+kynes templates release --json > release.json
+kynes request-template --file release.json --wait
+```
+
+## `kynes request-voucher`
+
+Propose a voucher for an operator to review, and with --wait collect it on the approved terms.
+
+### Options
+
+| Flag | Value | Description | Environment |
+|---|---|---|---|
+| `--template` | string | Start from a team template (NAME) or a personal template (OPERATOR/NAME) |  |
+| `--label` | string | Explain what the voucher is for, in at most 200 characters. Required without a template. |  |
+| `--as` | string | State who is asking as &lt;kind&gt;:&lt;id&gt;. Defaults to the detected holder identity. |  |
+| `--operator-choice` |  | Ask for the operator choice grant in each token. |  |
+| `--operator-choice-delegable` |  | Ask for the operator choice grant as delegable in each token. |  |
+| `--grant` | string | Ask for a non-delegable grant in each token. May repeat. |  |
+| `--delegable-grant` | string | Ask for a delegable grant in each token. May repeat. |  |
+| `--directive` | string | Suggest a directive that binds every holder. May repeat. |  |
+| `--ttl` | duration | Ask for each token to last this long from signing, such as 90m, 2h or 1d. |  |
+| `--valid-for` | duration | Ask to use the voucher for this long from approval, such as 8h. Not with `--valid-until`. |  |
+| `--valid-until` | string | Ask to use the voucher until this RFC 3339 timestamp. |  |
+| `--max-tokens` | string | Ask for at most this many tokens. |  |
+| `--wait` |  | Wait until the request is decided, then collect the result. |  |
+| `--timeout` | duration | Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait. |  |
+| `--json` |  | Print the outcome as one JSON object. |  |
+| `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
+| `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
+| `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
+| `--service-url` | url | The URL of the Kynes service that publishes operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS. | `KYNES_CREDENTIALS` |
+
+### Output
+
+Text by default; json with `--json`.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | The request is stored; with --wait, the voucher was collected and its file, terms and limits are in the output. |
+| `1` | The service refused the request, an operator denied it, the voucher expired or was cancelled, or the service no longer knows the request. Standard error says which. |
+| `2` | The command line, requester identity, configuration, state directory or client credentials could not be used, or offline mode is in effect. |
+| `3` | The service could not be reached or did not give a usable answer. Once the request id is printed, kynes collect resumes. |
+| `5` | With --wait: --timeout ended the command before the voucher was collected; kynes collect resumes. |
+
+### Examples
+
+```sh
+kynes request-voucher --template release --grant merge=wyrd-company/kynes --max-tokens 5 --valid-for 8h --wait
+```
+
+## `kynes collect`
+
+Collect the result of a request submitted from this machine, as often as needed while it is available.
+
+### Arguments
+
+| Argument | Description |
+|---|---|
+| `<ID>` | The request's id, as `kynes request` printed it. |
+
+### Options
+
+| Flag | Value | Description | Environment |
+|---|---|---|---|
+| `--wait` |  | Wait until the request is decided, then collect the result. |  |
+| `--timeout` | duration | Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait. |  |
+| `--json` |  | Print the outcome as one JSON object. |  |
+| `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
+| `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
+| `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
+| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS. | `KYNES_CREDENTIALS` |
+
+### Output
+
+Text by default; json with `--json`.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | The result was collected; for a token or voucher its file is named in the output. |
+| `1` | There is no result to collect: an operator denied the request or cancelled its voucher, the service stopped while it was signing the token, the token has expired or been revoked, the voucher has expired, or the service refused or does not know the request. Standard error says which. |
+| `2` | The command line or the configuration is wrong, offline mode is in effect, the state directory does not hold the request or cannot be used, or the client's credentials are missing, cannot be read or were refused. |
+| `3` | The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown; run the command again. |
+| `5` | The request is not decided yet, or --timeout ended the command before the result was collected; run the command again. |
+
+### Examples
+
+```sh
+kynes collect 0123456789abcdef0123456789abcdef --wait --timeout 10m
+kynes collect 0123456789abcdef0123456789abcdef --json
+```
+
+## `kynes templates`
+
+List the team's templates, or show one by name.
+
+### Arguments
+
+| Argument | Description |
+|---|---|
+| `<NAME>` | Print only the team template with this name. |
+
+### Options
+
+| Flag | Value | Description | Environment |
+|---|---|---|---|
+| `--json` |  | Print the team's templates as a JSON array, or one named template as a JSON object. |  |
+| `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
+| `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
+| `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
+| `--service-url` | url | The URL of the Kynes service that publishes operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS. | `KYNES_CREDENTIALS` |
+
+### Output
+
+Text by default; json with `--json`.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | The team's templates, or the one named, are on standard output. |
+| `1` | No team template has that name. |
+| `2` | The command line or configuration is wrong, offline mode is in effect, or the client's credentials are missing, cannot be read or were refused. |
+| `3` | The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown. |
+
+### Examples
+
+```sh
+kynes templates
+kynes templates release --json
 ```
 
 ## `kynes whoami`
@@ -289,6 +475,7 @@ Check the configuration: each file, environment variable and flag on its own, th
 |---|---|---|---|
 | `--mode` | one of `client`, `server` | Whose configuration: the command-line client's or the service's. Required. |  |
 | `--config`, `-c` | path | Read this file in place of the default locations. Also `KYNES_CONFIG`. | `KYNES_CONFIG` |
+| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also `KYNES_CREDENTIALS`. | `KYNES_CREDENTIALS` |
 | `--json` |  | Print the result as one JSON object. |  |
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
@@ -360,6 +547,7 @@ Print the merged configuration and where each value came from. Never prints a se
 |---|---|---|---|
 | `--mode` | one of `client`, `server` | Whose configuration: the command-line client's or the service's. Required. |  |
 | `--config`, `-c` | path | Read this file in place of the default locations. Also `KYNES_CONFIG`. | `KYNES_CONFIG` |
+| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also `KYNES_CREDENTIALS`. | `KYNES_CREDENTIALS` |
 | `--json` |  | Print the result as one JSON object. |  |
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |

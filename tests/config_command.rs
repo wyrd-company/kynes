@@ -118,6 +118,38 @@ fn show_prints_each_value_s_source_and_never_a_secret() {
 }
 
 #[test]
+fn the_client_s_credentials_are_checked_and_shown_with_its_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    write("client.yml", "service-url: https://kynes.example.com\n");
+    write("own.yml", "https://kynes.example.com:\n  name: my-workspace\n  secret: { value: hunter2-client-secret }\n");
+    let run = |args: &[&str]| kynes(dir.path()).args(["config"]).args(args).args(["-c", "client.yml"]).output().unwrap();
+
+    let valid = run(&["validate", "--mode", "client", "--credentials", "own.yml"]);
+    assert!(valid.status.success(), "{}", text(&valid.stderr));
+    assert!(text(&valid.stdout).contains("own.yml\n"), "{}", text(&valid.stdout));
+    let shown = run(&["show", "--mode", "client", "--credentials", "own.yml"]);
+    let stdout = text(&shown.stdout);
+    let expected = "credentials:\n  https://kynes.example.com:\n    name: \"my-workspace\"  # file ";
+    assert!(stdout.contains(expected), "{stdout}");
+    assert!(stdout.contains("      value: \"<redacted>\"  # file ") && !stdout.contains("hunter2"), "{stdout}");
+    let shown = run(&["show", "--mode", "client", "--credentials", "own.yml", "--json"]);
+    let result: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(result["configuration"]["credentials"]["https://kynes.example.com"]["name"], "my-workspace");
+    assert_eq!(result["files"].as_array().unwrap().len(), 2);
+
+    write("own.yml", "https://kynes.example.com: { name: my-workspace }\n");
+    for command in ["validate", "show"] {
+        let refused = run(&[command, "--mode", "client", "--credentials", "own.yml"]);
+        assert_eq!(refused.status.code(), Some(2));
+        assert!(text(&refused.stderr).contains("own.yml): \"secret\" is a required property"), "{}", text(&refused.stderr));
+    }
+    let server = run(&["validate", "--mode", "server", "--credentials", "own.yml"]);
+    assert_eq!(server.status.code(), Some(2));
+    assert!(text(&server.stderr).contains("flag --credentials: is not a server setting"), "{}", text(&server.stderr));
+}
+
+#[test]
 fn a_literal_secret_is_never_a_flag_and_an_unknown_flag_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     for flag in ["--cookie-key-value", "--cookie-key", "--listen"] {

@@ -67,6 +67,16 @@
       "$ref": "#/$defs/secret",
       "x-kynes-required": true
     },
+    "clients": {
+      "description": "The clients whose agents may submit and collect requests and list team templates, by name. A client is a place where agents run, such as one workspace, and every agent there shares its secret. Without configured clients, the service accepts no agent calls. The service reads the map when it starts, and a client's secret each time that client calls.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z0-9][a-z0-9-]*$" },
+      "additionalProperties": {
+        "description": "The client's secret: random text of at least 32 characters, such as 48 random bytes in base64.",
+        "$ref": "#/$defs/secret"
+      },
+      "default": {}
+    },
     "vault": {
       "description": "The OpenBao server that holds operators' private keys. Its address, namespace, CA file and authentication are also the defaults for every secret read from OpenBao.",
       "type": "object",

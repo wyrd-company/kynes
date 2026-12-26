@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { BanIcon, PlusIcon, RotateCwIcon } from "lucide-react";
+import { BanIcon, BookmarkPlusIcon, PlusIcon, RotateCwIcon } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { CopyButton } from "@/components/copy-button";
 import { PageHeading } from "@/components/page";
+import { SetApart } from "@/components/set-apart";
+import { SteadyLabel } from "@/components/steady-label";
 import { DirectiveList, GrantList } from "@/components/token-contents";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -133,17 +135,26 @@ function TokenItem({ token, operator, now }: { token: TokenEntry; operator: stri
   return (
     <li
       aria-labelledby={headingId}
-      className="grid gap-x-6 gap-y-3 p-4 md:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_12rem_auto]"
+      className="grid gap-x-6 wrap-anywhere gap-y-3 p-4 md:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_12rem_auto]"
     >
       <div className="min-w-0">
-        <h2 id={headingId} className="font-semibold break-words">
+        <h2 id={headingId} className="font-semibold">
           <VisibleText text={token.label} />
         </h2>
-        <p className="text-muted-foreground mt-0.5 text-sm break-all">
+        <p className="text-muted-foreground mt-0.5 text-sm">
           {subjectKindLabel(token.subject.kind)}: <VisibleText text={token.subject.id} className="font-mono" />
         </p>
+        {token["voucher-id"] && (
+          <Link
+            to="/vouchers/$id"
+            params={{ id: token["voucher-id"] }}
+            className="text-primary inline-block py-1 text-sm underline underline-offset-4"
+          >
+            From voucher
+          </Link>
+        )}
       </div>
-      <div className="flex min-w-0 flex-col gap-2 break-words">
+      <div className="flex min-w-0 flex-col gap-2">
         <GrantList operator={operator} choice={token["operator-choice"]} grants={token.grants} />
         <DirectiveList directives={token.directives} />
       </div>
@@ -162,9 +173,22 @@ function TokenItem({ token, operator, now }: { token: TokenEntry; operator: stri
           <p>Never expires</p>
         )}
       </div>
-      <div className="flex flex-wrap items-start gap-2 md:justify-end">
-        <CopyButton value={token.token} label="token" />
-        {token.state === "live" && <RevokeButton token={token} />}
+      <div className="flex flex-wrap items-start gap-y-2 md:flex-nowrap">
+        {/* In a row of columns they are one under the other, so that the grants keep their room. */}
+        <div className="flex flex-wrap gap-2 md:flex-col">
+          <CopyButton value={token.token} label="token" />
+          <Button asChild variant="outline" size="sm">
+            <Link to="/templates/new" search={{ token: token.id }}>
+              <BookmarkPlusIcon aria-hidden />
+              Save as template
+            </Link>
+          </Button>
+        </div>
+        {token.state === "live" && (
+          <SetApart>
+            <RevokeButton token={token} />
+          </SetApart>
+        )}
       </div>
     </li>
   );
@@ -188,8 +212,11 @@ function RevokeButton({ token }: { token: TokenEntry }) {
     <AlertDialog>
       <AlertDialogTrigger asChild>
         <Button variant="outline" size="sm" className="text-destructive" disabled={revoke.isPending}>
-          <BanIcon aria-hidden />
-          {revoke.isPending ? "Revoking…" : "Revoke"}
+          <SteadyLabel
+            icon={<BanIcon aria-hidden />}
+            labels={["Revoke", "Revoking…"]}
+            shown={revoke.isPending ? "Revoking…" : "Revoke"}
+          />
         </Button>
       </AlertDialogTrigger>
       <AlertDialogContent>
