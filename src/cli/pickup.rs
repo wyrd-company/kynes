@@ -530,7 +530,7 @@ impl Follow {
             }
             if pause == SHORTEST_PAUSE * 2 {
                 // Not after the first one: a proxy that ends a long wait is no news.
-                eprintln!("{reason}. Trying again for up to {} minutes.", TRY_AGAIN_FOR.as_secs() / 60);
+                eprintln!("Trying again for up to {} minutes: {reason}", TRY_AGAIN_FOR.as_secs() / 60);
             }
             self.last.replace(Last::NotAnswered(reason));
             sleep(pause.min(left)).await;
