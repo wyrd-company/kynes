@@ -20,9 +20,9 @@ use super::answers::{self, Defined, ServiceError};
 use super::config::{ClientModes, FlagModes};
 use super::holder::{self, ClientArgs, Stop, usage};
 use super::pickup::RequestId;
-use crate::config::load_credentials;
 use crate::config::secret::{REDACTED, SecretString};
 use crate::config::vault::error_chain;
+use crate::config::{GivenFlag, load_credentials};
 
 /// How long one request to the service may take, beside the time the service
 /// is asked to hold it open.
@@ -71,11 +71,15 @@ impl AgentService {
     pub async fn open<M: FlagModes>(args: &AgentArgs<M>, recorded: Option<&Url>) -> Result<AgentService, Stop> {
         let mut inputs = holder::inputs(&args.client)?;
         inputs.credentials_path = args.credentials.clone();
+        if let Some(recorded) = recorded {
+            // As the flag would, so that nothing else has to be configured and nothing that is wins over it.
+            inputs.flags.push(GivenFlag { name: "service-url".to_owned(), value: recorded.to_string() });
+        }
         let config = holder::load_config(&inputs)?;
         if config.offline {
             return Err(usage("this command calls the service, which offline mode rules out: drop --offline or set offline: false"));
         }
-        let Some(base) = recorded.cloned().or(config.service_url) else {
+        let Some(base) = config.service_url else {
             return Err(usage("service-url is not set: set it in client.yml, KYNES_SERVICE_URL or --service-url"));
         };
         let shown = without_userinfo(&base);
