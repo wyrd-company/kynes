@@ -427,6 +427,7 @@ async fn every_agent_endpoint_answers_401_without_a_client_s_credentials_and_sto
         Some(basic((name, ""))),
         Some(basic(("", secret))),
         Some(basic(("unknown", secret))),
+        Some(basic(("unknown", OTHER.1))),
         Some(basic(("Workspace", secret))),
         Some(basic((name, "a-wrong-secret-that-has-at-least-32-characters"))),
         Some(basic((name, &secret[..secret.len() - 1]))),
