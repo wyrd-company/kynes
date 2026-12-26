@@ -25,10 +25,18 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { VisibleText } from "@/components/visible-text";
-import { ApiError, api, describeError, type RequestEntry, type TokenEntry, type TokenRequest } from "@/lib/api";
+import {
+  ApiError,
+  api,
+  describeError,
+  type TokenEntry,
+  type TokenRequest,
+  type TokenRequestEntry,
+} from "@/lib/api";
 import { requestQuery, tokenQuery, tokensQuery, useMe } from "@/lib/queries";
 import { formatDateTime } from "@/lib/time";
 import { formFromRequest } from "@/lib/token-form";
+import { TemplateRequestDetail } from "@/routes/template-request";
 
 /** Review, edit, preview and sign, or deny one agent-submitted token request. */
 export function RequestDetailView({ id }: { id: string }) {
@@ -49,11 +57,14 @@ export function RequestDetailView({ id }: { id: string }) {
     },
     onError: async (error) => {
       if (error instanceof ApiError && error.code === "request-already-decided") return onDecided(error);
-      toast.error(`The token request was not denied. ${describeError(error)}`, { duration: Infinity });
+      toast.error(`The request was not denied. ${describeError(error)}`, { duration: Infinity });
     },
   });
 
-  const initialForm = useMemo(() => (query.data ? formFromRequest(query.data.requested) : null), [query.data]);
+  const initialForm = useMemo(
+    () => (query.data?.kind === "token" ? formFromRequest(query.data.requested) : null),
+    [query.data],
+  );
 
   /** Approves the request. The same approval sent again stores a token that was signed and could not be stored. */
   async function approve(content: TokenRequest): Promise<TokenEntry> {
@@ -141,6 +152,22 @@ export function RequestDetailView({ id }: { id: string }) {
             </AlertDescription>
           </Alert>
         )
+      ) : query.data.kind === "template" ? (
+        <TemplateRequestDetail
+          key={query.data.id}
+          entry={query.data}
+          conflictMessage={conflictMessage}
+          onDecided={onDecided}
+          denyPending={deny.isPending}
+          denyButton={
+            <DenyButton
+              label={query.data.requested.label}
+              kind="template"
+              isPending={deny.isPending}
+              onConfirm={() => deny.mutate()}
+            />
+          }
+        />
       ) : query.data.status === "pending" && initialForm ? (
         <>
           <PageHeading title="Review token request">
@@ -216,7 +243,17 @@ export function RequestDetailView({ id }: { id: string }) {
   );
 }
 
-function DenyButton({ label, isPending, onConfirm }: { label: string; isPending: boolean; onConfirm: () => void }) {
+function DenyButton({
+  label,
+  kind = "token",
+  isPending,
+  onConfirm,
+}: {
+  label: string;
+  kind?: "token" | "template";
+  isPending: boolean;
+  onConfirm: () => void;
+}) {
   return (
     <AlertDialog>
       <AlertDialogTrigger asChild>
@@ -234,8 +271,9 @@ function DenyButton({ label, isPending, onConfirm }: { label: string; isPending:
             Deny <VisibleText text={label} />?
           </AlertDialogTitle>
           <AlertDialogDescription>
-            Denying cannot be undone. No token will be signed for this request, and the agent will need to submit a new
-            request if it still needs authority.
+            {kind === "template"
+              ? "Denying cannot be undone. The template proposal will be closed without saving a revision."
+              : "Denying cannot be undone. No token will be signed for this request, and the agent will need to submit a new request if it still needs authority."}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -256,7 +294,7 @@ function UnstoredRequest({
   onStored,
   onDecided,
 }: {
-  entry: RequestEntry;
+  entry: TokenRequestEntry;
   approved: TokenRequest;
   operator: string;
   store: (approved: TokenRequest) => Promise<TokenEntry>;
@@ -336,7 +374,7 @@ function DecidedRequest({
   conflictMessage,
   justDenied,
 }: {
-  entry: RequestEntry;
+  entry: TokenRequestEntry;
   operator: string;
   conflictMessage: string | null;
   justDenied: boolean;
@@ -439,18 +477,15 @@ function DecidedRequest({
 }
 
 /** Where the content of a request comes from. When it presented a voucher, that is the voucher's operator, and what the agent chose of it is not told apart. */
-function RequestSource({ entry }: { entry: RequestEntry }) {
+function RequestSource({ entry }: { entry: TokenRequestEntry }) {
   if (entry["presented-voucher-id"] !== null) return null;
   const { template } = entry.requested;
+  if (!template) {
+    return <p className="text-foreground my-3 font-semibold">The agent supplied every field in this request.</p>;
+  }
   return (
     <p className="my-2 wrap-anywhere">
-      {template ? (
-        <>
-          Started from <VisibleText text={template.name} className="font-mono" />, revision {template.revision}.
-        </>
-      ) : (
-        "The agent supplied every field in this request."
-      )}
+      Started from <VisibleText text={template.name} className="font-mono" />, revision {template.revision}.
     </p>
   );
 }

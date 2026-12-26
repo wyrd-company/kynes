@@ -43,6 +43,16 @@ const MAX_SUBMISSION_BYTES: usize = 64 * 1024;
 /// Maximum number of grants or directives accepted in a submitted request.
 const MAX_REQUEST_ROWS: usize = 100;
 
+fn check_request_rows(grants: usize, directives: usize) -> Result<(), ApiError> {
+    if grants > MAX_REQUEST_ROWS {
+        return Err(ApiError::invalid("grants", format!("at most {MAX_REQUEST_ROWS} grants may be requested at once")));
+    }
+    if directives > MAX_REQUEST_ROWS {
+        return Err(ApiError::invalid("directives", format!("at most {MAX_REQUEST_ROWS} directives may be requested at once")));
+    }
+    Ok(())
+}
+
 /// The longest a pickup is held open for a decision, in seconds.
 const MAX_WAIT_SECONDS: u64 = 30;
 
@@ -241,7 +251,12 @@ impl<T: OwnFields, S: Send + Sync> FromRequest<S> for BodyWithTerms<T> {
     type Rejection = ApiError;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, ApiError> {
-        let fields: Map<String, Value> = parse_json(&read_body(request, state).await?)?;
+        Self::from_fields(parse_json(&read_body(request, state).await?)?)
+    }
+}
+
+impl<T: OwnFields> BodyWithTerms<T> {
+    fn from_fields(fields: Map<String, Value>) -> Result<Self, ApiError> {
         let (own, terms): (Map<_, _>, Map<_, _>) = fields.into_iter().partition(|(name, _)| T::NAMES.contains(&name.as_str()));
         Ok(BodyWithTerms { own: conforming(Value::Object(own))?, terms: conforming(Value::Object(terms))? })
     }
@@ -528,19 +543,32 @@ struct RequestEntry {
     decided_at: Option<String>,
     token_id: Option<String>,
     presented_voucher_id: Option<String>,
-    requested: ProposedToken,
-    approved: Option<TokenRequestBody>,
+    requested: Value,
+    approved: Option<Value>,
 }
 
 fn request_entry(record: RequestRecord) -> Result<RequestEntry, ApiError> {
-    let requested: ProposedToken = serde_json::from_str(&record.request)
-        .map_err(|error| ApiError::internal(format!("The stored request {} could not be read: {error}.", record.id)))?;
-    let approved = match record.final_request {
-        Some(text) => Some(
-            serde_json::from_str(&text)
-                .map_err(|error| ApiError::internal(format!("The approved request {} could not be read: {error}.", record.id)))?,
+    let unreadable = |error| ApiError::internal(format!("The stored request {} could not be read: {error}.", record.id));
+    let (requested, approved) = match record.kind {
+        RequestKind::Template => (
+            serde_json::from_str(&record.request).map_err(unreadable)?,
+            record
+                .final_request
+                .as_ref()
+                .map(|_| templates::approved_snapshot(&record).and_then(templates::template_entry))
+                .transpose()?
+                .map(|template| json!(template)),
         ),
-        None => None,
+        _ => (
+            json!(serde_json::from_str::<ProposedToken>(&record.request).map_err(unreadable)?),
+            record
+                .final_request
+                .as_deref()
+                .map(serde_json::from_str::<TokenRequestBody>)
+                .transpose()
+                .map_err(unreadable)?
+                .map(|body| json!(body)),
+        ),
     };
     Ok(RequestEntry {
         id: record.id,
@@ -841,12 +869,7 @@ impl SubmittedToken {
             expires_at,
             lifetime_seconds,
         } = self;
-        if grants.len() > MAX_REQUEST_ROWS {
-            return Err(ApiError::invalid("grants", format!("at most {MAX_REQUEST_ROWS} grants may be requested at once")));
-        }
-        if directives.len() > MAX_REQUEST_ROWS {
-            return Err(ApiError::invalid("directives", format!("at most {MAX_REQUEST_ROWS} directives may be requested at once")));
-        }
+        check_request_rows(grants.len(), directives.len())?;
         let has_label = label.is_some();
         let label = match label {
             Some(label) => label,
@@ -911,23 +934,34 @@ async fn submit_request(
         return vouchers::submit(&service, client, pickup_hash?, submission_hash, &bytes).await;
     }
     let now = service.now();
-    let (mut body, template, has_label) = match kind {
-        RequestKind::Token => deserialize::<SubmittedToken>(&bytes)?.checked(now)?,
-        RequestKind::Voucher | RequestKind::Template => {
-            return Err(ApiError::invalid("kind", format!("this service does not take {} requests, only token requests", kind.as_str())));
+    let (stored, proposal_target) = match kind {
+        RequestKind::Token => {
+            let (mut body, template, has_label) = deserialize::<SubmittedToken>(&bytes)?.checked(now)?;
+            if let Some(name) = template
+                && let Err(error) = body.start_from(&service, name, has_label).await
+            {
+                // A concurrent copy may already have taken the revision that has since been deleted.
+                if let Some(known) = service
+                    .store()
+                    .submitted_request(pickup_hash.as_ref().expect("the token submission has a valid hash").request_id())
+                    .await?
+                {
+                    return submitted_again(&service, known, &submission_hash).await;
+                }
+                return Err(error);
+            }
+            (serde_json::to_string(&body), None)
+        }
+        RequestKind::Template => {
+            let (body, target) = templates::proposal(&bytes, now)?;
+            (serde_json::to_string(&body), Some(target))
+        }
+        RequestKind::Voucher => {
+            return Err(ApiError::invalid("kind", "this service does not take voucher requests"));
         }
     };
     let pickup_hash = pickup_hash?;
-    if let Some(name) = template
-        && let Err(error) = body.start_from(&service, name, has_label).await
-    {
-        // A concurrent copy of this submission may already have taken the revision that has since been deleted.
-        if let Some(known) = service.store().submitted_request(pickup_hash.request_id()).await? {
-            return submitted_again(&service, known, &submission_hash).await;
-        }
-        return Err(error);
-    }
-    let stored = serde_json::to_string(&body).map_err(|error| ApiError::internal(format!("The request could not be stored: {error}.")))?;
+    let stored = stored.map_err(|error| ApiError::internal(format!("The request could not be stored: {error}.")))?;
     let record = RequestRecord {
         id: pickup_hash.request_id().to_owned(),
         kind,
@@ -943,7 +977,11 @@ async fn submit_request(
         final_request: None,
         presented_voucher_id: None,
     };
-    match service.store().add_request(record.clone()).await? {
+    let outcome = match proposal_target {
+        Some(target) => templates::submit(&service, record.clone(), target).await?,
+        None => service.store().add_request(record.clone()).await?,
+    };
+    match outcome {
         AddOutcome::Added => Ok(receipt(&service, StatusCode::CREATED, &record)),
         // The same submission was sent twice at once, and the other one was stored first.
         AddOutcome::Known(known) => submitted_again(&service, *known, &submission_hash).await,
@@ -1026,7 +1064,7 @@ async fn picked_up(service: &Service, id: &str, request: Request) -> Result<Json
     let read = async || service.store().pick_up(id, &pickup_hash).await?.ok_or_else(no_request);
     let mut found = loop {
         let found = read().await?;
-        let undecided = matches!(found.0, RequestStatus::Pending | RequestStatus::Issuing);
+        let undecided = matches!(found.0.status, RequestStatus::Pending | RequestStatus::Issuing);
         if !undecided || wait_seconds == 0 || service.is_stopping() {
             break found;
         }
@@ -1040,15 +1078,19 @@ async fn picked_up(service: &Service, id: &str, request: Request) -> Result<Json
         service.clients().authenticate(&headers).await?;
         found = read().await?;
     }
-    let status = match found {
-        (RequestStatus::Pending | RequestStatus::Issuing, _) => "pending",
-        (RequestStatus::Denied, _) => "denied",
-        (RequestStatus::Interrupted, _) => "interrupted",
-        (RequestStatus::Approved, Some(token)) => match token_state(&token, service.now()) {
-            "live" => return Ok(Json(json!({ "status": "approved", "token": token.token }))),
-            ended => ended,
-        },
-        (RequestStatus::Approved, None) => return Err(ApiError::internal(format!("The approved request {id} has no token."))),
+    let (record, token) = found;
+    let status = match record.status {
+        RequestStatus::Pending | RequestStatus::Issuing => "pending",
+        RequestStatus::Denied => "denied",
+        RequestStatus::Interrupted => "interrupted",
+        RequestStatus::Approved if record.kind == RequestKind::Template => return Ok(Json(templates::picked_up(&record)?)),
+        RequestStatus::Approved => {
+            let token = token.ok_or_else(|| ApiError::internal(format!("The approved request {id} has no token.")))?;
+            match token_state(&token, service.now()) {
+                "live" => return Ok(Json(json!({ "status": "approved", "token": token.token }))),
+                ended => ended,
+            }
+        }
     };
     Ok(Json(json!({ "status": status })))
 }
@@ -1212,7 +1254,7 @@ fn no_request() -> ApiError {
 fn already_decided(status: RequestStatus, decided_by: Option<&str>, caller: &str) -> ApiError {
     let message = if decided_by == Some(caller) {
         match status {
-            RequestStatus::Approved => "This request has already been approved and issued.",
+            RequestStatus::Approved => "This request has already been approved.",
             RequestStatus::Denied => "This request has already been denied.",
             RequestStatus::Issuing => {
                 "This request has already been approved, and its token is being signed or stored. When that fails, send the same approval \
@@ -1272,17 +1314,24 @@ async fn approve_request(
     State(service): State<Arc<Service>>,
     Changing(operator): Changing,
     Segment(id): Segment,
-    body: Result<JsonBody<TokenRequestBody>, ApiError>,
+    request: Request,
 ) -> Result<Response, ApiError> {
+    let bytes = read_body(request, &()).await;
     let text = |body: &TokenRequestBody| {
         serde_json::to_string(body).map_err(|error| ApiError::internal(format!("The request could not be stored: {error}.")))
     };
-    let body = body.map(|JsonBody(mut body)| {
+    // The decision is checked before the content. In particular the expiry of a previously signed token may have passed.
+    let known = service.store().request_for_decision(&operator, &id).await?.ok_or_else(no_request)?;
+    if known.kind == RequestKind::Template {
+        if known.status != RequestStatus::Pending {
+            return Err(already_decided(known.status, known.decided_by.as_deref(), &operator));
+        }
+        return templates::approve(&service, &operator, &id, &bytes?).await;
+    }
+    let body = bytes.and_then(|bytes| parse_json::<TokenRequestBody>(&bytes)).map(|mut body| {
         normalize_request_body(&mut body);
         body
     });
-    // What was decided is settled before anything about the content is checked: the approved expiry may have passed since, and a different approval is refused as one, whatever else is wrong with it.
-    let known = service.store().request_for_decision(&operator, &id).await?.ok_or_else(no_request)?;
     if known.status != RequestStatus::Pending {
         let approved = body.and_then(|body| text(&body)).ok();
         let same = |held: &Unstored| held.token.operator == operator && Some(&held.approved) == approved.as_ref();

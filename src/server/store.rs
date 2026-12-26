@@ -541,22 +541,24 @@ impl Store {
         self.run(move |connection| request_by_id(connection, &id)).await
     }
 
-    /// The status of the request with this id and pickup hash, and the token when it was approved.
-    pub async fn pick_up(&self, id: &str, pickup_hash: &str) -> Result<Option<(RequestStatus, Option<TokenRecord>)>, StoreError> {
+    /// The request with this id and pickup hash, and its token when it was approved.
+    pub async fn pick_up(&self, id: &str, pickup_hash: &str) -> Result<Option<(RequestRecord, Option<TokenRecord>)>, StoreError> {
         let (id, pickup_hash) = (id.to_owned(), pickup_hash.to_owned());
         self.run(move |connection| {
             let transaction = connection.transaction()?;
-            let found: Option<(RequestStatus, Option<String>)> = transaction
-                .query_row("SELECT status, token_id FROM requests WHERE id = ?1 AND pickup_hash = ?2", [id, pickup_hash], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })
+            let found = transaction
+                .query_row(
+                    &format!("SELECT {REQUEST_COLUMNS} FROM requests WHERE id = ?1 AND pickup_hash = ?2"),
+                    [id, pickup_hash],
+                    request_record,
+                )
                 .optional()?;
-            let Some((status, token_id)) = found else { return Ok(None) };
-            let token = match token_id {
+            let Some(record) = found else { return Ok(None) };
+            let token = match record.token_id.as_deref() {
                 Some(id) => transaction.query_row(&format!("{} WHERE id = ?1", select_tokens()), [id], token_record).optional()?,
                 None => None,
             };
-            Ok(Some((status, token)))
+            Ok(Some((record, token)))
         })
         .await
     }

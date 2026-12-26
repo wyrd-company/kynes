@@ -105,25 +105,7 @@ async fn content(args: &RequestArgs) -> Result<Map<String, Value>, Stop> {
             return Err(usage("give a template name, or operator/name for a personal template"));
         }
     }
-    let env = holder::environment();
-    let subject = match &args.subject {
-        Some(subject) => subject.clone(),
-        None => {
-            let detected = identity::detect(&env);
-            match detected.as_slice() {
-                [] => {
-                    return Err(usage(
-                        "no subject identity was detected (T3CODE_THREAD_ID, or DAG_NAME and DAG_RUN_ID): pass --as <kind>:<id>",
-                    ));
-                }
-                [one] => one.clone(),
-                many => {
-                    let listed = many.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
-                    return Err(usage(format_args!("multiple identities were detected ({listed}); pass --as <kind>:<id> to choose one")));
-                }
-            }
-        }
-    };
+    let subject = requested_by(args.subject.clone())?;
 
     let mut grants = Vec::with_capacity(args.grant.len() + args.delegable_grant.len());
     let mut seen = HashSet::new();
@@ -180,4 +162,29 @@ async fn content(args: &RequestArgs) -> Result<Map<String, Value>, Stop> {
     // Without a time to live the field is left out, because a service that has no lifetimes yet refuses it.
     content.extend(args.ttl.map(|ttl| ("lifetime-seconds", json!(ttl.as_secs()))));
     Ok(content.into_iter().map(|(name, value)| (name.to_owned(), value)).collect())
+}
+
+/// Uses the one stated or detected identity for a request.
+pub(super) fn requested_by(given: Option<Identity>) -> Result<Identity, Stop> {
+    let env = holder::environment();
+    let subject = match given {
+        Some(subject) => subject,
+        None => {
+            let detected = identity::detect(&env);
+            match detected.as_slice() {
+                [] => {
+                    return Err(usage(
+                        "no subject identity was detected (T3CODE_THREAD_ID, or DAG_NAME and DAG_RUN_ID): pass --as <kind>:<id>",
+                    ));
+                }
+                [one] => one.clone(),
+                many => {
+                    let listed = many.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+                    return Err(usage(format_args!("multiple identities were detected ({listed}); pass --as <kind>:<id> to choose one")));
+                }
+            }
+        }
+    };
+
+    Ok(subject)
 }

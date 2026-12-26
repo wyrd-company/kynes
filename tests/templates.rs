@@ -581,3 +581,198 @@ async fn inherited_lifetimes_are_checked_at_review_and_do_not_change_the_submiss
         }
     }
 }
+
+fn proposal(terms: &Value) -> Value {
+    with(&with(terms, "kind", json!("template")), "requested-by", json!({ "kind": "t3-thread", "id": "wrote-the-template" }))
+}
+
+fn revision_proposal(id: &str, number: i64, terms: &Value) -> Value {
+    with(&with(&proposal(terms), "revises", json!(id)), "replaces", json!(number))
+}
+
+fn approve_new(scope: &str, name: &str, terms: &Value) -> Value {
+    with(&with(terms, "scope", json!(scope)), "name", json!(name))
+}
+
+fn approve_revision(id: &str, replaces: i64, terms: &Value) -> Value {
+    with(&with(terms, "id", json!(id)), "replaces", json!(replaces))
+}
+
+#[tokio::test]
+async fn a_revision_proposal_keeps_its_identity_across_changes_and_deletion() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    let bob = harness.sign_in("bob").await;
+    let id = harness.created(&alice, "team", "release", &release()).await;
+    let proposed = revision_proposal(&id, 1, &labelled("Agent revision"));
+    let pickup = harness.submit_to_collect(&proposed).await;
+
+    assert_eq!(harness.collect(&pickup, 0).await.body, json!({ "status": "pending" }));
+    assert_eq!(harness.template(&bob, &id).await.body["revision"], 1);
+    assert_eq!(harness.revise(&bob, &id, 1, &labelled("Operator revision")).await.status, StatusCode::CREATED);
+    assert_refused(&harness.submit(&proposed).await, CONFLICT, "template-changed");
+    assert_eq!(harness.submit_body(&pickup.submission(&proposed)).await.status, StatusCode::OK);
+    let different = pickup.submission(&with(&proposed, "label", json!("Changed retry")));
+    assert_refused(&harness.submit_body(&different).await, CONFLICT, "pickup-hash-in-use");
+
+    let before = approve_revision(&id, 1, &labelled("My edited revision"));
+    assert_refused(&harness.approve(&pickup, &alice, &before).await, CONFLICT, "template-changed");
+    assert_eq!(harness.collect(&pickup, 0).await.body, json!({ "status": "pending" }));
+
+    assert_eq!(harness.delete(&alice, &id).await.status, StatusCode::NO_CONTENT);
+    let fresh = harness.created(&bob, "team", "release", &labelled("A different template")).await;
+    assert_ne!(fresh, id);
+    let current = approve_revision(&id, 2, &labelled("My edited revision"));
+    assert_refused(&harness.approve(&pickup, &alice, &current).await, NOT_FOUND, "not-found");
+    assert_eq!(harness.collect(&pickup, 0).await.body, json!({ "status": "pending" }));
+    assert_eq!(harness.template(&alice, &fresh).await.body["label"], "A different template");
+
+    let missing = harness.submit(&proposed).await;
+    assert_refused(&missing, StatusCode::UNPROCESSABLE_ENTITY, "invalid-request");
+    assert_eq!(missing.body["field"], "revises");
+    let private = harness.created(&alice, "personal", "release", &labelled("Private terms")).await;
+    let private = harness.submit(&revision_proposal(&private, 1, &labelled("Guess"))).await;
+    assert_eq!(private.body, missing.body);
+    assert_eq!(harness.submit_body(&pickup.submission(&proposed)).await.status, StatusCode::OK);
+    let pending = harness.get(&format!("/api/requests/{}", pickup.id()), Some(&bob)).await;
+    assert_eq!(pending.body["requested"]["revises"], id);
+    assert_eq!(pending.body["requested"]["source-name"], "release");
+    assert_eq!(pending.body["requested"]["replaces"], 1);
+    assert_eq!(harness.deny(&pickup, &bob).await.status, StatusCode::OK);
+    assert_eq!(harness.collect(&pickup, 0).await.body, json!({ "status": "denied" }));
+}
+
+#[tokio::test]
+async fn proposal_approval_and_revision_are_atomic_and_pickup_keeps_the_approved_snapshot() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    let bob = harness.sign_in("bob").await;
+    let id = harness.created(&alice, "team", "release", &release()).await;
+    let first = harness.submit_to_collect(&revision_proposal(&id, 1, &labelled("First proposal"))).await;
+    let second = harness.submit_to_collect(&revision_proposal(&id, 1, &labelled("Second proposal"))).await;
+    let source_request = harness
+        .submit_to_collect(&json!({
+            "kind": "token", "template": "release", "subject": { "kind": "t3-thread", "id": "uses-first-revision" },
+        }))
+        .await;
+    let source_uri = format!("/api/requests/{}", source_request.id());
+    let before = harness.get(&source_uri, Some(&alice)).await.body;
+    let edit = approve_revision(&id, 1, &labelled("Edited and approved"));
+    let (one, two) = tokio::join!(harness.approve(&first, &alice, &edit), harness.approve(&second, &bob, &edit));
+    let (approved, refused, winner, loser, operator) =
+        if one.status == StatusCode::CREATED { (one, two, first, second, &alice) } else { (two, one, second, first, &bob) };
+    assert_eq!(approved.status, StatusCode::CREATED);
+    assert_refused(&refused, CONFLICT, "template-changed");
+    assert_eq!(harness.collect(&loser, 0).await.body, json!({ "status": "pending" }));
+    assert_refused(&harness.approve(&winner, operator, &edit).await, CONFLICT, "request-already-decided");
+    assert_eq!(harness.revisions(&alice, &id).await.len(), 2);
+    assert_eq!(harness.get(&source_uri, Some(&alice)).await.body, before);
+    assert_eq!(approved.body["template"]["request-id"], winner.id());
+    assert_eq!(approved.body["request"]["approved"], approved.body["template"]);
+    let collected = harness.collect(&winner, 0).await;
+    assert_eq!(collected.body["template"]["revision"], 2);
+    assert_eq!(collected.body["template"]["label"], "Edited and approved");
+    assert_eq!(collected.body["template"]["id"], id);
+    assert_eq!(content(&collected.body["template"]), labelled("Edited and approved"));
+    assert_eq!(collected.body["template"].as_object().unwrap().len(), 9);
+
+    assert_eq!(harness.revise(&bob, &id, 2, &labelled("Next")).await.status, StatusCode::CREATED);
+    assert_eq!(harness.delete(&alice, &id).await.status, StatusCode::NO_CONTENT);
+    let harness = Harness::open(harness.stop());
+    assert_eq!(harness.collect(&winner, 0).await.body, collected.body);
+    assert_eq!(harness.collect(&loser, 0).await.body, json!({ "status": "pending" }));
+}
+
+#[tokio::test]
+async fn a_proposal_can_be_saved_to_either_scope_without_disclosing_a_personal_template() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    let bob = harness.sign_in("bob").await;
+    let alice_personal = harness.created(&alice, "personal", "release", &labelled("Alice's private terms")).await;
+    let bob_personal = harness.created(&bob, "personal", "release", &labelled("Bob's private terms")).await;
+    let new = |scope: Option<&str>| {
+        let mut proposed = with(&proposal(&release()), "name", json!("release"));
+        if let Some(scope) = scope {
+            proposed["scope"] = json!(scope);
+        }
+        proposed
+    };
+
+    // Personal templates cause no team collision and a proposal in personal scope names no operator or private id.
+    let team = harness.submit_to_collect(&new(None)).await;
+    let personal = harness.submit_to_collect(&new(Some("personal"))).await;
+    let saved = harness.approve(&team, &alice, &approve_new("team", "release", &release())).await;
+    assert_eq!(saved.status, StatusCode::CREATED);
+    let team_id = saved.body["template"]["id"].as_str().unwrap();
+    assert_eq!(harness.collect(&team, 0).await.body["template"]["id"], team_id);
+    assert_refused(&harness.submit(&new(None)).await, CONFLICT, "template-name-in-use");
+    assert_refused(
+        &harness.approve(&personal, &alice, &approve_new("team", "release", &release())).await,
+        CONFLICT,
+        "template-name-in-use",
+    );
+    assert_refused(
+        &harness.approve(&personal, &alice, &approve_new("personal", "release", &release())).await,
+        CONFLICT,
+        "template-name-in-use",
+    );
+    assert_eq!(harness.collect(&personal, 0).await.body, json!({ "status": "pending" }));
+    let saved = harness.approve(&personal, &alice, &approve_new("personal", "private", &labelled("Different secret terms"))).await;
+    assert_eq!(saved.status, StatusCode::CREATED);
+    assert_eq!(harness.collect(&personal, 0).await.body, json!({ "status": "approved" }));
+    let stored = harness.get(&format!("/api/requests/{}", personal.id()), Some(&bob)).await;
+    assert_refused(&stored, NOT_FOUND, "not-found");
+
+    let revision = harness.submit_to_collect(&new(Some("personal"))).await;
+    let wrong = harness.approve(&revision, &alice, &approve_revision(&bob_personal, 1, &labelled("Wrong"))).await;
+    let missing = harness.approve(&revision, &alice, &approve_revision("00000000000000000000000000000000", 1, &labelled("Wrong"))).await;
+    assert_refused(&wrong, NOT_FOUND, "not-found");
+    assert_eq!(wrong.body, missing.body);
+    assert_eq!(harness.collect(&revision, 0).await.body, json!({ "status": "pending" }));
+    let save = approve_revision(&alice_personal, 1, &labelled("Approved personal terms"));
+    assert_eq!(harness.approve(&revision, &alice, &save).await.status, StatusCode::CREATED);
+    assert_eq!(harness.collect(&revision, 0).await.body, json!({ "status": "approved" }));
+    assert_eq!(harness.template(&alice, &alice_personal).await.body["label"], "Approved personal terms");
+    assert_eq!(harness.template(&bob, &bob_personal).await.body["label"], "Bob's private terms");
+    let listed = harness.agent_call(Method::GET, "/api/agent/templates", Some(&basic(WORKSPACE)), None).await;
+    assert_eq!(listed.body.as_array().unwrap().len(), 1);
+    assert_eq!(listed.body[0]["id"], team_id);
+}
+
+#[tokio::test]
+async fn a_template_proposal_cannot_present_a_voucher_or_leave_half_an_approval() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    let proposed = with(&proposal(&release()), "name", json!("release"));
+    for invalid in [
+        with(&proposed, "voucher", json!("not-a-voucher")),
+        with(&proposed, "subject", json!({ "kind": "other", "id": "token-subject" })),
+        with(&proposed, "requested-by", json!({ "kind": "other", "id": "" })),
+        with(&proposed, "limits", json!({ "expires-at": "2030-01-01T00:00:00Z" })),
+        with(&proposed, "directives", json!(vec!["Wait for CI"; 101])),
+    ] {
+        assert_refused(&harness.submit(&invalid).await, StatusCode::UNPROCESSABLE_ENTITY, "invalid-request");
+    }
+    assert_eq!(harness.get("/api/requests", Some(&alice)).await.body, json!({ "requests": [] }));
+    let pickup = harness.submit_to_collect(&proposed).await;
+    let token = release_night("2030-01-01T00:00:00Z");
+    assert_refused(&harness.approve(&pickup, &alice, &token).await, StatusCode::UNPROCESSABLE_ENTITY, "invalid-request");
+    let connection = rusqlite::Connection::open(harness.state_dir.path().join(FILE_NAME)).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TRIGGER fail_template_decision BEFORE UPDATE ON requests
+         WHEN NEW.kind = 'template' AND NEW.status = 'approved' BEGIN SELECT RAISE(ABORT, 'test write failure'); END;",
+        )
+        .unwrap();
+    let save = approve_new("team", "release", &release());
+    assert_refused(&harness.approve(&pickup, &alice, &save).await, StatusCode::SERVICE_UNAVAILABLE, "storage-unavailable");
+    assert!(harness.listed(&alice).await.is_empty());
+    assert_eq!(harness.collect(&pickup, 0).await.body, json!({ "status": "pending" }));
+    connection.execute_batch("DROP TRIGGER fail_template_decision").unwrap();
+    assert_eq!(harness.approve(&pickup, &alice, &save).await.status, StatusCode::CREATED);
+    assert_eq!(harness.listed(&alice).await, ["release"]);
+    let without_pickup =
+        harness.agent_call(Method::POST, &pickup.uri(), Some(&basic(WORKSPACE)), Some(json!({ "pickup-secret": "wrong" }))).await;
+    assert_refused(&without_pickup, NOT_FOUND, "not-found");
+    assert!(!harness.database_text().contains(&pickup.secret));
+}

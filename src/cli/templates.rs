@@ -48,17 +48,7 @@ async fn list(args: TemplatesArgs) -> Result<(), Stop> {
         ));
     }
     let service = AgentService::open(&args.agent, None).await?;
-    let Templates(templates) = match service.get().await? {
-        Answer::Done(templates) => templates,
-        Answer::Refused(error) => {
-            say!("error: {}", error.message);
-            return Err(Stop(3));
-        }
-        Answer::None(reason) => {
-            say!("error: {reason}");
-            return Err(Stop(3));
-        }
-    };
+    let templates = team_templates(&service).await?;
     let selected = match args.name {
         Some(name) => {
             let Some(template) = templates.into_iter().find(|entry| entry["name"] == name) else {
@@ -86,7 +76,21 @@ async fn list(args: TemplatesArgs) -> Result<(), Stop> {
     Ok(())
 }
 
-fn print_template(entry: &Value) {
+pub(super) async fn team_templates(service: &AgentService) -> Result<Vec<Value>, Stop> {
+    match service.get().await? {
+        Answer::Done(Templates(templates)) => Ok(templates),
+        Answer::Refused(error) => {
+            say!("error: {}", error.message);
+            Err(Stop(3))
+        }
+        Answer::None(reason) => {
+            say!("error: {reason}");
+            Err(Stop(3))
+        }
+    }
+}
+
+pub(super) fn print_template(entry: &Value) {
     let name = entry["name"].as_str().expect("the template name was checked");
     show!("{name} (revision {})", entry["revision"]);
     show!("  --template {name}");
