@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -91,14 +91,14 @@ fn check_flags(args: &RequestArgs, voucher: Option<&Voucher>) -> Result<(), Stop
 
 /// `kynes request`.
 pub async fn run(args: RequestArgs) -> u8 {
-    match run_inner(args).await {
-        Ok(code) | Err(Stop(code)) => code,
-    }
+    // The content is made within the time that --timeout gives, because reading a voucher can take any time.
+    pickup::submit("token", content(&args), &args.agent, &args.wait, args.json).await
 }
 
-async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
-    let voucher = args.voucher.read()?;
-    check_flags(&args, voucher.as_ref())?;
+/// What the request asks for, without its kind and pickup hash.
+async fn content(args: &RequestArgs) -> Result<Map<String, Value>, Stop> {
+    let voucher = args.voucher.read().await?;
+    check_flags(args, voucher.as_ref())?;
     if let Some(template) = &args.template {
         let (owner, name) = template.split_once('/').map_or((None, template.as_str()), |(owner, name)| (Some(owner), name));
         if !token::is_grant_name(name) || owner.is_some_and(|owner| !token::is_handle(owner)) {
@@ -106,8 +106,8 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
         }
     }
     let env = holder::environment();
-    let subject = match args.subject {
-        Some(subject) => subject,
+    let subject = match &args.subject {
+        Some(subject) => subject.clone(),
         None => {
             let detected = identity::detect(&env);
             match detected.as_slice() {
@@ -127,13 +127,11 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
 
     let mut grants = Vec::with_capacity(args.grant.len() + args.delegable_grant.len());
     let mut seen = HashSet::new();
-    for (grant, delegable) in
-        args.grant.into_iter().map(|grant| (grant, false)).chain(args.delegable_grant.into_iter().map(|grant| (grant, true)))
-    {
+    for (grant, delegable) in args.grant.iter().map(|grant| (grant, false)).chain(args.delegable_grant.iter().map(|grant| (grant, true))) {
         if grant.name == OPERATOR_GRANT {
             return Err(usage("a grant named operator is requested with --operator-choice or --operator-choice-delegable, not --grant"));
         }
-        if !seen.insert(grant.clone()) {
+        if !seen.insert(grant) {
             return Err(usage(format_args!("the grant {grant} is given twice")));
         }
         grants.push(json!({
@@ -172,8 +170,8 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
         content.push(("voucher", json!(voucher.text.expose())));
     } else {
         content.push(("directives", json!(args.directive)));
-        content.extend(args.label.map(|label| ("label", json!(label))));
-        content.extend(args.template.map(|template| ("template", json!(template))));
+        content.extend(args.label.as_ref().map(|label| ("label", json!(label))));
+        content.extend(args.template.as_ref().map(|template| ("template", json!(template))));
     }
     // To a voucher, either field says that the token is to hold what the two name and nothing else.
     if voucher.is_none() || names_grants {
@@ -181,6 +179,5 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
     }
     // Without a time to live the field is left out, because a service that has no lifetimes yet refuses it.
     content.extend(args.ttl.map(|ttl| ("lifetime-seconds", json!(ttl.as_secs()))));
-    let content = content.into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
-    Ok(pickup::submit("token", content, &args.agent, &args.wait, args.json).await)
+    Ok(content.into_iter().map(|(name, value)| (name.to_owned(), value)).collect())
 }

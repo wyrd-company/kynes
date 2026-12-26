@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use clap::Args;
 
 use super::config::{ServerModes, SettingFlags};
+use super::output::say;
 use crate::config::{Inputs, load_server};
 
 #[derive(Debug, Args)]
@@ -21,7 +22,7 @@ pub async fn run(args: ServeArgs) -> u8 {
     let mut inputs = match Inputs::from_process() {
         Ok(inputs) => inputs,
         Err(error) => {
-            eprintln!("error: cannot read the working directory: {error}");
+            say!("error: cannot read the working directory: {error}");
             return 2;
         }
     };
@@ -31,16 +32,16 @@ pub async fn run(args: ServeArgs) -> u8 {
         Ok((config, _)) => config,
         Err(problems) => {
             for problem in &problems.0 {
-                eprintln!("error: {problem}");
+                say!("error: {problem}");
             }
-            eprintln!("The server configuration is not valid; `kynes config show --mode server` prints it.");
+            say!("The server configuration is not valid; `kynes config show --mode server` prints it.");
             return 2;
         }
     };
     match crate::server::serve(&config).await {
         Ok(()) => 0,
         Err(error) => {
-            eprintln!("error: {error}");
+            say!("error: {error}");
             1
         }
     }

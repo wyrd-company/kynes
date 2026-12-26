@@ -11,6 +11,7 @@ mod answers;
 pub mod config;
 pub mod health;
 pub mod holder;
+mod output;
 pub mod pickup;
 mod render;
 pub mod request;
@@ -18,6 +19,8 @@ pub mod serve;
 pub mod spec;
 pub mod templates;
 pub mod voucher;
+
+use output::{say, show, show_text};
 
 /// Kynes: a delegated security system.
 ///
@@ -246,14 +249,14 @@ pub fn whoami(args: &WhoamiArgs) -> u8 {
     let identities = crate::identity::detect(&holder::environment());
     if args.json {
         let identities: Vec<String> = identities.iter().map(ToString::to_string).collect();
-        println!("{}", serde_json::json!({ "identities": identities }));
+        show!("{}", serde_json::json!({ "identities": identities }));
     } else {
         for identity in &identities {
-            println!("{}", render::plain(&identity.to_string()));
+            show!("{}", render::plain(&identity.to_string()));
         }
     }
     if identities.is_empty() {
-        eprintln!(
+        say!(
             "No holder identity was detected: T3CODE_THREAD_ID is not set, and DAG_NAME and DAG_RUN_ID are not both set. \
              Pass --as <kind>:<id> to kynes verify or kynes attenuate to say who you are."
         );
@@ -266,6 +269,6 @@ pub const SKILL: &str = include_str!("../skills/kynes/SKILL.md");
 
 /// `kynes skill`.
 pub fn skill() -> u8 {
-    print!("{SKILL}");
+    show_text!("{SKILL}");
     0
 }

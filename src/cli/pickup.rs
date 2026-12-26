@@ -27,6 +27,7 @@ use super::agent::{AgentArgs, AgentService, Answer};
 use super::answers::{Pickup, Receipt, ServiceError, Status};
 use super::config::RecordedServiceModes;
 use super::holder::{self, Stop, usage};
+use super::output::{say, show};
 use super::voucher;
 use crate::config::secret::SecretString;
 
@@ -196,16 +197,17 @@ impl Saved {
 
     /// Keeps the service's answer that the request is stored, and then deletes
     /// the body. While there is no receipt the body stays, because sending it
-    /// again is the only other way to the review URL.
-    fn submitted(&self, receipt: &Receipt) {
-        match self.write(RECEIPT, &json!(receipt).to_string()) {
+    /// again is the only other way to the review URL. What the body alone said
+    /// about the request is kept with the answer.
+    fn submitted(&self, receipt: Receipt, presents_voucher: bool) {
+        match self.write(RECEIPT, &json!(Submitted { receipt, presents_voucher }).to_string()) {
             Ok(()) => warn_unless_removed(&self.dir.join(SUBMISSION), |path| fs::remove_file(path)),
-            Err(error) => eprintln!("warning: cannot keep the service's answer in {}: {error}", self.dir.display()),
+            Err(error) => say!("warning: cannot keep the service's answer in {}: {error}", self.dir.display()),
         }
     }
 
     /// The service's answer that the request is stored, once there is one.
-    fn receipt(&self) -> Option<Receipt> {
+    fn receipt(&self) -> Option<Submitted> {
         serde_json::from_str(&fs::read_to_string(self.dir.join(RECEIPT)).ok()?).ok()
     }
 
@@ -243,6 +245,19 @@ impl Saved {
     }
 }
 
+/// What is kept of a submission once the service has answered that it is
+/// stored.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct Submitted {
+    #[serde(flatten)]
+    receipt: Receipt,
+    /// Whether the request presented a voucher, which says why it has no token
+    /// when it has none.
+    #[serde(default)]
+    presents_voucher: bool,
+}
+
 /// Creates a directory that only its owner can use, with those above it when
 /// `with_parents` says so.
 fn private_directory(path: &Path, with_parents: bool) -> io::Result<()> {
@@ -254,7 +269,7 @@ fn warn_unless_removed(path: &Path, remove: impl Fn(&Path) -> io::Result<()>) {
     if let Err(error) = remove(path)
         && !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
     {
-        eprintln!("warning: cannot remove {}: {error}", path.display());
+        say!("warning: cannot remove {}: {error}", path.display());
     }
 }
 
@@ -292,19 +307,25 @@ struct Follow {
     /// The request, once `kynes collect` can resume it.
     resumable: RefCell<Option<RequestId>>,
     last: RefCell<Last>,
-    /// Whether the request presents a voucher, as far as the submission that
-    /// is sent shows. It is decided at once then, by the voucher.
+    /// Whether the request presents a voucher, which decides it at once.
     presents_voucher: Cell<bool>,
     /// Whether it has said that the request is undecided, and where an
     /// operator reviews it.
     said_undecided: Cell<bool>,
 }
 
-/// Submits a request of `kind` with `content`, and follows it as `wait` says.
+/// Submits a request of `kind` with what `content` comes to, and follows it as
+/// `wait` says. The time that `--timeout` gives starts before `content` does.
 /// Returns the exit code.
-pub(super) async fn submit(kind: &str, content: Map<String, Value>, agent: &AgentArgs, wait: &WaitArgs, json: bool) -> u8 {
+pub(super) async fn submit(
+    kind: &str,
+    content: impl Future<Output = Result<Map<String, Value>, Stop>>,
+    agent: &AgentArgs,
+    wait: &WaitArgs,
+    json: bool,
+) -> u8 {
     match Follow::new(false, wait, json) {
-        Ok(follow) => follow.to_the_end(follow.submit(kind, content, agent)).await,
+        Ok(follow) => follow.to_the_end(async { follow.submit(kind, content.await?, agent).await }).await,
         Err(Stop(code)) => code,
     }
 }
@@ -351,22 +372,22 @@ impl Follow {
     fn timed_out(&self) -> u8 {
         let ended = "the time given with --timeout ended";
         if self.resumable.borrow().is_none() {
-            eprintln!("error: {ended} before anything was sent, and nothing is stored: run the command again");
+            say!("error: {ended} before anything was sent, and nothing is stored: run the command again");
             return 3;
         }
         let code = match &*self.last.borrow() {
             Last::Answered(outcome) => {
                 self.print_json(outcome);
                 let standing = if outcome.status == Status::Approved { "is approved and not collected yet" } else { "is not decided yet" };
-                eprintln!("error: {ended}, and the request {standing}");
+                say!("error: {ended}, and the request {standing}");
                 5
             }
             Last::NotAnswered(reason) => {
-                eprintln!("error: {ended}, and the last attempt failed: {reason}");
+                say!("error: {ended}, and the last attempt failed: {reason}");
                 3
             }
             Last::NoAttempt => {
-                eprintln!("error: {ended} before the service answered");
+                say!("error: {ended} before the service answered");
                 3
             }
         };
@@ -376,7 +397,7 @@ impl Follow {
 
     fn say_how_to_resume(&self) {
         if let Some(id) = &*self.resumable.borrow() {
-            eprintln!("`kynes collect {id} --wait` goes on from here.");
+            say!("`kynes collect {id} --wait` goes on from here.");
         }
     }
 
@@ -387,12 +408,18 @@ impl Follow {
             return;
         }
         match &outcome.review_url {
-            Some(url) => eprintln!("The request {} is stored and not decided yet. An operator reviews it at {url}", outcome.id),
-            None => eprintln!("The request {} is not decided yet.", outcome.id),
+            Some(url) => say!("The request {} is stored and not decided yet. An operator reviews it at {url}", outcome.id),
+            None => say!("The request {} is not decided yet.", outcome.id),
         }
     }
 
     async fn submit(&self, kind: &str, mut content: Map<String, Value>, agent: &AgentArgs) -> Result<u8, Stop> {
+        // No argument holds one, but the variables that name the subject may.
+        if let Some((field, _)) = content.iter().find(|(name, field)| *name != "voucher" && voucher::is_in(field)) {
+            return Err(usage(format_args!(
+                "the request's {field} would hold the text of a voucher, which whoever reads the request could use"
+            )));
+        }
         let service = AgentService::open(agent, None).await?;
         let (pickup_secret, pickup_hash, id) = new_pickup_secret()?;
         content.insert("kind".to_owned(), json!(kind));
@@ -401,7 +428,7 @@ impl Follow {
         let saved = Saved::locate(id)?;
         saved.create(&pickup_secret, service.url(), &body)?;
         // From here on the request can be resumed, so the id is printed before anything is sent.
-        eprintln!("Request {id}: `kynes collect {id}` collects the result, and resumes this command if it stops.", id = saved.id);
+        say!("Request {id}: `kynes collect {id}` collects the result, and resumes this command if it stops.", id = saved.id);
         self.resumable.replace(Some(saved.id.clone()));
         let service = self.about(service, &pickup_secret, Some(&body));
 
@@ -424,7 +451,10 @@ impl Follow {
         let submission = saved.submission()?;
         let service = self.about(service, &pickup_secret, submission.as_deref());
         let mut outcome = Outcome { id: args.id.clone(), status: Status::Pending, created_at: None, review_url: None, token_file: None };
-        outcome.review_url = saved.receipt().map(|receipt| receipt.review_url);
+        if let Some(Submitted { receipt, presents_voucher }) = saved.receipt() {
+            outcome.review_url = Some(receipt.review_url);
+            self.presents_voucher.set(presents_voucher || self.presents_voucher.get());
+        }
         if let Some(body) = submission {
             outcome = self.send(&service, &saved, body).await?;
             if let Some(why) = self.why_no_token(outcome.status) {
@@ -463,14 +493,15 @@ impl Follow {
     async fn send(&self, service: &AgentService, saved: &Saved, body: String) -> Result<Outcome, Stop> {
         let attempt = async |_| service.call::<Receipt>(&saved.id, body.clone(), Duration::ZERO).await;
         let answer = self.answered(attempt, |receipt: Receipt| {
-            saved.submitted(&receipt);
-            Outcome {
-                id: receipt.id,
+            let outcome = Outcome {
+                id: receipt.id.clone(),
                 status: receipt.status,
-                created_at: Some(receipt.created_at),
-                review_url: Some(receipt.review_url),
+                created_at: Some(receipt.created_at.clone()),
+                review_url: Some(receipt.review_url.clone()),
                 token_file: None,
-            }
+            };
+            saved.submitted(receipt, self.presents_voucher.get());
+            outcome
         });
         match answer.await? {
             Ok(outcome) => {
@@ -482,7 +513,7 @@ impl Follow {
             }
             Err(ServiceError { code, message, field }) => {
                 let about = field.filter(|field| !field.is_empty()).unwrap_or(code);
-                eprintln!("error: token request rejected ({about}): {message}");
+                say!("error: token request rejected ({about}): {message}");
                 // Only now, so that a command that is stopped before it has said so can be run again and say it.
                 saved.remove();
                 Err(Stop(1))
@@ -508,14 +539,11 @@ impl Follow {
                 Outcome { status: pickup.status, ..known.clone() }
             });
             let outcome = answer.await?.map_err(|ServiceError { code, message, .. }| {
-                eprintln!("error: the service at {} does not hand over the result of the request {}: {message}", service.url(), saved.id);
+                say!("error: the service at {} does not hand over the result of the request {}: {message}", service.url(), saved.id);
                 if code == "not-found" {
-                    eprintln!("It does not hold this request. It may be another service, or its database was replaced.");
+                    say!("It does not hold this request. It may be another service, or its database was replaced.");
                 }
-                eprintln!(
-                    "The request's directory {} is kept: try again when that is settled, or submit a new request.",
-                    saved.dir.display()
-                );
+                say!("The request's directory {} is kept: try again when that is settled, or submit a new request.", saved.dir.display());
                 Stop(1)
             })?;
             if let Some(token) = token {
@@ -579,7 +607,7 @@ impl Follow {
             }
             if pause == SHORTEST_PAUSE * 2 {
                 // Not after the first one: a proxy that ends a long wait is no news.
-                eprintln!("Trying again for up to {} minutes: {reason}", TRY_AGAIN_FOR.as_secs() / 60);
+                say!("Trying again for up to {} minutes: {reason}", TRY_AGAIN_FOR.as_secs() / 60);
             }
             self.last.replace(Last::NotAnswered(reason.clone()));
             unanswered = Some((reason, end));
@@ -590,7 +618,7 @@ impl Follow {
 
     /// Ends a command whose service does not answer, for `reason`.
     fn give_up(&self, reason: &str) -> Stop {
-        eprintln!("error: {reason}");
+        say!("error: {reason}");
         self.say_how_to_resume();
         Stop(3)
     }
@@ -599,7 +627,7 @@ impl Follow {
     /// `why`.
     fn no_token(&self, saved: &Saved, outcome: &Outcome, why: &str) -> u8 {
         self.print_json(outcome);
-        eprintln!("error: {why}");
+        say!("error: {why}");
         // Only now, so that a command that is stopped before it has said so can be run again and say it.
         saved.remove();
         1
@@ -610,14 +638,14 @@ impl Follow {
         if self.json {
             return self.print_json(outcome);
         }
-        println!("{title}");
-        println!("Id:         {}", outcome.id);
-        println!("Status:     {}", json!(outcome.status).as_str().unwrap_or_default());
+        show!("{title}");
+        show!("Id:         {}", outcome.id);
+        show!("Status:     {}", json!(outcome.status).as_str().unwrap_or_default());
         if let Some(review_url) = outcome.review_url.as_ref().filter(|_| !self.collects) {
-            println!("Review URL: {review_url}");
+            show!("Review URL: {review_url}");
         }
         if let Some(token_file) = &outcome.token_file {
-            println!("Token file: {}", token_file.display());
+            show!("Token file: {}", token_file.display());
         }
     }
 
@@ -628,7 +656,7 @@ impl Follow {
             if self.collects {
                 (outcome.created_at, outcome.review_url) = (None, None);
             }
-            println!("{}", serde_json::to_string(&outcome).expect("an outcome serializes"));
+            show!("{}", serde_json::to_string(&outcome).expect("an outcome serializes"));
         }
     }
 }

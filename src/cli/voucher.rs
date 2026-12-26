@@ -1,21 +1,20 @@
 //! A voucher on the command line: where it is read from, and keeping its text
-//! out of what is printed.
+//! out of everywhere else. [`find_voucher`] says what one is.
 
-use std::io::Read;
+use std::ffi::OsString;
+use std::io::{self, Read};
 use std::path::PathBuf;
 
 use clap::Args;
+use serde_json::Value;
 
 use super::holder::{Stop, usage};
+use super::output::say;
 use crate::config::secret::{REDACTED, SecretString};
-use crate::server::terms::VOUCHER_PREFIX;
+use crate::server::terms::{VOUCHER_PREFIX, VOUCHER_SECRET_LENGTH, find_voucher};
 
 /// The environment variable that carries a voucher. A flag wins over it.
 pub const VOUCHER_ENV: &str = "KYNES_VOUCHER";
-
-/// How long the secret after [`VOUCHER_PREFIX`] is: 32 bytes in base64
-/// without padding.
-const SECRET_LENGTH: usize = 43;
 
 /// Where the voucher is read from. It is never a command-line argument.
 #[derive(Debug, Args)]
@@ -41,15 +40,21 @@ impl VoucherSource {
     /// whitespace is trimmed. Anything else than a voucher stops the command,
     /// so that no other text is sent in its place and no request goes to an
     /// operator that a voucher was meant to approve.
-    pub(super) fn read(&self) -> Result<Option<Voucher>, Stop> {
+    ///
+    /// A pipe can stay open without a word, so whoever waits for this can stop
+    /// waiting.
+    pub(super) async fn read(&self) -> Result<Option<Voucher>, Stop> {
         let (source, text) = if let Some(path) = &self.voucher_file {
-            let read = std::fs::read_to_string(path);
+            let file = path.clone();
+            let read = on_a_thread(move || std::fs::read_to_string(file)).await;
             ("--voucher-file", read.map_err(|error| usage(format_args!("cannot read the voucher file {}: {error}", path.display())))?)
         } else if self.voucher_stdin {
-            let mut text = String::new();
-            let read = std::io::stdin().read_to_string(&mut text);
-            read.map_err(|error| usage(format_args!("cannot read the voucher from standard input: {error}")))?;
-            ("--voucher-stdin", text)
+            let read = on_a_thread(|| {
+                let mut text = String::new();
+                io::stdin().read_to_string(&mut text).map(|_| text)
+            });
+            let read = read.await.map_err(|error| usage(format_args!("cannot read the voucher from standard input: {error}")))?;
+            ("--voucher-stdin", read)
         } else {
             match std::env::var_os(VOUCHER_ENV).map(|text| text.into_string()) {
                 None => return Ok(None),
@@ -61,47 +66,63 @@ impl VoucherSource {
         let text = text.trim();
         if secret_of(text).is_none() {
             return Err(usage(format_args!(
-                "what {source} gives is not a voucher: one is `{VOUCHER_PREFIX}` and {SECRET_LENGTH} characters after it"
+                "what {source} gives is not a voucher: one is `{VOUCHER_PREFIX}` and {VOUCHER_SECRET_LENGTH} characters after it"
             )));
         }
         Ok(Some(Voucher { text: SecretString::new(text.to_owned()), source }))
     }
 }
 
-/// Whether `character` can be in the secret of a voucher.
-fn in_a_secret(character: char) -> bool {
-    character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
+/// Runs a read that may never end on a thread of its own, which ends with the
+/// process.
+async fn on_a_thread(read: impl FnOnce() -> io::Result<String> + Send + 'static) -> io::Result<String> {
+    tokio::task::spawn_blocking(read).await.map_err(io::Error::other)?
 }
 
-/// The secret of a voucher, or `None` when `text` is not one.
+/// The secret of a voucher, or `None` when `text` is not exactly one.
 pub(super) fn secret_of(text: &str) -> Option<&str> {
-    text.strip_prefix(VOUCHER_PREFIX).filter(|secret| secret.len() == SECRET_LENGTH && secret.chars().all(in_a_secret))
+    let whole = find_voucher(text)? == (0..text.len());
+    text.strip_prefix(VOUCHER_PREFIX).filter(|secret| whole && secret.len() == VOUCHER_SECRET_LENGTH)
 }
 
-/// `text` without the secret of any voucher in it, for a message that may
-/// repeat what was given in the wrong place.
-pub(super) fn redacted(text: &str) -> String {
-    let mut parts = text.split(VOUCHER_PREFIX);
-    let mut shown = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        let rest = part.trim_start_matches(in_a_secret);
+/// `text` without the secret of any voucher in it.
+pub(crate) fn redacted(text: &str) -> String {
+    let (mut shown, mut rest) = (String::new(), text);
+    while let Some(voucher) = find_voucher(rest) {
+        shown.push_str(&rest[..voucher.start]);
         shown.push_str(VOUCHER_PREFIX);
-        shown.push_str(if rest.len() < part.len() { REDACTED } else { "" });
-        shown.push_str(rest);
+        shown.push_str(REDACTED);
+        rest = &rest[voucher.end..];
     }
-    shown
+    shown + rest
 }
 
-/// Ends the process as clap does for a command line it cannot parse, and does
-/// not repeat a voucher that was given as an argument.
-pub fn refuse(error: clap::Error) -> ! {
-    let said = error.render().to_string();
-    let shown = redacted(&said);
-    if shown == said {
-        error.exit();
+/// Whether `test` holds for any text in `value`, or for any name in it.
+pub(super) fn any_text(value: &Value, test: &impl Fn(&str) -> bool) -> bool {
+    match value {
+        Value::String(text) => test(text),
+        Value::Array(items) => items.iter().any(|item| any_text(item, test)),
+        Value::Object(fields) => fields.iter().any(|(name, field)| test(name) || any_text(field, test)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
     }
-    eprint!("{shown}");
-    std::process::exit(error.exit_code())
+}
+
+/// Whether `value` holds the text of a voucher.
+pub(super) fn is_in(value: &Value) -> bool {
+    any_text(value, &|text| find_voucher(text).is_some())
+}
+
+/// Ends any command that is given a voucher as an argument, before anything
+/// else looks at the arguments, with the exit code it returns. Other users and
+/// the shell's history can see an argument, and a label or a path would be
+/// sent, stored or printed.
+pub fn refuse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Option<u8> {
+    arguments.into_iter().skip(1).find(|argument| find_voucher(&argument.to_string_lossy()).is_some())?;
+    say!(
+        "error: an argument holds the text of a voucher, which is never given as one: give it to `kynes request` in {VOUCHER_ENV}, or \
+         with --voucher-file or --voucher-stdin"
+    );
+    Some(2)
 }
 
 #[cfg(test)]
@@ -128,13 +149,18 @@ mod tests {
 
     #[test]
     fn a_message_keeps_everything_but_the_secret() {
+        let secret = &"Ab3-_".repeat(9)[..43];
         for (said, shown) in [
-            ("no voucher here", "no voucher here"),
-            ("'kynes-voucher.Ab3-_' is not it", "'kynes-voucher.<redacted>' is not it"),
-            ("kynes-voucher.a, kynes-voucher.b", "kynes-voucher.<redacted>, kynes-voucher.<redacted>"),
-            ("one is `kynes-voucher.` and more", "one is `kynes-voucher.` and more"),
+            ("no voucher here".to_owned(), "no voucher here"),
+            (format!("'kynes-voucher.{secret}' is not it"), "'kynes-voucher.<redacted>' is not it"),
+            (
+                format!("{{\"a\":\"kynes-voucher.{secret}\",\"b\":\"kynes-voucher.{secret}\"}}"),
+                "{\"a\":\"kynes-voucher.<redacted>\",\"b\":\"kynes-voucher.<redacted>\"}",
+            ),
+            ("cannot read kynes-voucher.txt".to_owned(), "cannot read kynes-voucher.txt"),
+            ("one is `kynes-voucher.` and more".to_owned(), "one is `kynes-voucher.` and more"),
         ] {
-            assert_eq!(redacted(said), shown);
+            assert_eq!(redacted(&said), shown);
         }
     }
 }
