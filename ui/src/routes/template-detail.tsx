@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { CircleAlertIcon, HistoryIcon, PencilIcon, PlusIcon, RotateCwIcon, Trash2Icon } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { BackLink } from "@/components/back-link";
 import { Field } from "@/components/field";
@@ -24,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ApiError, api, describeError, type Template, type TemplateRevision } from "@/lib/api";
 import { templateQuery, templateRevisionsQuery, useMe } from "@/lib/queries";
+import { useStillHere } from "@/lib/still-here";
 import { templateName } from "@/lib/template-form";
 
 /** One template: what it holds, its revisions, and how any two of them differ. */
@@ -70,7 +71,6 @@ export function TemplateDetailView({ id }: { id: string }) {
         <>
           <PageHeading title={templateName(template.data, me.data?.operator ?? "")}>
             <div className="flex flex-wrap items-center gap-2">
-              <DeleteButton template={template.data} name={templateName(template.data, me.data?.operator ?? "")} />
               <Button asChild variant="outline">
                 <Link to="/templates/$id/edit" params={{ id }}>
                   <PencilIcon aria-hidden />
@@ -83,6 +83,10 @@ export function TemplateDetailView({ id }: { id: string }) {
                   New token
                 </Link>
               </Button>
+              {/* Set apart from what is done every day. */}
+              <div className="ml-3 border-l pl-5">
+                <DeleteButton template={template.data} name={templateName(template.data, me.data?.operator ?? "")} />
+              </div>
             </div>
           </PageHeading>
           <div className="flex flex-col gap-6">
@@ -228,17 +232,14 @@ function Compare({ revisions }: { revisions: TemplateRevision[] }) {
 function DeleteButton({ template, name }: { template: Template; name: string }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  // What is about to be deleted is read again when the question is asked, because someone may have saved a revision since.
+  const here = useStillHere();
   const [asking, setAsking] = useState(false);
-  const revisions = useQuery({ ...templateRevisionsQuery(template.id), enabled: asking, staleTime: 0 });
-  const latest = revisions.data?.[0];
-  const count = revisions.data?.length ?? 1;
 
   async function gone(said: string) {
     toast.success(said);
-    await navigate({ to: "/templates" });
-    queryClient.removeQueries({ queryKey: ["templates", "item", template.id] });
-    queryClient.removeQueries({ queryKey: ["templates", "revisions", template.id] });
+    if (here.current) await navigate({ to: "/templates" });
+    queryClient.removeQueries({ queryKey: templateQuery(template.id).queryKey });
+    queryClient.removeQueries({ queryKey: templateRevisionsQuery(template.id).queryKey });
     await queryClient.invalidateQueries({ queryKey: ["templates"] });
   }
 
@@ -264,18 +265,72 @@ function DeleteButton({ template, name }: { template: Template; name: string }) 
           <AlertDialogTitle>
             Delete <span className="font-mono">{name}</span>?
           </AlertDialogTitle>
-          <AlertDialogDescription>
-            This deletes the template and {count === 1 ? "its only revision" : `its ${count} revisions`}
-            {template.scope === "team" && " for every operator"}.{" "}
-            {latest && `The latest is revision ${latest.revision}, saved by ${latest["revised-by"]}. `}
-            Deleting cannot be undone. Tokens and requests made from the template stay as they are.
-          </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction onClick={() => remove.mutate()}>Delete template</AlertDialogAction>
-        </AlertDialogFooter>
+        <DeleteQuestion
+          template={template}
+          onConfirm={() => remove.mutate()}
+          onGone={() => {
+            setAsking(false);
+            void gone(`The template ${name} was already deleted.`);
+          }}
+        />
       </AlertDialogContent>
     </AlertDialog>
+  );
+}
+
+/** What deleting would take, read when the question is asked: someone may have saved a revision since the page was. It is not confirmed before that is there. */
+function DeleteQuestion({
+  template,
+  onConfirm,
+  onGone,
+}: {
+  template: Template;
+  onConfirm: () => void;
+  onGone: () => void;
+}) {
+  const revisions = useQuery({
+    // Kept apart from the page's own, and for this question only, so that nothing read earlier answers it.
+    queryKey: ["templates", "to-delete", template.id],
+    queryFn: () => api.templateRevisions(template.id),
+    gcTime: 0,
+  });
+  const missing = revisions.error instanceof ApiError && revisions.error.status === 404;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when it turns out to be gone.
+  useEffect(() => {
+    if (missing) onGone();
+  }, [missing]);
+  const count = revisions.data?.length ?? 0;
+  const latest = revisions.data?.[0];
+  const known = latest !== undefined && !revisions.isFetching && !revisions.isError;
+  return (
+    <>
+      <AlertDialogDescription aria-live="polite" className="min-h-15">
+        {known ? (
+          <>
+            This deletes the template and {count === 1 ? "its only revision" : `its ${count} revisions`}
+            {template.scope === "team" && " for every operator"}. The latest is revision {latest.revision}, saved by{" "}
+            {latest["revised-by"]}. Deleting cannot be undone. Tokens and requests made from the template stay as they
+            are.
+          </>
+        ) : revisions.isError && !revisions.isFetching ? (
+          `Its revisions could not be read. ${describeError(revisions.error)}`
+        ) : (
+          "Reading its revisions…"
+        )}
+      </AlertDialogDescription>
+      {revisions.isError && !revisions.isFetching && !missing && (
+        <Button variant="outline" size="sm" className="justify-self-start" onClick={() => revisions.refetch()}>
+          <RotateCwIcon aria-hidden />
+          Try again
+        </Button>
+      )}
+      <AlertDialogFooter>
+        <AlertDialogCancel>Cancel</AlertDialogCancel>
+        <AlertDialogAction disabled={!known} onClick={onConfirm}>
+          Delete template
+        </AlertDialogAction>
+      </AlertDialogFooter>
+    </>
   );
 }
