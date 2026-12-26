@@ -1573,6 +1573,13 @@ fn collect_calls_the_service_the_request_was_sent_to_whatever_is_configured_now(
     assert!(ended.stderr.contains(&format!("no credentials for the service at {}", world.gate.url)), "{}", ended.stderr);
     assert!(other.gate.arrived.lock().unwrap().is_empty());
 
+    // Nor does any service have to be configured, as when `request` was given a flag.
+    let bare = world.agent();
+    let config = bare.home.path().join(".config/kynes/client.yml");
+    std::fs::remove_file(&config).unwrap();
+    let submitted = bare.run(&with(REQUEST, &["--service-url", &world.gate.url, "--json"]), 0).json();
+    bare.run(&["collect", submitted["id"].as_str().unwrap()], 5);
+
     // Its secret is not read when it may not be sent: in offline mode, or in the clear to another machine.
     let arrived = world.gate.arrived.lock().unwrap().len();
     agent.credentials(&world.gate.url, "command: [touch, secret-was-read]");
