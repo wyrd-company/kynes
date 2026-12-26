@@ -2,6 +2,8 @@
 //!
 //! A handler reads its input into the `token` module's types and maps that module's errors to responses, so no token rule is repeated here. `docs/specifications/http-api.openapi.yml` defines every route and body, and the test suite holds the service to it.
 
+mod templates;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,8 +17,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, any};
 use axum::{Extension, Json, Router, middleware};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value, json};
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 
@@ -26,7 +28,7 @@ use super::custody::SignError;
 use super::store::{
     AddOutcome, ClaimOutcome, DenyOutcome, OperatorRecord, RequestKind, RequestRecord, RequestStatus, StoreError, TokenRecord,
 };
-use super::terms::{self, Nonconforming};
+use super::terms::{self, Nonconforming, OperatorChoice, Terms};
 use super::{Attempt, Service, Unstored};
 use crate::identity::{Identity, IdentityError, Kind};
 use crate::token::{self, Grant, GrantEntry, OPERATOR_GRANT, RequestError, TokenRequest};
@@ -189,17 +191,47 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for JsonBody<T> {
     type Rejection = ApiError;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, ApiError> {
-        let bytes = Bytes::from_request(request, state)
-            .await
-            .map_err(|rejection| ApiError::bad_request(format!("The body could not be read: {}", rejection.body_text())))?;
-        parse_json(&bytes).map(JsonBody)
+        parse_json(&read_body(request, state).await?).map(JsonBody)
+    }
+}
+
+async fn read_body<S: Send + Sync>(request: Request, state: &S) -> Result<Bytes, ApiError> {
+    let read = Bytes::from_request(request, state).await;
+    read.map_err(|rejection| ApiError::bad_request(format!("The body could not be read: {}", rejection.body_text())))
+}
+
+/// The fields that a body has beside [`Terms`].
+trait OwnFields: DeserializeOwned {
+    const NAMES: &'static [&'static str];
+}
+
+/// A JSON body that is [`Terms`] with fields of its own beside them, answered as [`JsonBody`] when it is not. Each part names the fields it fails at, which one type that holds the other as its own fields could not.
+struct BodyWithTerms<T> {
+    own: T,
+    terms: Terms,
+}
+
+impl<T: OwnFields, S: Send + Sync> FromRequest<S> for BodyWithTerms<T> {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, ApiError> {
+        let fields: Map<String, Value> = parse_json(&read_body(request, state).await?)?;
+        let (own, terms): (Map<_, _>, Map<_, _>) = fields.into_iter().partition(|(name, _)| T::NAMES.contains(&name.as_str()));
+        Ok(BodyWithTerms { own: conforming(Value::Object(own))?, terms: conforming(Value::Object(terms))? })
     }
 }
 
 /// Reads a JSON body as [`JsonBody`] says.
 fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ApiError> {
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let value = serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {
+    let value = conforming(&mut deserializer)?;
+    deserializer.end().map_err(|error| ApiError::bad_request(format!("The body is not JSON: {}.", without_position(&error))))?;
+    Ok(value)
+}
+
+/// Reads JSON into the shape `T`, naming the field that does not have it.
+fn conforming<'de, T: DeserializeOwned>(json: impl Deserializer<'de, Error = serde_json::Error>) -> Result<T, ApiError> {
+    serde_path_to_error::deserialize(json).map_err(|error| {
         let path = error.path().to_string();
         let inner = error.into_inner();
         let message = without_position(&inner);
@@ -213,9 +245,7 @@ fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ApiError> {
             field = if field.is_empty() { name.to_owned() } else { format!("{field}.{name}") };
         }
         ApiError::invalid(field, message)
-    })?;
-    deserializer.end().map_err(|error| ApiError::bad_request(format!("The body is not JSON: {}.", without_position(&error))))?;
-    Ok(value)
+    })
 }
 
 /// A serde_json error's message without the line and column, which say nothing to a person filling in a form.
@@ -249,13 +279,6 @@ pub struct SubjectBody {
     pub id: String,
 }
 
-/// The operator choice in a request or a response.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OperatorChoiceBody {
-    pub delegable: bool,
-}
-
 /// A grant row in a request or a response.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -272,7 +295,7 @@ pub struct TokenRequestBody {
     pub label: String,
     pub subject: SubjectBody,
     #[serde(default)]
-    pub operator_choice: Option<OperatorChoiceBody>,
+    pub operator_choice: Option<OperatorChoice>,
     #[serde(default)]
     pub grants: Vec<GrantRow>,
     #[serde(default)]
@@ -318,7 +341,7 @@ struct TokenEntry {
     id: String,
     label: String,
     subject: SubjectBody,
-    operator_choice: Option<OperatorChoiceBody>,
+    operator_choice: Option<OperatorChoice>,
     grants: Vec<GrantRow>,
     directives: Vec<String>,
     issued_at: String,
@@ -436,6 +459,10 @@ impl Routes {
         self.add(Method::POST, path, axum::routing::post(handler))
     }
 
+    fn delete<H: Handler<T, Arc<Service>>, T: 'static>(self, path: &'static str, handler: H) -> Routes {
+        self.add(Method::DELETE, path, axum::routing::delete(handler))
+    }
+
     fn put<H: Handler<T, Arc<Service>>, T: 'static>(self, path: &'static str, handler: H) -> Routes {
         self.add(Method::PUT, path, axum::routing::put(handler))
     }
@@ -463,6 +490,12 @@ fn routes() -> Routes {
         .get("/api/requests/{id}", get_request)
         .post("/api/requests/{id}/approve", approve_request)
         .post("/api/requests/{id}/deny", deny_request)
+        .get("/api/templates", templates::list)
+        .post("/api/templates", templates::create)
+        .get("/api/templates/{id}", templates::get)
+        .delete("/api/templates/{id}", templates::delete)
+        .get("/api/templates/{id}/revisions", templates::revisions)
+        .post("/api/templates/{id}/revisions", templates::revise)
         .get("/api/grant-names", get_grant_names)
         .put("/api/grant-names", set_grant_names)
 }
@@ -596,7 +629,7 @@ struct SubmittedToken {
     label: String,
     subject: SubjectBody,
     #[serde(default)]
-    operator_choice: Option<OperatorChoiceBody>,
+    operator_choice: Option<OperatorChoice>,
     #[serde(default)]
     grants: Vec<GrantRow>,
     #[serde(default)]

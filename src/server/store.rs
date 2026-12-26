@@ -1,6 +1,8 @@
-//! SQLite storage for operators, tokens, requests and grant names: one file, `kynes.db`, in the state directory.
+//! SQLite storage for operators, tokens, requests, templates and grant names: one file, `kynes.db`, in the state directory.
 //!
 //! The schema is created when the file is new, and a database an earlier release wrote is upgraded in place. Times are Unix seconds. Every call runs on a blocking thread, one at a time.
+
+pub mod templates;
 
 use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -22,7 +24,7 @@ const LOCK_FILE_NAME: &str = "kynes.lock";
 pub const DEFAULT_GRANT_NAMES: [&str; 2] = ["merge", "release"];
 
 /// The schema this version writes, kept in SQLite's `user_version`.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// Requests of every kind. `client`, `pickup_hash` and `submission_hash` are null for a request stored before clients had credentials.
 const REQUESTS_SCHEMA: &str = "
@@ -700,8 +702,11 @@ fn prepare(connection: &mut Connection) -> Result<(), String> {
             transaction.execute_batch(REQUESTS_SCHEMA).map_err(|error| error.to_string())?;
             transaction.execute_batch(MOVE_TOKEN_REQUESTS).map_err(|error| error.to_string())?;
         }
-        SCHEMA_VERSION => {}
+        3 | SCHEMA_VERSION => {}
         other => return Err(format!("{FILE_NAME} has schema version {other}, which this version of Kynes does not read")),
+    }
+    if version < 4 {
+        transaction.execute_batch(templates::SCHEMA).map_err(|error| error.to_string())?;
     }
     // A token may have been signed for each of these, and it was neither stored nor delivered. Opening one again could sign a second.
     transaction.execute("UPDATE requests SET status = 'interrupted' WHERE status = 'issuing'", []).map_err(|error| error.to_string())?;
@@ -875,6 +880,30 @@ mod tests {
 
         assert_eq!(store.add_request(request()).await.unwrap(), AddOutcome::Added);
         assert_eq!(store.requests("alice", false).await.unwrap().len(), 1);
+    }
+
+    /// A column or an index that one upgrade forgets shows here, whichever version the database comes from.
+    #[test]
+    fn an_upgraded_database_has_the_schema_of_a_new_one() {
+        let schema = |before: Option<&str>| {
+            let dir = tempfile::tempdir().unwrap();
+            if let Some(before) = before {
+                Connection::open(dir.path().join(FILE_NAME)).unwrap().execute_batch(before).unwrap();
+            }
+            drop(Store::open(dir.path()).unwrap());
+            let connection = Connection::open(dir.path().join(FILE_NAME)).unwrap();
+            let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+            let mut statement = connection.prepare("SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name").unwrap();
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?.split_whitespace().collect()))).unwrap();
+            (version, rows.collect::<rusqlite::Result<Vec<(String, String)>>>().unwrap())
+        };
+        let version_1 = format!("{SCHEMA} PRAGMA user_version = 1;");
+        let earlier =
+            [&version_1, include_str!("../../tests/fixtures/kynes-0.1.4.sql"), include_str!("../../tests/fixtures/kynes-schema-3.sql")];
+        for before in earlier {
+            assert_eq!(schema(Some(before)), schema(None));
+        }
+        assert_eq!(schema(None).0, SCHEMA_VERSION);
     }
 
     #[tokio::test]

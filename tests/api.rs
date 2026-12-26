@@ -169,7 +169,7 @@ async fn every_session_endpoint_answers_401_without_a_valid_session() {
     let forged = other_key.start("alice", harness.now()).await.unwrap();
     let forged = Session(forged.to_str().unwrap().split(';').next().unwrap().to_owned());
     let endpoints = harness.openapi.session_endpoints();
-    assert_eq!(endpoints.len(), 13, "{endpoints:?}");
+    assert_eq!(endpoints.len(), 19, "{endpoints:?}");
     harness.advance(time::Duration::hours(12));
     for session in [None, Some(&forged), Some(&alice)] {
         for endpoint in &endpoints {
