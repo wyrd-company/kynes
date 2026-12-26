@@ -62,7 +62,7 @@ Open the review URL or choose the proposal in **Requests**. For a revision, the 
 
 Choose a destination before approving. **New template** lets you set the name and choose **Personal** or **Team**. You can also add a revision to a team template or one of your personal templates. A team approval shares what you save with the agent. A personal approval shares only the fact that you approved. **Deny request** closes the proposal without saving anything.
 
-When a revision is saved during your review, Kynes refreshes the comparison and keeps your edits for another approval. A proposal keeps its original template's identity when a template is deleted and its name is reused. Choose a destination explicitly when the original is gone.
+If the current revision was saved after the one on which your draft is based, look beside **Approve revision** for the changes your terms would undo and who saved them. If someone saves a revision while you review, Kynes refuses the first approval and keeps your draft. When approving would undo a change, you can edit the draft to keep it, choose **Keep these terms and accept the losses**, or load the newer revision into the editor. Loading replaces the draft terms and can be undone. The agent's proposal stays visible so you can apply their changes to the newer terms. Approval is blocked until the draft keeps the newer changes or you accept the listed losses. If the original template is deleted, choose a destination explicitly even when the same name becomes available again.
 
 ## Delete a template
 

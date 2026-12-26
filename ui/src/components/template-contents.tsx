@@ -5,7 +5,7 @@ import { DirectiveList, GrantList } from "@/components/token-contents";
 import { Badge } from "@/components/ui/badge";
 import { VisibleText } from "@/components/visible-text";
 import type { Template, TemplateRevision, Terms } from "@/lib/api";
-import { type Difference, differences, lifetimeText, limitsText } from "@/lib/template-form";
+import { type Difference, differences, type ListChange, lifetimeText, limitsText } from "@/lib/template-form";
 import { formatDateTime } from "@/lib/time";
 import { lookAlikes } from "@/lib/visible";
 
@@ -61,9 +61,14 @@ export function TermsSummary({ terms }: { terms: Terms }) {
 export function TermsDifference({ before, after, same }: { before: Terms; after: Terms; same: string }) {
   const found = differences(before, after);
   if (found.length === 0) return <p>{same}</p>;
+  return <TermsChanges changes={found} />;
+}
+
+/** A comparison whose changes have already been selected. */
+export function TermsChanges({ changes }: { changes: Difference[] }) {
   return (
     <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-[8rem_1fr]">
-      {found.map((difference) => (
+      {changes.map((difference) => (
         <SummaryRow key={difference.part} term={difference.part}>
           <Changed difference={difference} />
         </SummaryRow>
@@ -108,10 +113,10 @@ function Changed({ difference }: { difference: Difference }) {
 }
 
 function ListChanged<Item>({
-  change: { removed, added, reordered },
+  change: { removed, added, reordered, previousOrder },
   show,
 }: {
-  change: { removed: Item[]; added: Item[]; reordered: Item[] | null };
+  change: ListChange<Item>;
   show: (items: Item[]) => ReactNode;
 }) {
   return (
@@ -124,6 +129,11 @@ function ListChanged<Item>({
       {added.length > 0 && (
         <Side change="added" word="Added">
           {show(added)}
+        </Side>
+      )}
+      {previousOrder && (
+        <Side change="other" word="Current order">
+          {show(previousOrder)}
         </Side>
       )}
       {reordered && (

@@ -152,6 +152,8 @@ export interface ListChange<Item> {
   added: Item[];
   /** The whole list as it is afterwards, when what both have is in another order. */
   reordered: Item[] | null;
+  /** The previous order of the same rows when comparing a change that would be undone. */
+  previousOrder?: Item[];
 }
 
 /** `text` writes an item so that two are the same item when their texts are equal. */

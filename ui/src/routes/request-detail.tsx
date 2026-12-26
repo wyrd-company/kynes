@@ -152,7 +152,9 @@ export function RequestDetailView({ id }: { id: string }) {
           denyPending={deny.isPending}
           denyButton={
             <DenyButton
-              label={query.data.requested.label}
+              label={
+                "revises" in query.data.requested ? query.data.requested["source-name"] : query.data.requested.name
+              }
               kind="template"
               isPending={deny.isPending}
               onConfirm={() => deny.mutate()}
@@ -259,11 +261,12 @@ function DenyButton({
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
-            Deny <VisibleText text={label} />?
+            {kind === "template" ? "Deny the proposal for " : "Deny "}
+            <VisibleText text={label} />?
           </AlertDialogTitle>
           <AlertDialogDescription>
             {kind === "template"
-              ? "Denying closes the proposal. Nothing will be saved."
+              ? "Denying cannot be undone. Nothing will be saved."
               : "Denying cannot be undone. No token will be signed for this request, and the agent will need to submit a new request if it still needs authority."}
           </AlertDialogDescription>
         </AlertDialogHeader>
