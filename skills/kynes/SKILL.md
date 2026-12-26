@@ -70,7 +70,7 @@ Pass on only the grants the recipient's work needs, and only for as long as it n
 new_token=$(KYNES_TOKEN='<token>' kynes attenuate --to <kind>:<id> --keep <name>=<value> --ttl 2h)
 ```
 
-You can pass on a grant only when you hold it and it is marked "may be passed on". Add `--directive '<text>'` for a rule of your own that should bind the recipient. With no `--keep`, the recipient gets the directives and no grant. The recipient is named by its identity, so it must exist first.
+You can pass on a grant only when you hold it and it is marked "may be passed on". `Sealed: no` in the verification result means the token may be delegated, and each grant still has its own restriction. Add `--directive '<text>'` for a rule of your own that should bind the recipient. With no `--keep`, the recipient gets the directives and no grant. The recipient is named by its identity, so it must exist first.
 
 **A T3 Code thread** has its id only once it is started, so work in this order:
 
@@ -86,10 +86,10 @@ You can pass on a grant only when you hold it and it is marked "may be passed on
 
 When your work needs authority you do not hold, ask an operator for it. You propose the token, an operator reviews it in the Kynes web interface, and you collect what they signed. The operator gives you nothing by hand, so never ask them to paste a token.
 
-1. Submit the request. It returns as soon as the request is stored, and prints its id and the review URL (`--json` prints them as one object):
+1. Submit the request. It returns as soon as the request is stored, and prints its id and the review URL. With `--json`, read the `id` and `review-url` fields:
 
    ```sh
-   kynes request --label 'Release kynes 0.2.0' --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h
+   kynes request --label 'Merge the Kynes changes' --grant merge=wyrd-company/kynes --ttl 2h
    ```
 
    Ask only for what the work needs. The label says what it is for, `--grant` asks for a grant you will not pass on, and `--directive` proposes a rule.
