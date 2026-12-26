@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { BackLink } from "@/components/back-link";
 import { Field } from "@/components/field";
 import { PageHeading, Section } from "@/components/page";
+import { SetApart } from "@/components/set-apart";
 import { SteadyLabel } from "@/components/steady-label";
 import { RevisedBy, ScopeBadge, TermsDifference, TermsSummary } from "@/components/template-contents";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -84,10 +85,9 @@ export function TemplateDetailView({ id }: { id: string }) {
                   New token
                 </Link>
               </Button>
-              {/* Set apart from what is done every day. */}
-              <div className="ml-3 border-l pl-5">
+              <SetApart>
                 <DeleteButton template={template.data} name={templateName(template.data, me.data?.operator ?? "")} />
-              </div>
+              </SetApart>
             </div>
           </PageHeading>
           <div className="flex flex-col gap-6">

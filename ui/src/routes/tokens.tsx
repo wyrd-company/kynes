@@ -5,6 +5,7 @@ import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { CopyButton } from "@/components/copy-button";
 import { PageHeading } from "@/components/page";
+import { SetApart } from "@/components/set-apart";
 import { SteadyLabel } from "@/components/steady-label";
 import { DirectiveList, GrantList } from "@/components/token-contents";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -163,16 +164,22 @@ function TokenItem({ token, operator, now }: { token: TokenEntry; operator: stri
           <p>Never expires</p>
         )}
       </div>
-      {/* No wider than two of the three, so that the grants keep their room. */}
-      <div className="flex flex-wrap content-start items-start gap-2 md:max-w-58 md:justify-end">
-        <CopyButton value={token.token} label="token" />
-        {token.state === "live" && <RevokeButton token={token} />}
-        <Button asChild variant="outline" size="sm">
-          <Link to="/templates/new" search={{ token: token.id }}>
-            <BookmarkPlusIcon aria-hidden />
-            Save as template
-          </Link>
-        </Button>
+      <div className="flex flex-wrap items-start gap-y-2 md:flex-nowrap">
+        {/* In a row of columns they are one under the other, so that the grants keep their room. */}
+        <div className="flex flex-wrap gap-2 md:flex-col">
+          <CopyButton value={token.token} label="token" />
+          <Button asChild variant="outline" size="sm">
+            <Link to="/templates/new" search={{ token: token.id }}>
+              <BookmarkPlusIcon aria-hidden />
+              Save as template
+            </Link>
+          </Button>
+        </div>
+        {token.state === "live" && (
+          <SetApart>
+            <RevokeButton token={token} />
+          </SetApart>
+        )}
       </div>
     </li>
   );

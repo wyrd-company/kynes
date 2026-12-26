@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { CopyButton } from "@/components/copy-button";
 import { Field } from "@/components/field";
 import { PageHeading, Section } from "@/components/page";
+import { SetApart } from "@/components/set-apart";
 import { SteadyLabel } from "@/components/steady-label";
 import { SummaryRow } from "@/components/summary-row";
 import { TemplatePicker } from "@/components/template-picker";
@@ -90,7 +91,7 @@ export interface TokenEditorProps {
   onSigned: (entry: TokenEntry) => void;
   /** The request is no longer pending: someone decided it, or its token was signed now and could not be stored. */
   onDecided?: (error: ApiError) => void;
-  /** Extra controls placed beside the Preview button (such as Deny request on a pending request). */
+  /** What else can be done with what the form is about, such as denying the request, apart from the everyday actions. */
   secondaryActions?: ReactNode;
   /** Something else is being done with what the form is about, such as denying the request. */
   locked?: boolean;
@@ -401,7 +402,6 @@ export function TokenEditor({
                   shown={preview.isPending ? "Previewing…" : current ? "Preview again" : "Preview"}
                 />
               </Button>
-              {secondaryActions}
               <Button
                 type="button"
                 variant="ghost"
@@ -410,6 +410,7 @@ export function TokenEditor({
                 <BookmarkPlusIcon aria-hidden />
                 Save as template
               </Button>
+              {secondaryActions && <SetApart>{secondaryActions}</SetApart>}
               {previewed && !current && (
                 <p role="status" className="text-warning text-sm">
                   You changed the form since the preview. Preview it again to sign it.
