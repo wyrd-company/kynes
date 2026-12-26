@@ -149,6 +149,16 @@ tasks:
     desc: Run the end-to-end test of the issue's acceptance scenario against the local stack that `task stack:up` started
     env: *stack-env
     cmds:
+      - |
+          set -eu
+          probe=$(docker create --mount type=volume,destination=/data "$KYNES_IMAGE")
+          trap 'docker rm -v "$probe" >/dev/null' EXIT
+          openbao_image=$(docker compose --file tests/stack/compose.yml images --quiet openbao)
+          mode=$(docker run --rm --volumes-from "$probe:ro" --entrypoint stat "$openbao_image" -c '%a %u:%g' /data)
+          if [ "$mode" != "700 65532:65532" ]; then
+            echo "Expected a private state volume (700 65532:65532), got $mode." >&2
+            exit 1
+          fi
       - cargo test --locked --test stack -- --ignored
 
   lint:
