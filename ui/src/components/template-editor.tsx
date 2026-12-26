@@ -116,7 +116,10 @@ export function TemplateEditor({
           if (here.current) onSaved?.(settled);
           return;
         }
-        if (settled && here.current) return fieldErrors.clear();
+        if (settled) {
+          if (here.current) fieldErrors.clear();
+          return;
+        }
       } catch (further) {
         // What the answer was about could not be loaded. Saving again asks for it again.
         const why = `It was changed by someone else meanwhile, and that change could not be loaded. ${describeError(further)}`;

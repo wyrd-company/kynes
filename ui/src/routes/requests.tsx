@@ -105,6 +105,7 @@ function ListSkeleton() {
 function RequestItem({ entry, operator }: { entry: RequestEntry; operator: string }) {
   const headingId = useId();
   const shown = entry.approved ?? entry.requested;
+  const proposal = entry.kind === "template" ? entry.requested : null;
   const who = entry.kind === "template" ? entry.requested["requested-by"] : entry.requested.subject;
   return (
     <li
@@ -115,8 +116,13 @@ function RequestItem({ entry, operator }: { entry: RequestEntry; operator: strin
         <h2 id={headingId} className="font-semibold break-words">
           <VisibleText text={shown.label} />
         </h2>
+        {proposal && (
+          <p className="mt-0.5 text-sm wrap-anywhere">
+            {"revises" in proposal ? "Revision of " : "New template "}
+            <code>{"revises" in proposal ? proposal["source-name"] : proposal.name}</code>
+          </p>
+        )}
         <p className="text-muted-foreground mt-0.5 text-sm break-words">
-          {entry.kind === "template" ? "Template proposal · " : ""}
           {subjectKindLabel(who.kind)}:{" "}
           <VisibleText text={who.id} className="inline-block max-w-full font-mono wrap-anywhere" />
         </p>
