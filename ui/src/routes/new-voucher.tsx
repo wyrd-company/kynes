@@ -31,7 +31,6 @@ import { VisibleText } from "@/components/visible-text";
 import { VoucherLimitsSummary } from "@/components/voucher-contents";
 import { ApiError, api, type CreatedVoucher, describeError, type Template, type VoucherTerms } from "@/lib/api";
 import { meQuery, templateQuery, useMe, vouchersQuery } from "@/lib/queries";
-import { draftContent } from "@/lib/request-draft";
 import { sessionEnded } from "@/lib/session";
 import { useStillHere } from "@/lib/still-here";
 import { lifetimeText } from "@/lib/template-form";
@@ -436,11 +435,7 @@ function NewVoucher({ template }: { template?: Template }) {
                 shown={pending === "preview" ? "Previewing…" : current ? "Preview again" : "Preview"}
               />
             </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => asTemplate.start(voucherTemplate(form), draftContent(form))}
-            >
+            <Button type="button" variant="outline" onClick={() => asTemplate.start(voucherTemplate(form))}>
               Save as template
             </Button>
             {preview && !current && (

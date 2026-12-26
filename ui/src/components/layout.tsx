@@ -3,6 +3,7 @@ import { Link, Outlet } from "@tanstack/react-router";
 import { ExternalLinkIcon, LogOutIcon } from "lucide-react";
 import { toast } from "sonner";
 import { KynesMark, REPORT_ISSUE_URL } from "@/components/kynes-mark";
+import { LinkedTemplateDrafts } from "@/components/save-as-template";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { describeError, signOutRequest } from "@/lib/api";
@@ -80,7 +81,9 @@ export function AppLayout() {
         </div>
       </header>
       <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">
-        <Outlet />
+        <LinkedTemplateDrafts key={me.data?.operator}>
+          <Outlet />
+        </LinkedTemplateDrafts>
       </main>
       <footer className="border-t">
         <div className="mx-auto flex max-w-6xl items-center justify-end px-4 py-1.5 sm:px-6">

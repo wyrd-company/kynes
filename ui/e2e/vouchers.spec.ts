@@ -242,7 +242,7 @@ test("template limits prefill the voucher, used threads appear, and both cancell
   await checked(page, "vouchers-all");
 });
 
-test("fixed dates become a choice when the operator saves a voucher as a template", async ({ page }) => {
+test("a voucher page reopens its template draft, keeping a fixed date as a choice", async ({ page }) => {
   await signIn(page, "template");
   await start(page, "Backup window");
   await limits(page).getByRole("radio", { name: "No time limit" }).click();
@@ -267,7 +267,14 @@ test("fixed dates become a choice when the operator saves a voucher as a templat
   await expect(page.getByText("This voucher has a fixed deadline.", { exact: false })).toBeVisible();
   await expect(limits(page).getByRole("radio", { checked: true })).toHaveCount(0);
   await checked(page, "voucher-save-template");
-  await page.getByLabel("Name", { exact: true }).fill("backup-window");
+  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  await name.fill("backup-window");
+  await page.getByLabel("Label", { exact: true }).fill("Edited backup window terms");
+  await page.getByRole("link", { name: "Back to voucher" }).click();
+  await page.getByRole("link", { name: "Save as template" }).click();
+  await expect(name).toHaveValue("backup-window");
+  await expect(page.getByLabel("Label", { exact: true })).toHaveValue("Edited backup window terms");
+  await checked(page, "template-reopened-from-voucher-page");
   await page.getByRole("button", { name: "Save template" }).click();
   await expect(page.getByText("Choose a duration for the voucher or no time limit.")).toBeVisible();
   await limits(page).getByRole("radio", { name: "1 hour" }).click();

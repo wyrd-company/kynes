@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 import { BackLink } from "@/components/back-link";
 import { LoadedNow } from "@/components/loaded-now";
 import { PageHeading } from "@/components/page";
-import { NewTemplateEditor } from "@/components/save-as-template";
+import { LinkedTemplateEditor, NewTemplateEditor } from "@/components/save-as-template";
+import type { Template } from "@/lib/api";
 import { tokenQuery, voucherQuery } from "@/lib/queries";
 import { emptyTemplateForm, formFromToken, formFromVoucher, type TemplateForm } from "@/lib/template-form";
 
@@ -21,7 +22,7 @@ export function NewTemplateView({ token, voucher }: { token?: string; voucher?: 
         }}
       >
         {(found) => (
-          <NewTemplate initialForm={formFromVoucher(found)} voucher={voucher}>
+          <NewTemplate initialForm={formFromVoucher(found)} source={`voucher:${voucher}`} voucher={voucher}>
             <p>Save the voucher's terms and limits for reuse. Empty the grant values that vary.</p>
           </NewTemplate>
         )}
@@ -47,7 +48,7 @@ export function NewTemplateView({ token, voucher }: { token?: string; voucher?: 
       }}
     >
       {(found) => (
-        <NewTemplate initialForm={formFromToken(found)}>
+        <NewTemplate initialForm={formFromToken(found)} source={`token:${token}`}>
           <p>
             The template keeps what the token holds, except who it is for. Empty the values that vary. The token stays
             as it is.
@@ -61,13 +62,16 @@ export function NewTemplateView({ token, voucher }: { token?: string; voucher?: 
 function NewTemplate({
   initialForm,
   children,
+  source,
   voucher,
 }: {
   initialForm: TemplateForm;
   children: ReactNode;
+  source?: string;
   voucher?: string;
 }) {
   const navigate = useNavigate();
+  const onSaved = ({ id }: Template) => void navigate({ to: "/templates/$id", params: { id } });
   return (
     <>
       {voucher ? (
@@ -78,11 +82,11 @@ function NewTemplate({
         <BackLink to="/templates">Back to templates</BackLink>
       )}
       <PageHeading title="New template" />
-      <NewTemplateEditor
-        initialForm={initialForm}
-        intro={children}
-        onSaved={({ id }) => void navigate({ to: "/templates/$id", params: { id } })}
-      />
+      {source ? (
+        <LinkedTemplateEditor source={source} initial={initialForm} intro={children} onSaved={onSaved} />
+      ) : (
+        <NewTemplateEditor initialForm={initialForm} intro={children} onSaved={onSaved} />
+      )}
     </>
   );
 }

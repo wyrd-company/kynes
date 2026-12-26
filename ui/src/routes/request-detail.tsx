@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CircleAlertIcon, DatabaseIcon, RotateCwIcon } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { BackLink } from "@/components/back-link";
 import { CopyButton } from "@/components/copy-button";
@@ -30,8 +30,9 @@ import {
 import { requestQuery, tokenQuery, tokensQuery, useMe } from "@/lib/queries";
 import { matchesToken, useRequestDraft } from "@/lib/request-draft";
 import { useStillHere } from "@/lib/still-here";
+import { formFromTokenForm } from "@/lib/template-form";
 import { formatDateTime } from "@/lib/time";
-import { formFromRequest } from "@/lib/token-form";
+import { formFromRequest, type TokenForm } from "@/lib/token-form";
 import { TemplateRequestDetail } from "@/routes/template-request";
 import { VoucherRequestDetail } from "@/routes/voucher-request";
 
@@ -49,6 +50,18 @@ export function RequestDetailView({ id }: { id: string }) {
   const [conflictMessage, setConflictMessage] = useState<string | null>(null);
   const [justDenied, setJustDenied] = useState(false);
   const asTemplate = useSaveAsTemplate("Back to the request", draft.saved);
+  const latestForm = useRef<TokenForm | null>(null);
+  const observeDraft = draft.observe;
+  const onDraftChange = useCallback(
+    (initial: TokenForm, form: TokenForm) => {
+      latestForm.current = form;
+      observeDraft(initial, form);
+    },
+    [observeDraft],
+  );
+  function saveAsTemplate() {
+    if (latestForm.current) asTemplate.start(formFromTokenForm(latestForm.current));
+  }
   const notFound = query.error instanceof ApiError && query.error.status === 404;
   const reviewing = entry?.status === "pending";
   const checkingStorage = signedHereButUnstored && reviewing;
@@ -246,7 +259,7 @@ export function RequestDetailView({ id }: { id: string }) {
               <Link to="/requests">Back to requests</Link>
             </Button>
             {asTemplate.hasWritten && (
-              <Button variant="outline" size="sm" onClick={asTemplate.resume}>
+              <Button variant="outline" size="sm" onClick={saveAsTemplate}>
                 Save as template
               </Button>
             )}
@@ -344,7 +357,7 @@ export function RequestDetailView({ id }: { id: string }) {
           )}
           {readNotice}
           {!showTokenDraft && asTemplate.hasWritten && (
-            <Button variant="outline" onClick={asTemplate.resume}>
+            <Button variant="outline" onClick={saveAsTemplate}>
               Save as template
             </Button>
           )}
@@ -354,7 +367,7 @@ export function RequestDetailView({ id }: { id: string }) {
               initialForm={initialForm}
               draft={asTemplate.draft}
               onSaveAsTemplate={asTemplate.onSaveAsTemplate}
-              onDraftChange={draft.observe}
+              onDraftChange={onDraftChange}
               requestClosed={Boolean(decisionNotice) || !reviewing}
               approvalFailure={approvalFailure}
               onPreviewRequest={clearFailure}
