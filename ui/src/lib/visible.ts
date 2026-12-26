@@ -115,16 +115,28 @@ export function hasHidden(text: string, keep = ""): boolean {
 /** A printable character of ASCII, or a line feed. */
 const isPlain = (char: string) => /[\n -~]/.test(char);
 
+/** The scripts whose letters whoever reads them tells from each other. */
+const SCRIPTS = ["Latin", "Greek", "Cyrillic", "Arabic", "Hebrew", "Han", "Hiragana", "Katakana", "Hangul"].map(
+  (script) => new RegExp(`\\p{Script=${script}}`, "u"),
+);
+
+/** Whether one letter may resemble another, such as the Cyrillic с the Latin c, or the Greek ο the Cyrillic о. Two plain ones do not. */
+function canResemble(one: string, other: string): boolean {
+  if (one === other) return true;
+  if (isPlain(one) || isPlain(other)) return isPlain(one) !== isPlain(other);
+  return !SCRIPTS.some((script) => script.test(one) && script.test(other));
+}
+
 /**
- * Whether two different texts can look the same: they differ in nothing but spaces and hidden characters, in how an accent is written, or in a letter
- * where the other has a plain one that it may resemble, such as the Cyrillic с and the Latin c.
+ * Whether two different texts can look the same: they differ in nothing but spaces and hidden characters, in how the same letters are written, such as
+ * an accent or three dots as one character or as more, or in letters that resemble each other.
  */
 export function canLookAlike(one: string, other: string): boolean {
   if (one === other) return false;
   const [a, b] = [one, other].map((text) =>
-    [...text.normalize("NFC")].filter((char) => char !== " " && !isHidden(char)),
+    [...text.normalize("NFKC")].filter((char) => char !== " " && !isHidden(char)),
   );
-  return a.length === b.length && a.every((char, index) => char === b[index] || isPlain(char) !== isPlain(b[index]));
+  return a.length === b.length && a.every((char, index) => canResemble(char, b[index]));
 }
 
 /** Where `one` differs from `other`: what is left of it without the beginning and the end that they share. */

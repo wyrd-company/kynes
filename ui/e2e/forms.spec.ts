@@ -77,17 +77,18 @@ test("a change of nothing but spaces shows wherever two revisions are compared",
 
 test("a letter that looks like another shows as what it is when only that changes", async () => {
   const { page } = grace;
-  // The first has the Cyrillic letter that looks like a c, and an e and an accent apart.
+  // The first has the Cyrillic letter that looks like a c, an e and an accent apart, and three dots as one character.
   const id = await createTemplate(page, unique("letters"), {
     ...grant("wyrd-\u0441ompany/kynes"),
     label: "Cafe\u0301",
+    directives: ["Wait\u2026"],
   });
-  await revise(page, id, 1, { ...grant("wyrd-company/kynes"), label: "Caf\u00E9" });
+  await revise(page, id, 1, { ...grant("wyrd-company/kynes"), label: "Caf\u00E9", directives: ["Wait..."] });
   await page.goto(`/templates/${id}`);
   const comparison = section(page, "Compare revisions");
   await expect(comparison).toContainText("Removedmerge = wyrd-\u0441U+0441");
   await expect(comparison).toContainText("Addedmerge = wyrd-company/kynes");
-  for (const mark of ["U+0301", "U+00E9"]) await expect(comparison).toContainText(mark);
+  for (const mark of ["U+0301", "U+00E9", "U+2026"]) await expect(comparison).toContainText(mark);
 });
 
 test("a space that cannot be seen shows before a token is signed, and not while one is typing", async () => {
