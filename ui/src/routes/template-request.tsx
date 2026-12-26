@@ -24,7 +24,7 @@ import { formatDateTime } from "@/lib/time";
 interface DetailProps {
   entry: TemplateRequestEntry;
   conflictMessage: string | null;
-  onDecided: (error: ApiError) => Promise<void>;
+  onDecided: (error: ApiError) => Promise<boolean>;
   denyPending: boolean;
   denyButton: ReactNode;
 }
@@ -192,8 +192,7 @@ function ReviewProposal({
 
   async function refused(error: ApiError) {
     if (error.code === "request-already-decided") {
-      await onDecided(error);
-      return true;
+      return (await onDecided(error)) ? ("reported" as const) : false;
     }
     if (creating && error.code === "template-name-in-use") {
       refreshTargets(await api.templates());
