@@ -175,18 +175,23 @@ fn a_stop_of_the_service_at_each_step_yields_one_token_or_none_and_uses_the_vouc
                         reached.unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
                         assert_eq!(world.requests()[&request], "issuing", "{at:?}: the use is stored before the key is used");
                     }
-                    // Sent once more, it is still signed once.
-                    StopAt::NotStored => world.gate.await_arrival("/requests"),
+                    // The retry proves the first answer reported the failed store.
+                    StopAt::NotStored => {
+                        world.gate.await_arrival("/requests");
+                        assert_eq!(world.requests()[&request], "issuing", "{at:?}: the signed token was not stored");
+                    }
                     StopAt::Stored => world.await_status(&["approved"]),
                 }
                 if at != StopAt::Unsent {
                     world.stop();
                 }
                 assert_eq!(agent.files(&request), UNSENT, "{at:?}: the submission is kept until it is answered");
+                world.start();
                 if at == StopAt::NotStored {
+                    // A retry can already be storing the held token when shutdown starts.
+                    // Leave the failure in place until the restart marks the claim interrupted.
                     world.fail_storing(false);
                 }
-                world.start();
                 let signed = world.keys.signed.load(Ordering::SeqCst);
                 let yields = matches!(at, StopAt::Unsent | StopAt::Stored);
                 let ended = agent.check(running.wait(), if yields { 0 } else { 1 });
