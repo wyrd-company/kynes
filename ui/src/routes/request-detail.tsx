@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { CopyButton } from "@/components/copy-button";
 import { PageHeading, Section } from "@/components/page";
+import { RequestClient } from "@/components/request-client";
 import { PreviewSummary, Signed, TokenEditor } from "@/components/token-editor";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -146,10 +147,18 @@ export function RequestDetailView({ id }: { id: string }) {
             key={query.data.id}
             initialForm={initialForm}
             intro={
-              <p>
-                Submitted {formatDateTime(query.data["created-at"])}. Review every field below—agent-submitted text is
-                untrusted. You can edit any field before previewing and signing, or deny the request.
-              </p>
+              <>
+                <p className="mb-2">
+                  <RequestClient client={query.data.client} />
+                </p>
+                <p>
+                  Submitted {formatDateTime(query.data["created-at"])}.{" "}
+                  {query.data.client === null &&
+                    "It was sent before clients had credentials, so anyone who could reach Kynes may have sent it. "}
+                  Review every field below—agent-submitted text is untrusted. You can edit any field before previewing
+                  and signing, or deny the request.
+                </p>
+              </>
             }
             signLabel="Approve and sign token"
             signFn={async (request) => {
@@ -256,11 +265,16 @@ function DecidedRequest({
         <Section
           title="Decision"
           description={
-            <p>
-              Submitted {formatDateTime(entry["created-at"])}. {entry.status === "approved" ? "Approved" : "Denied"}
-              {entry["decided-by"] ? ` by ${entry["decided-by"]}` : ""}
-              {entry["decided-at"] ? ` on ${formatDateTime(entry["decided-at"])}` : ""}.
-            </p>
+            <>
+              <p className="mb-2">
+                <RequestClient client={entry.client} />
+              </p>
+              <p>
+                Submitted {formatDateTime(entry["created-at"])}. {entry.status === "approved" ? "Approved" : "Denied"}
+                {entry["decided-by"] ? ` by ${entry["decided-by"]}` : ""}
+                {entry["decided-at"] ? ` on ${formatDateTime(entry["decided-at"])}` : ""}.
+              </p>
+            </>
           }
         >
           {entry.status === "approved" && token.data && (
