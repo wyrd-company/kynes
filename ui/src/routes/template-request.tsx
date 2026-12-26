@@ -9,7 +9,7 @@ import { PageHeading, Section } from "@/components/page";
 import { RequestClient } from "@/components/request-client";
 import { RequestDraftHeading } from "@/components/request-draft-heading";
 import { decisionWord, RequestStatusBadge } from "@/components/request-status";
-import { useRequestTemplate } from "@/components/save-as-template";
+import { useTemplateDraft } from "@/components/save-as-template";
 import { SetApart } from "@/components/set-apart";
 import { RevisedBy, TermsDifference, TermsSummary } from "@/components/template-contents";
 import { TemplateEditor } from "@/components/template-editor";
@@ -26,7 +26,7 @@ import {
   type TemplateRevision,
 } from "@/lib/api";
 import { requestQuery, useMe } from "@/lib/queries";
-import type { RequestDraft } from "@/lib/request-draft";
+import { draftContent, type RequestDraft } from "@/lib/request-draft";
 import { revisionLosses } from "@/lib/revision-losses";
 import { differences, formFromTerms, type TemplateForm, templateName, toTerms } from "@/lib/template-form";
 import { subjectKindLabel } from "@/lib/terms";
@@ -80,7 +80,11 @@ function proposalTitle(proposal: TemplateRequestEntry["requested"]) {
 
 export function TemplateRequestDetail(props: DetailProps) {
   const { entry, decisionNotice, draft } = props;
-  const asTemplate = useRequestTemplate(<p>Save your draft as a separate template.</p>, draft.saved);
+  const asTemplate = useTemplateDraft(
+    "Back to the request",
+    <p>Save your draft as a separate template.</p>,
+    draft.saved,
+  );
   const title = proposalTitle(entry.requested);
   const source = "revises" in entry.requested ? entry.requested : null;
   const closed = Boolean(decisionNotice) || entry.status !== "pending";
@@ -207,7 +211,7 @@ function ReviewProposal({
 }: DetailProps & {
   closed: boolean;
   decision: ReactNode;
-  asTemplate: ReturnType<typeof useRequestTemplate>;
+  asTemplate: ReturnType<typeof useTemplateDraft>;
   templates: Template[];
   originalHistory: TemplateRevision[];
 }) {
@@ -373,7 +377,12 @@ function ReviewProposal({
             <Button
               type="button"
               variant="outline"
-              onClick={() => asTemplate.start({ ...proposalDraft.current, name: "", scope: "personal" })}
+              onClick={() =>
+                asTemplate.start(
+                  { ...proposalDraft.current, name: "", scope: "personal" },
+                  draftContent(proposalDraft.current, targetId),
+                )
+              }
             >
               Save as template
             </Button>
@@ -384,8 +393,8 @@ function ReviewProposal({
         onFormChange={(form) => {
           if (acceptedLoss && acceptedLoss !== lossKey(losses(form))) setAcceptedLoss(null);
         }}
+        failure={approvalFailure}
         notice={(form, replace) => {
-          if (approvalFailure) return approvalFailure;
           if (refusal?.type === "deleted") {
             return (
               <Alert ref={reviewNotice} tabIndex={-1} variant="warning" className="scroll-mb-36">

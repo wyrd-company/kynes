@@ -9,7 +9,7 @@ import { PageHeading, Section } from "@/components/page";
 import { RequestClient } from "@/components/request-client";
 import { RequestDraftHeading } from "@/components/request-draft-heading";
 import { RequestStatusBadge } from "@/components/request-status";
-import { useRequestTemplate } from "@/components/save-as-template";
+import { useTemplateDraft } from "@/components/save-as-template";
 import { SetApart } from "@/components/set-apart";
 import { SourceMark } from "@/components/source-mark";
 import { SteadyLabel } from "@/components/steady-label";
@@ -29,7 +29,7 @@ import {
   type VoucherTerms,
 } from "@/lib/api";
 import { requestQuery, useMe } from "@/lib/queries";
-import type { RequestDraft } from "@/lib/request-draft";
+import { draftContent, type RequestDraft } from "@/lib/request-draft";
 import { sessionEnded } from "@/lib/session";
 import { lifetimeText } from "@/lib/template-form";
 import { subjectKindLabel } from "@/lib/terms";
@@ -80,7 +80,8 @@ export function VoucherRequestDetail({
   const [source, setSource] = useState(initial.source);
   const [preview, setPreview] = useState<Preview>();
   const [working, setWorking] = useState<"preview" | "approve" | "deny">();
-  const asTemplate = useRequestTemplate(
+  const asTemplate = useTemplateDraft(
+    "Back to the request",
     <p>Save these terms and limits for reuse. Empty the grant values that vary.</p>,
     draft.saved,
   );
@@ -450,7 +451,11 @@ export function VoucherRequestDetail({
                     />
                   </Button>
                 )}
-                <Button type="button" variant="outline" onClick={() => asTemplate.start(voucherTemplate(form))}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => asTemplate.start(voucherTemplate(form), draftContent(form))}
+                >
                   Save as template
                 </Button>
                 {reviewing && (

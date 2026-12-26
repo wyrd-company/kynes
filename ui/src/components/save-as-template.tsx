@@ -1,15 +1,17 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { CircleAlertIcon } from "lucide-react";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 import { toast } from "sonner";
 import { FormBackButton } from "@/components/back-link";
 import { PageHeading } from "@/components/page";
 import { TemplateEditor } from "@/components/template-editor";
 import type { TokenDraft } from "@/components/token-editor";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { api, type Template } from "@/lib/api";
 import { templateQuery, templatesQuery, useMe } from "@/lib/queries";
 import { draftContent } from "@/lib/request-draft";
 import { differences, formFromTokenForm, type TemplateForm, templateName, toTerms } from "@/lib/template-form";
-import type { TokenForm } from "@/lib/token-form";
 
 /** The editor for a new template, wherever its content comes from. */
 export function NewTemplateEditor({
@@ -17,12 +19,14 @@ export function NewTemplateEditor({
   written,
   keep,
   intro,
+  notice,
   onSaved,
 }: {
   initialForm: TemplateForm;
   written?: TemplateForm;
   keep?: RefObject<TemplateForm | null>;
   intro: ReactNode;
+  notice?: (form: TemplateForm, replace: (form: TemplateForm) => void) => ReactNode;
   onSaved: (template: Template) => void;
 }) {
   const queryClient = useQueryClient();
@@ -35,6 +39,7 @@ export function NewTemplateEditor({
       written={written}
       keep={keep}
       intro={intro}
+      notice={notice}
       saveLabel="Save template"
       save={async (form) => {
         const template = await api.createTemplate(form.scope, form.name, toTerms(form));
@@ -58,112 +63,72 @@ export function NewTemplateEditor({
   );
 }
 
-/** What was written for a template, and the token form it was made from. */
-interface Written {
-  of: string;
-  form: TemplateForm;
-  initial: TemplateForm;
-}
-
-/**
- * Lets a view hand its token form to the template editor, which takes the form's place until the template is saved or left. The token form is then as
- * it was, with its preview and what Undo restores, and what was written for the template is there again for as long as it comes from the same token.
- */
-export function useSaveAsTemplate(back: string, onSaved?: () => void) {
-  const [left, setLeft] = useState<{ draft: TokenDraft; open: boolean; written: Written | null } | null>(null);
+/** Keeps the token editor, including its preview and Undo, while creating a separate template. */
+export function useSaveAsTemplate(back: string, onSaved?: (template: Template) => void) {
+  const [draft, setDraft] = useState<TokenDraft>();
+  const template = useTemplateDraft(
+    back,
+    <p>
+      The template keeps what you filled in, except who the token is for. Empty the values that vary. Nothing is signed,
+      and the token is as you left it when you go back.
+    </p>,
+    onSaved,
+  );
   return {
-    /** What the token form held when it was left. */
-    draft: left?.draft,
-    onSaveAsTemplate: (draft: TokenDraft) => setLeft({ draft, open: true, written: left?.written ?? null }),
-    reset: () => setLeft(null),
-    hasWritten: left?.written != null,
-    resume: () => setLeft((previous) => previous && { ...previous, open: true }),
-    /** The template editor, while it is open. */
-    editor: left?.open ? (
-      <SaveAsTemplate
-        form={left.draft.form}
-        written={left.written}
-        independent={onSaved !== undefined}
-        back={back}
-        onDone={(written, saved) => {
-          if (saved) onSaved?.();
-          setLeft({ draft: left.draft, open: false, written });
-        }}
-      />
-    ) : null,
+    ...template,
+    draft,
+    onSaveAsTemplate(next: TokenDraft) {
+      setDraft(next);
+      template.start(formFromTokenForm(next.form), draftContent(next.form));
+    },
+    reset() {
+      setDraft(undefined);
+      template.reset();
+    },
   };
 }
 
-function SaveAsTemplate({
-  form,
-  written,
-  independent,
-  back,
-  onDone,
-}: {
-  form: TokenForm;
-  written: Written | null;
-  independent: boolean;
-  back: string;
-  onDone: (written: Written | null, saved?: boolean) => void;
-}) {
-  const of = JSON.stringify(form);
-  const previous = independent || written?.of === of ? written : null;
-  const [initialForm] = useState(() => previous?.initial ?? formFromTokenForm(form));
-  const now = useRef(initialForm);
-  return (
-    <>
-      <FormBackButton
-        onClick={() =>
-          onDone(
-            draftContent(initialForm) === draftContent(now.current)
-              ? null
-              : { of, form: now.current, initial: initialForm },
-          )
-        }
-      >
-        {back}
-      </FormBackButton>
-      <PageHeading title="Save as template" />
-      <NewTemplateEditor
-        initialForm={initialForm}
-        written={previous?.form}
-        keep={now}
-        intro={
-          <p>
-            The template keeps what you filled in, except who the token is for. Empty the values that vary. Nothing is
-            signed, and the token is as you left it when you go back.
-          </p>
-        }
-        onSaved={() => onDone(null, true)}
-      />
-    </>
-  );
+interface TemplateDraft {
+  source: string;
+  initial: TemplateForm;
+  written: TemplateForm;
+  earlier?: TemplateForm;
+  restored?: boolean;
+  open: boolean;
 }
 
-/** Keeps a separate template's own edits when its request changes or closes. */
-export function useRequestTemplate(intro: ReactNode, onSaved: () => void) {
-  const [session, setSession] = useState<{ initial: TemplateForm; written: TemplateForm; open: boolean }>();
+/** Starts from the current form and keeps the name, scope and any template edits made independently. */
+export function useTemplateDraft(back: string, intro: ReactNode, onSaved?: (template: Template) => void) {
+  const [session, setSession] = useState<TemplateDraft>();
   const keep = useRef<TemplateForm | null>(null);
+  const notice = useRef<HTMLDivElement>(null);
   return {
     hasWritten: session !== undefined,
-    start(initial: TemplateForm) {
-      setSession((old) => ({ ...(old ?? { initial, written: initial }), open: true }));
+    start(initial: TemplateForm, source = draftContent(initial)) {
+      setSession((old) => {
+        if (!old) return { source, initial, written: initial, open: true };
+        if (old.source === source) return { ...old, open: true };
+        const { name, scope } = old.written;
+        const changedTerms = draftContent({ ...old.written, name: old.initial.name, scope: old.initial.scope });
+        const earlier = changedTerms !== draftContent(old.initial) ? old.written : old.earlier;
+        return { source, initial, written: { ...initial, name, scope }, open: true, earlier };
+      });
     },
     resume: () => setSession((old) => old && { ...old, open: true }),
+    reset: () => setSession(undefined),
     editor: session?.open ? (
       <>
         <FormBackButton
           onClick={() => {
             const written = keep.current ?? session.written;
             setSession(
-              draftContent(session.initial) === draftContent(written)
+              !session.earlier && draftContent(session.initial) === draftContent(written)
                 ? undefined
-                : { ...session, written, open: false },
+                : { ...session, written, restored: false, open: false },
             );
           }}
         >
-          Back to the request
+          {back}
         </FormBackButton>
         <PageHeading title="Save as template" />
         <NewTemplateEditor
@@ -171,8 +136,37 @@ export function useRequestTemplate(intro: ReactNode, onSaved: () => void) {
           written={session.written}
           keep={keep}
           intro={intro}
-          onSaved={() => {
-            onSaved();
+          notice={(form, replace) => {
+            const earlier = session.earlier;
+            if (!earlier && !session.restored) return null;
+            return (
+              <Alert ref={notice} tabIndex={-1} variant={earlier ? "warning" : "info"}>
+                <CircleAlertIcon aria-hidden />
+                <AlertTitle>
+                  {earlier
+                    ? "Newer terms from the form replaced your template edits"
+                    : "Earlier template terms restored"}
+                </AlertTitle>
+                {earlier && (
+                  <AlertDescription>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        replace({ ...earlier, name: form.name, scope: form.scope });
+                        setSession((old) => old && { ...old, earlier: undefined, restored: true });
+                        requestAnimationFrame(() => notice.current?.focus());
+                      }}
+                    >
+                      Restore earlier template terms
+                    </Button>
+                  </AlertDescription>
+                )}
+              </Alert>
+            );
+          }}
+          onSaved={(saved) => {
+            onSaved?.(saved);
             setSession(undefined);
           }}
         />

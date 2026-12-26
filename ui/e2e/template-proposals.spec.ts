@@ -165,6 +165,67 @@ test("reviews an agent's revision against the current one and holds the editor w
   await context.close();
 });
 
+test("a failed revision approval keeps the loss review and its acceptance available", async ({ browser, baseURL }) => {
+  const operator = await signedIn(browser, baseURL ?? "", "failure-loss-reviewer");
+  const colleague = await signedIn(browser, baseURL ?? "", "failure-loss-colleague");
+  const { page } = operator;
+  try {
+    const id = await createTemplate(page, "failure-with-losses");
+    const sent = await submitRequest(page.request, baseURL ?? "", {
+      ...proposal,
+      revises: id,
+      replaces: 1,
+      directives: [...CONTENT.directives, "Publish the change log."],
+    });
+    expect(sent.status()).toBe(201);
+    const { id: request } = await sent.json();
+    await revise(colleague.page, id, 1, {
+      directives: [...CONTENT.directives, "Keep the backup."],
+      "lifetime-seconds": 7200,
+    });
+    await page.goto(`/requests/${request}`);
+    const approve = page.getByRole("button", { name: "Approve revision", exact: true });
+    const accept = page.getByRole("button", { name: "Keep these terms and accept the losses", exact: true });
+    const review = page.getByRole("region", { name: "Changes approval would undo" });
+    const failure = page.getByRole("alert").filter({ hasText: "The template was not saved" });
+    const endpoint = new RegExp(`/api/requests/${request}/approve$`);
+    await expect(approve).toBeDisabled();
+    await accept.click();
+    await page.route(endpoint, (route) => route.fulfill({ status: 503, json: { code: "storage-unavailable" } }));
+    await approve.click();
+    await expect(failure).toBeFocused();
+    await expect(failure).toContainText("The request is still pending.");
+    await expect(review).toContainText("Keep the backup");
+    await expect(page.getByText("You chose to keep these terms.", { exact: false })).toBeVisible();
+
+    await page
+      .getByRole("radiogroup", { name: "Time to live" })
+      .getByRole("radio", { name: "1 hour", exact: true })
+      .check();
+    await expect(approve).toBeDisabled();
+    await expect(failure).toBeVisible();
+    await expect(review).toContainText("Keep the backup");
+    await expect(accept).toBeEnabled();
+    await checkView(page, "proposal-failure-and-loss-review");
+
+    await page.getByRole("button", { name: "Load revision 2 into the editor" }).click();
+    await expect(failure).toBeVisible();
+    await page.getByRole("button", { name: "Undo loading revision 2" }).click();
+    await expect(accept).toBeEnabled();
+    await expect(failure).toBeVisible();
+    await accept.click();
+    await page.unroute(endpoint);
+    await approve.click();
+    await expect(page.getByText(/Saved revision 3 of/)).toBeVisible();
+    await expect(failure).toHaveCount(0);
+    expect(await call(page, "GET", `/api/templates/${id}`)).toMatchObject({ "lifetime-seconds": 3600 });
+    await call(page, "DELETE", `/api/templates/${id}`);
+  } finally {
+    await colleague.context.close();
+    await operator.context.close();
+  }
+});
+
 test("each loss sentence says what approval does and what the colleague did", async ({ browser, baseURL }) => {
   const operator = await signedIn(browser, baseURL ?? "", "wording-reviewer");
   const coworker = await signedIn(browser, baseURL ?? "", "bob");
