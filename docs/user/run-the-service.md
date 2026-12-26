@@ -201,7 +201,7 @@ Upgrade the service before any agent's CLI. The 0.1.4 `kynes request` command fa
 
 ### Roll back the service
 
-Before you stop the upgraded service, record the requests decided since the backup and whether you approved or denied each. Record every token revoked since the backup, including tokens revoked by cancelling vouchers, using its label, subject and issue time so you can identify it after restoring. The restored service has no record of these changes.
+Before you stop the upgraded service, record the requests decided since the backup and whether you approved or denied each. In **Tokens**, turn on **Show expired and revoked tokens**. Record each token revoked since the backup by its label, subject and expiry, including tokens revoked through a voucher. The restored service has no record of these changes.
 
 Use the same variables and installation options as above. The old image needs both the old configuration and the old database. Stop the upgraded service before restoring either file. Continue to the last command only when both restores succeed:
 
