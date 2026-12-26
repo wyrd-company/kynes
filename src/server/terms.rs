@@ -190,12 +190,10 @@ impl Terms {
     pub fn narrow(&self, asked: Narrowing, now: OffsetDateTime) -> Result<Terms, Nonconforming> {
         let mut narrowed = self.clone();
         if let Some(Held { operator_choice, grants }) = asked.held {
-            let may_delegate = |field: &str, asked: bool, held: bool| {
+            let may_delegate = |field: &str, what: &str, asked: bool, held: bool| {
                 if asked && !held {
-                    return Err(Nonconforming::new(
-                        format!("{field}.delegable"),
-                        "the voucher's tokens hold this one only as not delegable",
-                    ));
+                    let reason = format!("the voucher does not let {what} be passed on: ask for it as not delegable");
+                    return Err(Nonconforming::new(format!("{field}.delegable"), reason));
                 }
                 Ok(())
             };
@@ -203,13 +201,14 @@ impl Terms {
                 let held = self
                     .operator_choice
                     .ok_or_else(|| Nonconforming::new("operator-choice", "the voucher does not hold the operator choice"))?;
-                may_delegate("operator-choice", choice.delegable, held.delegable)?;
+                may_delegate("operator-choice", "the operator choice", choice.delegable, held.delegable)?;
             }
             for (index, row) in grants.iter().enumerate() {
                 let field = format!("grants[{index}]");
+                let grant = format!("the grant {}={}", row.name, row.value.as_deref().unwrap_or_default());
                 let held = self.grants.iter().find(|held| held.name == row.name && held.value == row.value);
-                let held = held.ok_or_else(|| Nonconforming::new(&field, "the voucher does not hold this grant"))?;
-                may_delegate(&field, row.delegable, held.delegable)?;
+                let held = held.ok_or_else(|| Nonconforming::new(&field, format!("the voucher does not hold {grant}")))?;
+                may_delegate(&field, &grant, row.delegable, held.delegable)?;
             }
             narrowed.operator_choice = operator_choice;
             narrowed.grants = grants;

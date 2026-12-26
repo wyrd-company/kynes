@@ -49,6 +49,12 @@ impl Keys {
         self.go.notified().await;
     }
 
+    /// Returns once a signature waits.
+    async fn waiting(&self) {
+        let waits = tokio::time::timeout(std::time::Duration::from_secs(10), self.waits.notified());
+        waits.await.expect("a signature is asked for");
+    }
+
     fn signed(&self) -> usize {
         self.signed.load(Ordering::SeqCst)
     }
@@ -535,7 +541,7 @@ async fn a_request_beyond_a_voucher_is_refused_and_neither_stored_nor_counted() 
         assert_eq!(refusal(&answer), refused(422, "invalid-request", field), "{asked}: {}", answer.text);
         assert!(!answer.text.contains(secret(voucher)), "{asked}: {}", answer.text);
     }
-    // One that is too large, or gives a field twice, is refused before that.
+    // One that is too large is refused before anything in it is looked at.
     let body = Pickup::new().submission(&presents(&voucher.text, json!({ "subject": { "kind": "other", "id": "x".repeat(65 * 1024) } })));
     assert_eq!(refusal(&bench.harness.submit_body(&body).await), refused(400, "bad-request", ""));
 
@@ -663,7 +669,7 @@ async fn a_use_that_was_reserved_in_time_yields_a_token_with_its_whole_lifetime(
     let voucher = bench.voucher(&release(json!({ "valid-for-seconds": 60, "max-tokens": 1 }))).await;
     bench.keys.then([Meets::Wait { signed: false }]);
     let ((pickup, answer), ()) = tokio::join!(bench.present(&voucher, json!({})), async {
-        bench.keys.waits.notified().await;
+        bench.keys.waiting().await;
         bench.harness.advance(time::Duration::hours(2));
         bench.keys.go.notify_one();
     });
@@ -706,7 +712,7 @@ async fn a_token_that_could_not_be_signed_uses_nothing_and_the_same_submission_i
     // The end that was asked for passes while the key is fetched.
     bench.keys.then([Meets::Wait { signed: false }]);
     let (late, ()) = tokio::join!(bench.harness.submit_body(&body), async {
-        bench.keys.waits.notified().await;
+        bench.keys.waiting().await;
         assert_eq!(bench.standing(&voucher).await, standing("used-up", 1, &[]), "it is reserved before the key is used");
         assert_eq!(bench.present(&voucher, json!({})).await.1.code(), "voucher-used-up");
         *bench.harness.clock.lock().unwrap() += time::Duration::hours(1);
@@ -745,7 +751,7 @@ async fn the_same_submission_sent_while_the_first_is_signed_gets_the_same_answer
         bench.keys.then([Meets::Wait { signed }]);
         let before = bench.keys.signed();
         let meanwhile = async {
-            bench.keys.waits.notified().await;
+            bench.keys.waiting().await;
             // Long enough for the second to have been answered, if it did not wait.
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             assert_eq!(bench.requests().last().unwrap(), "issuing");
@@ -802,7 +808,7 @@ async fn a_submission_that_waits_for_an_attempt_that_fails_is_told_to_send_it_ag
         bench.harness.submit_body(&body).await
     };
     let let_go = async {
-        bench.keys.waits.notified().await;
+        bench.keys.waiting().await;
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         bench.keys.go.notify_one();
     };
@@ -824,7 +830,7 @@ async fn a_connection_that_drops_while_the_token_is_signed_loses_neither_the_tok
         bench.keys.then([Meets::Wait { signed }]);
         tokio::select! {
             answer = bench.harness.submit_body(&body) => panic!("{}", answer.text),
-            () = bench.keys.waits.notified() => {}
+            () = bench.keys.waiting() => {}
         }
         bench.keys.go.notify_one();
         let again = bench.harness.submit_body(&body).await;
@@ -977,7 +983,7 @@ async fn a_token_that_is_being_signed_when_its_voucher_is_cancelled_is_discarded
                     bench.harness.collect(&pickup, 10).await
                 },
                 async {
-                    bench.keys.waits.notified().await;
+                    bench.keys.waiting().await;
                     let cancelled = bench.cancel(&voucher, body.clone()).await;
                     assert_eq!((&cancelled.body["state"], &cancelled.body["tokens-used"]), (&json!("cancelled"), &json!(2)));
                     bench.harness.advance(time::Duration::minutes(1));
