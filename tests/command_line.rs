@@ -1288,6 +1288,15 @@ fn a_successful_answer_is_printed_exactly_or_not_at_all() {
 }
 
 #[test]
+fn a_receipt_for_another_request_is_no_answer() {
+    let service = StandIn::start();
+    let client = Client::new(&service.url).credentials(&service.url, &literal());
+    service.route("/api/agent/requests", 201, receipt("id", "fedcba9876543210fedcba9876543210"));
+    let stderr = request_as(&client, ONCE, 3);
+    assert!(stderr.contains("but not as Kynes does") && !stderr.contains("fedcba"), "{stderr}");
+}
+
+#[test]
 fn offline_mode_stops_an_agent_command_wherever_it_is_set() {
     let service = StandIn::start();
     service.accept_requests();
