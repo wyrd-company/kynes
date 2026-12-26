@@ -38,11 +38,10 @@ products:
     highlights:
       - Sign a token for one T3 Code thread, Dagu workflow or run, with grants, directives and a time to live.
       - Submit token requests from the command line for an operator to review, edit, sign or deny in the web interface.
-      - Keep templates of what you grant, for yourself or the team, with revisions to compare and restore, and start a token from one.
-      - Verify a token with the operator's public key alone, and read who granted what to whom in plain sentences.
+      - Keep personal or team templates with revisions to compare and restore. Start a token or voucher from a template.
+      - Verify a token with the operator's public key and read who granted what to whom. A bundled skill guides agents.
       - Delegate by keeping a subset of the grants you may pass on; a delegation never adds to what it received.
       - See your live tokens and revoke one together with every token delegated from it.
-      - Ship a skill in the binary that tells an agent what a valid token means.
     media:
       - src: assets/demo.gif
         caption: A thread verifies its token, delegates the merge grant to a second thread, and the second thread finds it holds no release grant.
