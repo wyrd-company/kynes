@@ -134,7 +134,7 @@ Text by default; json with `--json`.
 | Code | Meaning |
 |---|---|
 | `0` | The request is stored; with --wait, the token was collected and its file is named in the output. |
-| `1` | The service refused the request, an operator denied it, or the service stopped while it was signing the token; with --wait also when the token has already expired or been revoked. Standard error says which. |
+| `1` | The service refused the request, an operator denied it, or the service stopped while it was signing the token; with --wait also when the token has already expired or been revoked, or the service no longer knows the request. Standard error says which. |
 | `2` | The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the state directory cannot be used, or the client's credentials are missing, cannot be read or were refused. When they were refused, kynes collect resumes. |
 | `3` | The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown. Once the request id is printed, kynes collect resumes. |
 | `5` | With --wait: --timeout ended the command before the token was collected; kynes collect resumes. |

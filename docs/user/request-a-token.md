@@ -63,6 +63,8 @@ Check it before you act. The operator may have changed what you asked for:
 kynes verify --token-file /home/agent/.local/state/kynes/requests/0123456789abcdef0123456789abcdef/token
 ```
 
+While the request is undecided, `kynes collect` also writes the review URL to standard error, so you can pass it on when `kynes request` was stopped before it printed one.
+
 You can collect the token again until it expires or is revoked, for example after its file was deleted. Collect it on the machine that submitted the request, as the same user: the secret that collects it is kept there, beside the token, and knowing the id or the review URL is not enough.
 
 To do both in one command, run `kynes request --wait`. It writes the review URL to standard error as soon as the request is stored, and ends with the path of the token file. `--json` prints the outcome of either command as one JSON object.
@@ -75,14 +77,14 @@ Name the thread with `--as` when you submit. You collect the token, and only tha
 kynes request --label 'Review the release' --as t3-thread:<thread-id> --grant merge=wyrd-company/kynes --ttl 2h
 ```
 
-`<thread-id>` is the id the thread was given. Send the thread the content of the token file in a message. Its own `kynes verify` accepts the token, and yours answers `not-holder`.
+`<thread-id>` is the id the thread was given. Send the thread the content of the token file in a message, and have it verify the token before it acts. Its own `kynes verify` accepts the token, and yours answers `not-holder`.
 
 ## When a command ends without the token
 
 | Exit code | What it means | What to do |
 |---|---|---|
 | `5` | The request is not decided yet, or `--timeout` ended the command first. | Run `kynes collect` again. |
-| `1` | There is no token to collect: the service refused the request, an operator denied it, the service stopped while it was signing, or the token has expired or been revoked. Standard error says which. | Submit a new request if you still need the token. When the message says that the service does not hold the request, check the service first. |
+| `1` | There is no token to collect: the service refused the request or does not hold it, an operator denied it, the service stopped while it was signing, or the token has expired or been revoked. Standard error says which. | Submit a new request if you still need the token. When the message says that the service does not hold the request, check the service first. |
 | `3` | The service did not answer. `kynes request`, and `kynes collect` with `--wait`, try again for five minutes before they give up. | Run `kynes collect` later. The request is not lost, and it is never submitted twice. |
 | `2` | The command line or the configuration is wrong, the request was not submitted from here, or the service refused the client's credentials. | Correct what the message names, then run `kynes collect`. |
 
