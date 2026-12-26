@@ -150,30 +150,75 @@ The service reads a client's secret for each request, so a changed secret takes 
 
 Each release publishes three image tags to GitHub Container Registry: the exact version (`ghcr.io/wyrd-company/kynes:X.Y.Z`), the minor line (`ghcr.io/wyrd-company/kynes:X.Y`), and `ghcr.io/wyrd-company/kynes:latest`. Pin to `:X.Y.Z` for controlled rollouts or `:X.Y` to follow patch releases.
 
-To upgrade the service container, pull the target tag and stop the running container:
+**Decide how long you can roll back before you upgrade.** Restoring the old database discards revocations made after the backup, so those tokens verify again if they are still within their lifetime. Tokens signed after the backup still verify until they expire, or indefinitely if they have no expiry. They are absent from the restored Tokens page, so there is no entry there to revoke. Pause signing until you decide to keep the upgrade. If you roll back, do it early and reapply revocations from the restored Tokens page before returning the service to use. If you have already signed tokens and cannot accept these effects, keep the upgraded database and fix the service in place.
+
+Upgrade the service before any agent's CLI. The 0.1.4 `kynes request` command fails against the upgraded service, and the upgraded command fails against a 0.1.4 service.
+
+1. **Prepare client secrets.** When you use OpenBao for them, follow [Keep operators' keys in OpenBao](keep-keys-in-openbao.md), including the check for an existing AppRole secret ID before widening the service policy. Prepare the credentials for each requesting workspace. Keep the running service's `server.yml` in place until it is stopped.
+2. **Stop and back up the old service.** In the directory containing `server.yml`, set the image tags, the container name and the state mount to match your installation. For a bind mount, set `state_mount` to the absolute host directory. Choose a backup directory that does not yet exist. Keep the old image available for rollback and reuse these variables for the commands below.
+
+   ```sh
+   old_image=ghcr.io/wyrd-company/kynes:0.1.4
+   new_image=ghcr.io/wyrd-company/kynes:0.2.0
+   container=kynes
+   state_mount=kynes-data
+   backup_dir="$PWD/kynes-before-upgrade"
+
+   docker pull "$new_image" &&
+   docker stop "$container" &&
+   (umask 077 &&
+     mkdir "$backup_dir" &&
+     cp -p server.yml "$backup_dir/server.yml" &&
+     docker run --rm -v "$state_mount:/data:ro" busybox cat /data/kynes.db > "$backup_dir/kynes.db" &&
+     test -s "$backup_dir/kynes.db") &&
+   echo 'Saved the old configuration and database.'
+   ```
+
+   Go on only after you see the last line. If the backup fails, fix the error and use a fresh backup directory on the next attempt. The backup directory is private. The copy preserves the configuration file's mode for when you restore it. Follow [Restrict an existing state directory](#restrict-an-existing-state-directory) before starting the new container.
+3. **Configure and start the upgraded service.** While the old service is still stopped, add the [`clients` entries](#let-agents-submit-requests) to `server.yml`. The old service would refuse that setting on restart. Reuse the existing port, secrets mount, and any other Docker options for your installation:
+
+   ```sh
+   docker rm "$container" &&
+   docker run -d --name "$container" \
+     -p 8080:8080 \
+     -v "$PWD/server.yml:/etc/kynes/server.yml:ro" \
+     -v "$PWD/secrets:/run/secrets:ro" \
+     -v "$state_mount:/data" \
+     "$new_image"
+   ```
+
+   Check [that it runs](#check-that-it-runs). Startup upgrades the database in place. Operators' keys remain in OpenBao, and the tokens, requests and grant names remain in the database. A request being signed at shutdown becomes **Interrupted**, and the agent submits a new one. An agent waiting for a decision goes on by itself when the service is back within five minutes.
+4. **Upgrade and configure the requesting workspaces.** Once the upgraded service is healthy, upgrade their CLI, [configure the client's credentials](install.md#let-its-agents-submit-requests), and re-export the bundled skill if agents keep a copy. For Homebrew and Claude Code:
+
+   ```sh
+   brew upgrade wyrd-company/tools/kynes &&
+   kynes skill > ~/.claude/skills/kynes/SKILL.md
+   ```
+
+   Request a token from a configured workspace and check that the request shows its client name.
+
+### Roll back the service
+
+Use the same variables and installation options as above. The old image needs both the old configuration and the old database. Stop the upgraded service before restoring either file. Continue to the last command only when both restores succeed:
 
 ```sh
-docker pull ghcr.io/wyrd-company/kynes:0.2.0 &&
-docker stop kynes
-```
-
-While the service is stopped, make a private backup of `kynes.db` so you can roll back. An earlier version cannot read the migrated database. [Restrict access to the state directory](#restrict-an-existing-state-directory), then remove the stopped container and start the new one mounted to the same configuration, secrets and `/data` volume or host directory:
-
-```sh
-docker rm kynes &&
-docker run -d --name kynes \
+test -s "$backup_dir/server.yml" &&
+test -s "$backup_dir/kynes.db" &&
+docker stop "$container" &&
+cp -p "$backup_dir/server.yml" server.yml &&
+docker run --rm -v "$state_mount:/data" -v "$backup_dir:/backup:ro" busybox sh -ec '
+  cp /backup/kynes.db /data/kynes.db.restore
+  chown 65532:65532 /data/kynes.db.restore
+  chmod 0600 /data/kynes.db.restore
+  mv /data/kynes.db.restore /data/kynes.db
+' &&
+docker rm "$container" &&
+docker run -d --name "$container" \
   -p 8080:8080 \
   -v "$PWD/server.yml:/etc/kynes/server.yml:ro" \
   -v "$PWD/secrets:/run/secrets:ro" \
-  -v kynes-data:/data \
-  ghcr.io/wyrd-company/kynes:0.2.0
+  -v "$state_mount:/data" \
+  "$old_image"
 ```
 
-Replace `0.2.0` with the version you are upgrading to. In each block, when a command fails, correct what its message says and go on from that command. Operators' private keys live in OpenBao, and the tokens, requests and grant names live in `/data/kynes.db` (upgraded automatically on start-up), so both survive the container replacement. A token that is being signed at the moment the service stops does not: its request becomes **Interrupted**, and the agent submits a new one. An agent that waits for a decision goes on by itself when the service is back within five minutes. Check `/healthz` or `docker inspect --format '{{.State.Health.Status}}' kynes` once it starts.
-
-The `kynes request` command in 0.1.4 stops working with the upgraded service. [Configure each client](#let-agents-submit-requests), upgrade the command line on agent machines with Homebrew, and re-export the bundled skill if your agents keep a copy:
-
-```sh
-brew upgrade wyrd-company/tools/kynes &&
-kynes skill > ~/.claude/skills/kynes/SKILL.md
-```
+Check [that it runs](#check-that-it-runs) and reapply any revocations made after the backup. Workspaces that already upgraded need the 0.1.4 CLI to submit requests to the restored service.

@@ -1319,7 +1319,8 @@ fn a_documented_block_stops_at_a_failed_command_and_can_be_finished_afterwards()
     for (what, blocks, files) in [
         ("Replace the secret id", documented_blocks(openbao, Some(CHECK_SECRET_ID), Some(WRITE_POLICY)), &old[..]),
         ("Set up OpenBao", fresh, &[]),
-        ("Run the service", documented_blocks("run-the-service", None, None), &[]),
+        // Upgrade and rollback require a pre-existing database and a saved service configuration.
+        ("Set up the service", documented_blocks("run-the-service", None, Some("Upgrade")), &[]),
         ("A client's secret again", documented_blocks("run-the-service", Some("Let agents submit requests"), Some("Upgrade")), &earlier),
         ("Install Kynes", documented_blocks("install", None, None), &[]),
     ] {
