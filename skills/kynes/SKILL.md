@@ -90,6 +90,8 @@ When your work needs authority you do not hold, propose a token request for an o
 kynes request --label 'Release kynes 0.2.0' --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h
 ```
 
+`kynes request` sends the name and secret of the client you run in, such as this workspace, which whoever set the workspace up keeps in `~/.config/kynes/credentials.yml`. When it exits `2` because there are no credentials for the service or the service refused them, tell the operator what the message says. Do not look for a secret elsewhere, and do not read or print the one it uses. `kynes verify` and `kynes attenuate` need no credentials.
+
 `kynes request` detects your holder identity from the environment (or takes `--as <kind>:<id>`), sends the proposal to the Kynes service, and prints the request id and review URL (pass `--json` for machine-readable output). Send the review URL to the operator so they can review, edit, approve and sign, or deny the request.
 
-A submitted request grants no authority until an operator signs it and gives you the signed token. Wait for the signed token and verify it with `kynes verify` before acting. `kynes request` exits `0` when stored, `1` when the service rejects the proposal, `2` on usage or configuration errors (including `--offline`), and `3` when the service cannot be reached.
+A submitted request grants no authority until an operator signs it and gives you the signed token. Wait for the signed token and verify it with `kynes verify` before acting. `kynes request` exits `0` when stored, `1` when the service rejects the proposal, `2` on usage or configuration errors (including offline mode, and credentials that are missing or refused), and `3` when the service cannot be reached.

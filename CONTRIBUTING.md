@@ -26,7 +26,7 @@ task check
 
 Run a single Rust test with `cargo test <name>`, or the web interface's tests with `pnpm test` in `ui/`. `task test` needs neither Docker nor the network.
 
-`task test:openbao` runs the key custody test against an OpenBao development server that it starts in Docker and removes afterwards. CI runs it as a job of its own.
+`task test:openbao` runs the key custody test, and the test that reads a client's secret on both sides, against an OpenBao development server that it starts in Docker and removes afterwards. CI runs it as a job of its own.
 
 `task test:browser` runs the browser test of the web interface, in `ui/e2e/`, with Playwright and one worker. It starts the development service described below, so it needs neither OpenBao nor a sign-in provider. Install its browser with `pnpm exec playwright install chromium-headless-shell` in `ui/`, and rerun that command after a Playwright update that changes the browser revision. With `KYNES_SCREENSHOTS` set to a folder, it also saves a screenshot of each view it checks, in light and dark, at a desktop and a phone width. CI runs it as a job of its own.
 
@@ -100,6 +100,15 @@ task dev           # http://127.0.0.1:5173
 ```
 
 The development service, `examples/dev-service.rs`, is the real HTTP interface with keys in memory and its database in a scratch directory, both gone when it stops. It reads no configuration and no OpenBao settings. It has one route the service does not: open <http://127.0.0.1:5173/dev/sign-in?operator=alice> to sign in as `alice`.
+
+It accepts requests from one client, `development`, whose secret is in `examples/dev-service.rs`. To submit one with `kynes request --service-url http://127.0.0.1:8080`, put this in a file and name it with `--credentials`:
+
+```yaml
+http://127.0.0.1:8080:
+  name: development
+  secret:
+    value: the-development-client-secret-not-a-secret
+```
 
 `task dev` sends `/api`, `/auth`, `/dev` and `/healthz` to the service at `KYNES_URL`, `http://127.0.0.1:8080` by default. The service accepts a changing request only from its own origin, so the Vite server rewrites the browser's `Origin` header to the service's. To work against a full `kynes serve` instead, set `KYNES_URL` to its address and its `public-url` to the same. Sign-in then returns the browser to the service's own address; the session cookie is for the host, so open the Vite server on the same host name afterwards. When you run `kynes serve` by hand in a workspace that sets `BAO_ADDR` or `VAULT_ADDR`, unset both first, and give it a throwaway OpenBao.
 

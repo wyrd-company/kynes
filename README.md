@@ -67,7 +67,7 @@ The [documentation](https://wyrd.foo/docs/kynes) covers the rest: [getting start
 ## Features
 
 - An operator signs in, creates a keypair and signs a token for one subject, with grants, directives and an optional time to live.
-- An agent submits a token request from the command line (`kynes request`), and an operator reviews, edits, approves and signs, or denies it in the web interface.
+- An agent submits a token request from the command line (`kynes request`), with the secret of the workspace it runs in, and an operator sees where it came from, reviews, edits, approves and signs, or denies it in the web interface.
 - Any holder delegates a token by keeping a subset of its grants, and never adds to what it received.
 - Anyone verifies a token with the operator's public key alone, and reads who granted what to whom.
 - An operator sees their live tokens and revokes one, together with every token delegated from it.

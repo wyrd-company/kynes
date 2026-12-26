@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sets up the token-request demo for docs/demo/request-demo.tape: a stand-in
-# for POST /api/public/token-requests that records synthetic proposals and
+# for POST /api/agent/requests that records synthetic proposals and
 # returns a deterministic review URL on https://kynes.example.com.
 #
 # Source from the repository root after `cargo build --bin kynes`:
@@ -35,7 +35,7 @@ class Endpoints(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("content-length", "0"))
         _ = self.rfile.read(length)
-        if self.path == "/api/public/token-requests":
+        if self.path == "/api/agent/requests":
             req_id = ids[count[0] % len(ids)]
             count[0] += 1
             code, body = 201, {
@@ -62,7 +62,9 @@ KYNES_REQ_DEMO_PID=$!
 until [ -s "$KYNES_REQ_DEMO_DIR/port" ]; do sleep 0.1; done
 
 printf 'service-url: http://127.0.0.1:%s\n' "$(cat "$KYNES_REQ_DEMO_DIR/port")" > "$KYNES_REQ_DEMO_DIR/client.yml"
+printf 'http://127.0.0.1:%s: { name: demo, secret: { value: a-synthetic-secret-for-the-recording } }\n' "$(cat "$KYNES_REQ_DEMO_DIR/port")" > "$KYNES_REQ_DEMO_DIR/credentials.yml"
 export KYNES_CONFIG="$KYNES_REQ_DEMO_DIR/client.yml"
+export KYNES_CREDENTIALS="$KYNES_REQ_DEMO_DIR/credentials.yml"
 export PATH="$KYNES_REQ_DEMO_REPO/target/debug:$PATH"
 export T3CODE_THREAD_ID=lead
 unset DAG_NAME DAG_RUN_ID KYNES_TOKEN KYNES_SERVICE_URL KYNES_OFFLINE KYNES_PINNED_KEYS

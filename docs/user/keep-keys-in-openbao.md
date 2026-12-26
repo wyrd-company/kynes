@@ -20,7 +20,7 @@ To use another mount or prefix, set `key-custody.mount` and `key-custody.path-pr
 
 ## Write a policy for the service
 
-The service creates and reads keys under its prefix, and reads its own secrets. Save this policy as `kynes.hcl`:
+The service creates and reads keys under its prefix, and reads its own secrets and its clients'. Save this policy as `kynes.hcl`:
 
 ```hcl
 path "secret/data/kynes/operators/*" {
@@ -30,13 +30,17 @@ path "secret/data/kynes/operators/*" {
 path "secret/data/kynes/service" {
   capabilities = ["read"]
 }
+
+path "secret/data/kynes/clients/*" {
+  capabilities = ["read"]
+}
 ```
 
 ```sh
 bao policy write kynes kynes.hcl
 ```
 
-The second path is for the secrets the service reads from OpenBao, such as the cookie key below. Leave it out when they come from files.
+The second path is for the secrets the service reads from OpenBao, such as the cookie key below, and the third for the secrets of the clients whose agents submit requests. Leave out each one whose secrets come from files.
 
 ## Store the service's own secrets
 
@@ -55,13 +59,39 @@ cookie-key:
     key: cookie-key
 ```
 
+## Store the secret of each client
+
+A [client](run-the-service.md#let-agents-submit-requests) and the service read the same secret. Keep each client's at a path of its own:
+
+```sh
+bao kv put -mount=secret kynes/clients/my-workspace secret="$(openssl rand -base64 48)"
+```
+
+The service's configuration names it for that client:
+
+```yaml
+clients:
+  my-workspace:
+    vault:
+      path: kynes/clients/my-workspace
+      key: secret
+```
+
+The client's agents read it with OpenBao credentials of their own, which need to reach that one path and no other client's:
+
+```hcl
+path "secret/data/kynes/clients/my-workspace" {
+  capabilities = ["read"]
+}
+```
+
 ## Let the service sign in to OpenBao
 
 Choose how the service authenticates, and write it under `vault.auth` in its configuration. Every secret read from OpenBao uses the same server and authentication unless it names its own.
 
 **AppRole**, for a service that runs on its own:
 
-The service signs in to OpenBao again for each signature, and for each request with a session when the cookie key is kept in OpenBao, so give its tokens a short lifetime: each sign-in creates a token that OpenBao keeps until it expires.
+The service signs in to OpenBao again for each signature, for each request with a session when the cookie key is kept in OpenBao, and for each request from a client whose secret is, so give its tokens a short lifetime: each sign-in creates a token that OpenBao keeps until it expires.
 
 ```sh
 bao auth enable approle
