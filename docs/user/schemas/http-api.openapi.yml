@@ -100,6 +100,8 @@ paths:
       summary: Submit a request for an operator to review.
       description: >-
         Stores what an agent asks an operator to approve as pending, with the name of the client it came from. The `kind` says what it is, and a field that does not belong to that kind is refused. This release takes the kind `token` alone, and answers any other with 422 `invalid-request` for `kind`. A body larger than 64 KiB answers 400 `bad-request`, and more than 100 grants or 100 directives answer 422 `invalid-request`. The response holds the request's id, status, creation time and review URL, and nothing of its content.
+
+        The request's id is the first 32 characters of its `pickup-hash`. A submission whose id is stored already is recognised before its content is checked. The same body, byte for byte, answers 200 with the request as it is now, so a client that got no answer sends it again. While the token is being signed, that answer waits until the attempt has ended. A token that was signed and could not be stored is stored first, and answers 503 `token-not-stored` when that fails again. Any other body answers 409 `pickup-hash-in-use`.
       security:
         - client: []
       requestBody:
@@ -109,6 +111,12 @@ paths:
             schema:
               $ref: "#/components/schemas/SubmittedRequest"
       responses:
+        "200":
+          description: The same submission was stored before. This is its request as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RequestReceipt"
         "201":
           description: The request was stored as pending.
           content:
@@ -119,6 +127,62 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/ClientUnauthorized"
+        "409":
+          description: "`pickup-hash-in-use`: another request has this `pickup-hash`, or one that starts with the same 32 characters."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/agent/requests/{id}/pickup:
+    post:
+      operationId: pickUpRequest
+      tags: [agent]
+      summary: Collect the result of a request with its pickup secret.
+      description: >-
+        Returns the request's status and, when that is `approved`, the token. Collecting changes nothing, so it can be repeated for as long as the token is live. While the request is undecided, the response is held for up to `wait-seconds`. It comes at once when the request is decided, and early, as `pending`, when the service stops. A pickup that waited checks the client's credentials again before it answers. Whoever has the pickup secret can collect, from any configured client.
+      security:
+        - client: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The request's id.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Pickup"
+      responses:
+        "200":
+          description: Where the request stands, and the token when it is approved.
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PickupResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/ClientUnauthorized"
+        "404":
+          description: "`not-found`: there is no request with that id and pickup secret. A request stored before requests had a pickup secret answers the same."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "415":
           $ref: "#/components/responses/NotJson"
         "422":
@@ -409,7 +473,7 @@ paths:
         - name: state
           in: query
           required: false
-          description: "`pending` (the default) lists pending requests; `all` also includes requests this operator approved or denied."
+          description: "`pending` (the default) lists pending requests and those this operator approved whose token could not be stored; `all` also includes the requests this operator decided."
           schema:
             type: string
             enum: [pending, all]
@@ -432,7 +496,7 @@ paths:
       operationId: getRequest
       tags: [session]
       summary: Return one request.
-      description: Returns a pending request or one this operator decided. A request decided by another operator is not found.
+      description: Returns a pending request or one this operator decided. A request decided by another operator is not found, and neither is one whose token is being signed at that moment.
       security:
         - session: []
       parameters:
@@ -457,7 +521,7 @@ paths:
       operationId: approveRequest
       tags: [session]
       summary: Approve a pending token request and sign the resulting token.
-      description: Accepts the operator's reviewed (and optionally edited) token request, atomically claims the pending request so repeat or concurrent approvals cannot issue duplicate tokens, signs the token with the operator's private key, and returns both the decided request and the signed token.
+      description: Accepts the operator's reviewed (and optionally edited) token request, atomically claims the pending request so repeat or concurrent approvals cannot issue duplicate tokens, signs the token with the operator's private key, and returns both the decided request and the signed token. When the token was signed and could not be stored it answers 503 `token-not-stored`. The same approval sent again by the same operator then stores that token and signs nothing, even when the approved expiry has passed since.
       security:
         - session: []
       parameters:
@@ -480,7 +544,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: "`no-keypair` when the operator has no keypair yet, or `request-already-decided` when the request was already approved, denied or claimed."
+          description: "`no-keypair` when the operator has no keypair yet, or `request-already-decided` when the request is no longer pending and this is not the same approval sent again for a token that could not be stored."
           content:
             application/json:
               schema:
@@ -668,7 +732,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     Unavailable:
-      description: "`custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes."
+      description: "`custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes."
       content:
         application/json:
           schema:
@@ -897,14 +961,18 @@ components:
           items:
             $ref: "#/components/schemas/GrantName"
     SubmittedRequest:
-      description: What an agent submits. It is a token request with its `kind`, and follows the same rules.
+      description: What an agent submits. It is a token request with its `kind` and `pickup-hash`, and follows the same rules.
       type: object
       additionalProperties: false
-      required: [kind, label, subject]
+      required: [kind, pickup-hash, label, subject]
       properties:
         kind:
           description: What the request asks for.
           enum: [token]
+        pickup-hash:
+          description: The SHA-256 of the request's pickup secret, in lower-case hexadecimal. The pickup secret is 32 random bytes in URL-safe base64 without padding, which the client generates for this request and keeps, and the hash is taken of that text.
+          type: string
+          pattern: "^[0-9a-f]{64}$"
         label:
           $ref: "#/components/schemas/TokenRequest/properties/label"
         subject:
@@ -927,13 +995,45 @@ components:
           type: string
           pattern: "^[0-9a-f]{32}$"
         status:
-          const: pending
+          enum: [pending, approved, denied, interrupted]
         created-at:
           type: string
           format: date-time
         review-url:
           type: string
           minLength: 1
+    Pickup:
+      description: What an agent sends to collect the result of its request.
+      type: object
+      additionalProperties: false
+      required: [pickup-secret]
+      properties:
+        pickup-secret:
+          description: The text whose SHA-256 the request was submitted with.
+          type: string
+        wait-seconds:
+          description: How long to hold the response while the request is undecided.
+          type: integer
+          minimum: 0
+          maximum: 30
+          default: 0
+    PickupResult:
+      description: Where a request stands. It is `pending` while its token is being signed too, `interrupted` when the service stopped then, and `expired` or `revoked` when its token is.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [status, token]
+          properties:
+            status:
+              const: approved
+            token:
+              $ref: "#/components/schemas/TokenEntry/properties/token"
+        - type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status:
+              enum: [pending, denied, interrupted, expired, revoked]
     RequestEntry:
       description: A stored request shown to a signed-in operator.
       type: object
@@ -947,7 +1047,8 @@ components:
           description: What the request asks for.
           enum: [token]
         status:
-          enum: [pending, approved, denied]
+          description: Besides `pending`, `approved` and `denied`, a request is `issuing` when its operator approved it and the signed token could not be stored yet, and `interrupted` when the service stopped while it was signing the token, which decides it without one.
+          enum: [pending, issuing, approved, denied, interrupted]
         client:
           description: The name of the client the request came from, or null for a request stored before clients had credentials.
           oneOf:
@@ -973,6 +1074,7 @@ components:
         requested:
           $ref: "#/components/schemas/TokenRequest"
         approved:
+          description: What the operator approved, or null when they approved nothing.
           oneOf:
             - $ref: "#/components/schemas/TokenRequest"
             - type: "null"

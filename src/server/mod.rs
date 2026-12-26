@@ -10,11 +10,13 @@ pub mod ui;
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Router;
 use time::OffsetDateTime;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 
 use crate::config::ServerConfig;
 use auth::Sessions;
@@ -26,21 +28,12 @@ use store::{Store, TokenRecord};
 /// Where the service reads the time. Tests replace it to move time on.
 pub type Clock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
 
-/// A signed token whose approval commit failed after signing and is held for idempotent persistence retry without re-signing.
+/// A token that was signed for an approved request and could not be stored yet. It is held in memory, so that storing it again signs nothing.
 #[derive(Clone, Debug)]
-pub(crate) struct PendingApproval {
-    pub operator: String,
-    pub decided_at: OffsetDateTime,
-    pub final_request: String,
+pub(crate) struct Unstored {
+    /// What the operator approved, as the request records it.
+    pub approved: String,
     pub token: TokenRecord,
-}
-
-/// Result of looking up a cached post-sign approval waiting for persistence retry.
-pub(crate) enum PendingApprovalLookup {
-    None,
-    Matched(Box<PendingApproval>),
-    EditedMismatch,
-    OtherOperator,
 }
 
 /// Everything a request handler uses.
@@ -51,7 +44,11 @@ pub struct Service {
     clients: Clients,
     sign_in: Option<SignIn>,
     clock: Clock,
-    pending_approvals: Mutex<HashMap<String, PendingApproval>>,
+    /// By the request's id.
+    unstored: Mutex<HashMap<String, Unstored>>,
+    /// Told of each decision and each end of an attempt to sign or store a token, for whoever waits for one.
+    progress: watch::Sender<()>,
+    stopping: AtomicBool,
 }
 
 impl fmt::Debug for Service {
@@ -75,7 +72,9 @@ impl Service {
             clients: Clients::default(),
             sign_in: None,
             clock: Arc::new(OffsetDateTime::now_utc),
-            pending_approvals: Mutex::new(HashMap::new()),
+            unstored: Mutex::default(),
+            progress: watch::Sender::new(()),
+            stopping: AtomicBool::new(false),
         }
     }
 
@@ -120,22 +119,40 @@ impl Service {
         now.replace_nanosecond(0).unwrap_or(now)
     }
 
-    pub(crate) fn store_pending_approval(&self, request_id: String, pending: PendingApproval) {
-        self.pending_approvals.lock().unwrap_or_else(|poison| poison.into_inner()).insert(request_id, pending);
+    /// Holds a token that could not be stored for the request `id`.
+    pub(crate) fn hold_unstored(&self, id: String, unstored: Unstored) {
+        self.unstored.lock().unwrap_or_else(PoisonError::into_inner).insert(id, unstored);
     }
 
-    pub(crate) fn take_pending_approval(&self, request_id: &str, operator: &str, final_request: &str) -> PendingApprovalLookup {
-        let mut guard = self.pending_approvals.lock().unwrap_or_else(|poison| poison.into_inner());
-        let Some(existing) = guard.get(request_id) else {
-            return PendingApprovalLookup::None;
-        };
-        if existing.operator != operator {
-            return PendingApprovalLookup::OtherOperator;
-        }
-        if existing.final_request != final_request {
-            return PendingApprovalLookup::EditedMismatch;
-        }
-        PendingApprovalLookup::Matched(Box::new(guard.remove(request_id).expect("checked present")))
+    /// Takes the token held for the request `id`, when `wanted` accepts it. Whoever takes it stores it or holds it again.
+    pub(crate) fn take_unstored(&self, id: &str, wanted: impl FnOnce(&Unstored) -> bool) -> Option<Unstored> {
+        let mut held = self.unstored.lock().unwrap_or_else(PoisonError::into_inner);
+        if held.get(id).is_some_and(wanted) { held.remove(id) } else { None }
+    }
+
+    /// Whether a token is held for the request `id`.
+    pub(crate) fn is_unstored(&self, id: &str) -> bool {
+        self.unstored.lock().unwrap_or_else(PoisonError::into_inner).contains_key(id)
+    }
+
+    /// A receiver that sees every change from now on. Take it before reading what may change.
+    pub(crate) fn progress(&self) -> watch::Receiver<()> {
+        self.progress.subscribe()
+    }
+
+    /// Tells whoever waits that a request was decided, or that an attempt to sign or store its token ended.
+    pub(crate) fn progressed(&self) {
+        self.progress.send_replace(());
+    }
+
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Ends every wait for a decision, so that a request held open does not keep the service from stopping.
+    pub fn stop_waiting(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.progressed();
     }
 }
 
@@ -180,8 +197,13 @@ pub async fn serve(config: &ServerConfig) -> Result<(), ServeError> {
     let bound = listener.local_addr().map_err(|error| ServeError(format!("cannot listen on {address}: {error}")))?;
     let stopped = stopped()?;
     eprintln!("listening on http://{bound}");
-    axum::serve(listener, router(Arc::new(service)))
-        .with_graceful_shutdown(stopped)
+    let service = Arc::new(service);
+    let stopping = service.clone();
+    axum::serve(listener, router(service))
+        .with_graceful_shutdown(async move {
+            stopped.await;
+            stopping.stop_waiting();
+        })
         .await
         .map_err(|error| ServeError(format!("the service stopped: {error}")))
 }
