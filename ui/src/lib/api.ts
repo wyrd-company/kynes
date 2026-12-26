@@ -86,6 +86,8 @@ export interface VoucherEntry extends VoucherTerms {
   "cancelled-at": string | null;
   "tokens-used": number;
   tokens: Pick<TokenEntry, "id" | "state" | "subject">[];
+  "request-id"?: string | null;
+  "requested-by"?: Subject | null;
 }
 
 /** Only the creation response carries the usable text. Keep it out of query and mutation caches. */
@@ -117,7 +119,7 @@ export interface TokenEntry {
 }
 
 /** What a request asks an operator to approve. */
-export type RequestKind = "token" | "template";
+export type RequestKind = "token" | "template" | "voucher";
 
 export interface RequestTemplate {
   name: string;
@@ -138,6 +140,12 @@ export type TemplateProposal = Terms & { "requested-by": Subject } & (
 
 export type TemplateDestination = { name: string; scope: TemplateScope } | { id: string; replaces: number };
 
+export interface ProposedVoucher extends Omit<Terms, "limits"> {
+  limits: Partial<VoucherLimits> | null;
+  "requested-by": Subject;
+  template?: RequestTemplate;
+}
+
 interface RequestRecord {
   id: string;
   status: RequestStatus;
@@ -149,6 +157,7 @@ interface RequestRecord {
   "token-id": string | null;
   /** The voucher that approved the request, or null when an operator decides it. */
   "presented-voucher-id": string | null;
+  "voucher-id"?: string | null;
 }
 
 export interface TokenRequestEntry extends RequestRecord {
@@ -163,7 +172,13 @@ export interface TemplateRequestEntry extends RequestRecord {
   approved: Template | null;
 }
 
-export type RequestEntry = TokenRequestEntry | TemplateRequestEntry;
+export interface VoucherRequestEntry extends RequestRecord {
+  kind: "voucher";
+  requested: ProposedVoucher;
+  approved: VoucherTerms | null;
+}
+
+export type RequestEntry = TokenRequestEntry | TemplateRequestEntry | VoucherRequestEntry;
 
 export interface ApprovedRequest {
   request: TokenRequestEntry;
@@ -296,6 +311,12 @@ export const api = {
     request<ApprovedRequest>("POST", `/api/requests/${encodeURIComponent(id)}/approve`, body),
   approveTemplateRequest: (id: string, body: Terms & TemplateDestination) =>
     request<{ request: TemplateRequestEntry; template: Template }>(
+      "POST",
+      `/api/requests/${encodeURIComponent(id)}/approve`,
+      body,
+    ),
+  approveVoucherRequest: (id: string, body: VoucherTerms) =>
+    request<{ request: VoucherRequestEntry; voucher: VoucherEntry }>(
       "POST",
       `/api/requests/${encodeURIComponent(id)}/approve`,
       body,

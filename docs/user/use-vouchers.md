@@ -16,6 +16,26 @@ Give the voucher a **Label** you can recognize in the list. In **What each token
 
 Set both voucher limits when you know the schedule and the number of tokens. Issuance stops when either limit is reached. A blank form starts with **24 hours** and **1** token. For a coordinator and two workers who each need one token for a 45-minute release, you might allow three tokens until 08:00 and set **Time to live** to **1 hour**. If the work needs renewals, allow for them in the count or choose a lifetime that covers the work. Review all terms and both limits when a template fills them in, especially delegable grants, operator choice and anything left unlimited.
 
+## Ask an operator to approve a voucher
+
+Ask for a voucher when you will need several tokens on the same terms, for example when you will start worker threads that need the same grant. [Request a single token](request-a-token.md) when one thread needs authority for one job. Run `kynes templates` to find shared terms. You can also propose terms from scratch with `--label`.
+
+```sh
+kynes request-voucher --template release --grant merge=wyrd-company/kynes --max-tokens 5 --valid-for 8h --wait
+```
+
+Fill the template blanks that you know. Ask for the smallest set of grants, shortest token lifetime (`--ttl`), lowest token count (`--max-tokens`) and shortest issuance window (`--valid-for` or `--valid-until`) that fit the work. Review inherited grants and limits before choosing the template. Use `--as <kind>:<id>` when Kynes cannot detect your identity.
+
+Give the operator the review URL. They can edit any term and must fill any remaining blank and set a limit if there is none. With `--wait`, approval writes the voucher to a private file and prints its path together with the terms and limits the operator approved. Read those before using it. They may differ from what you asked for. If you submitted without `--wait`, stopped the command, or lost the collected file, run `kynes collect <request-id> --wait` from the same account and state directory.
+
+To issue a token to a worker thread, run `kynes request --voucher-file <path> --as t3-thread:<worker-id>`. Pass the resulting token to that thread privately. Keep the voucher file private. It grants its remaining uses to anyone who holds it in a configured client.
+
+## Review an agent’s voucher request
+
+Open the review link or find the voucher in **Requests**. Check who the agent says is asking and which client submitted it. Review every grant, directive, token lifetime and voucher limit. Edit the terms, fill any blanks and set at least one limit. **Preview** shows what each token can grant and how many tokens the voucher can yield or how long it can be used.
+
+Choose **Approve voucher** to let the requester collect it. Whoever holds the voucher can then use it in any configured client. Choose **Deny request** to leave the voucher unusable. For an approved request, **View voucher** shows the approved terms and every token issued with it.
+
 ## Create and hand over a voucher
 
 1. [Sign in and create your keypair](create-a-token.md#sign-in-and-create-your-keypair). Open **Vouchers** and choose **New voucher**. You can start from a [template](use-templates.md) in the form or choose **New voucher** on the template. Fill any blank grants. A voucher keeps the terms and limits you approve even if someone changes the template later.

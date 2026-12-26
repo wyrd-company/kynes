@@ -1,6 +1,6 @@
 // The new-token form's state, and how it becomes a token request and takes the service's errors back. Kept apart from the view so it can be tested without a browser. The template form shares what is about terms.
 
-import type { ProposedToken, SubjectKind, Terms, TokenRequest } from "@/lib/api";
+import type { ProposedToken, RequestTemplate, SubjectKind, Terms, TokenRequest } from "@/lib/api";
 import { SUBJECT_KINDS } from "@/lib/terms";
 import { DEFAULT_DURATION, DURATIONS, expiryFor, type Ttl, toLocalInput, toWire } from "@/lib/time";
 
@@ -48,7 +48,13 @@ export function rowKey(): string {
 }
 
 export function emptyGrant(): Row {
-  return { key: rowKey(), type: "grant", name: "", value: "", delegable: false };
+  return {
+    key: rowKey(),
+    type: "grant",
+    name: "",
+    value: "",
+    delegable: false,
+  };
 }
 
 export function emptyDirective(): Row {
@@ -75,7 +81,9 @@ export function otherDuration(duration: number | null | undefined): number | und
 
 /** The part of a form that a token request, a token and a template all fill in. A blank value is an empty one. */
 export function termsForm(
-  terms: Pick<TokenRequest, "label" | "operator-choice" | "directives"> & { grants?: Terms["grants"] },
+  terms: Pick<TokenRequest, "label" | "operator-choice" | "directives"> & {
+    grants?: Terms["grants"];
+  },
 ): TermsForm {
   return {
     label: terms.label,
@@ -90,7 +98,11 @@ export function termsForm(
         delegable: grant.delegable,
         leftBlank: grant.value === null,
       })),
-      ...(terms.directives ?? []).map((text) => ({ key: rowKey(), type: "directive" as const, text })),
+      ...(terms.directives ?? []).map((text) => ({
+        key: rowKey(),
+        type: "directive" as const,
+        text,
+      })),
     ],
   };
 }
@@ -113,15 +125,35 @@ export function formFromRequest(request: ProposedToken): TokenForm {
   const expiresAt = request["expires-at"];
   const parsedExpiry = expiresAt ? new Date(expiresAt) : null;
   const validExpiry = parsedExpiry && !Number.isNaN(parsedExpiry.getTime()) ? parsedExpiry : null;
+  const { terms, source } = proposalTerms(request);
+  return {
+    ...terms,
+    source: source ? { ...source, subject: "agent" } : undefined,
+    kind: request.subject.kind,
+    id: request.subject.id,
+    ttl: request["lifetime-seconds"] ?? (validExpiry ? "date" : "none"),
+    otherDuration: otherDuration(request["lifetime-seconds"]),
+    date: validExpiry ? toLocalInput(validExpiry) : "",
+    exactExpiresAt: validExpiry && expiresAt ? expiresAt : undefined,
+  };
+}
+
+/** The submitted terms and the provenance of each field when a template contributed. */
+export function proposalTerms(
+  request: Parameters<typeof termsForm>[0] & {
+    template?: RequestTemplate;
+    "expires-at"?: string | null;
+  },
+) {
   const terms = termsForm(request);
   let source: TokenSources | undefined;
   if (request.template) {
-    source = { subject: "agent" };
+    source = {};
     const supplied = new Set(request.template.supplied);
     const from = (field: string): TermSource => (supplied.has(field) ? "agent" : "template");
     source.label = from("label");
     if (request["operator-choice"]) source.choice = from("operator-choice");
-    source.lifetime = from(expiresAt ? "expires-at" : "lifetime-seconds");
+    source.lifetime = from(request["expires-at"] ? "expires-at" : "lifetime-seconds");
     let grant = 0;
     let directive = 0;
     for (const row of terms.rows) {
@@ -138,16 +170,7 @@ export function formFromRequest(request: ProposedToken): TokenForm {
       }
     }
   }
-  return {
-    ...terms,
-    source,
-    kind: request.subject.kind,
-    id: request.subject.id,
-    ttl: request["lifetime-seconds"] ?? (validExpiry ? "date" : "none"),
-    otherDuration: otherDuration(request["lifetime-seconds"]),
-    date: validExpiry ? toLocalInput(validExpiry) : "",
-    exactExpiresAt: validExpiry && expiresAt ? expiresAt : undefined,
-  };
+  return { terms, source };
 }
 
 /** The expiry a form represents at `now`, preserving an unedited request's exact instant (including seconds and DST offset). */
@@ -225,7 +248,11 @@ export function toRequest(form: TokenForm): TokenRequest {
     label: form.label,
     subject: { kind: form.kind, id: form.id },
     "operator-choice": form.choice ? { delegable: form.choiceDelegable } : null,
-    grants: grants.map((row) => ({ name: row.name.trim(), value: row.value, delegable: row.delegable })),
+    grants: grants.map((row) => ({
+      name: row.name.trim(),
+      value: row.value,
+      delegable: row.delegable,
+    })),
     directives: directives.map((row) => row.text),
     "expires-at": chosen ? toWire(chosen) : null,
     "lifetime-seconds": typeof form.ttl === "number" ? form.ttl : null,

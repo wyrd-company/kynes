@@ -15,7 +15,7 @@ import { VisibleText } from "@/components/visible-text";
 import { describeError, type RequestEntry } from "@/lib/api";
 import { requestsQuery, useMe } from "@/lib/queries";
 import { subjectKindLabel } from "@/lib/terms";
-import { formatDateTime } from "@/lib/time";
+import { formatDateTime, formatDuration } from "@/lib/time";
 
 /** Token requests submitted by agents: by default those that wait for this operator, or with the ones they decided. */
 export function RequestsView({ all, setAll }: { all: boolean; setAll: (all: boolean) => void }) {
@@ -93,7 +93,7 @@ function ListSkeleton() {
       {[0, 1, 2].map((row) => (
         <div key={row} className="grid gap-3 p-4 md:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_12rem_auto]">
           <div className="bg-muted h-5 w-40 animate-pulse rounded" />
-          <div className="bg-muted h-5 w-64 animate-pulse rounded" />
+          <div className="bg-muted h-5 w-64 max-w-full animate-pulse rounded" />
           <div className="bg-muted h-5 w-32 animate-pulse rounded" />
           <div className="bg-muted h-8 w-24 animate-pulse rounded" />
         </div>
@@ -106,7 +106,8 @@ function RequestItem({ entry, operator }: { entry: RequestEntry; operator: strin
   const headingId = useId();
   const shown = entry.approved ?? entry.requested;
   const proposal = entry.kind === "template" ? entry.requested : null;
-  const who = entry.kind === "template" ? entry.requested["requested-by"] : entry.requested.subject;
+  const who = entry.kind === "token" ? (entry.approved ?? entry.requested).subject : entry.requested["requested-by"];
+  const limits = entry.kind === "voucher" ? (entry.approved ?? entry.requested).limits : null;
   return (
     <li
       aria-labelledby={headingId}
@@ -123,6 +124,7 @@ function RequestItem({ entry, operator }: { entry: RequestEntry; operator: strin
           </p>
         )}
         <p className="text-muted-foreground mt-0.5 text-sm break-words">
+          {entry.kind === "voucher" ? "Voucher · Requested by " : ""}
           {subjectKindLabel(who.kind)}:{" "}
           <VisibleText text={who.id} className="inline-block max-w-full font-mono wrap-anywhere" />
         </p>
@@ -137,6 +139,16 @@ function RequestItem({ entry, operator }: { entry: RequestEntry; operator: strin
           grants={shown.grants ?? []}
         />
         <DirectiveList directives={shown.directives ?? []} />
+        {entry.kind === "voucher" && (
+          <p className="text-sm">
+            {limits?.["max-tokens"] != null && `At most ${limits["max-tokens"]} tokens. `}
+            {limits?.["valid-for-seconds"] != null && `Usable for ${formatDuration(limits["valid-for-seconds"])}. `}
+            {limits?.["expires-at"] &&
+              !limits["valid-for-seconds"] &&
+              `Usable until ${formatDateTime(limits["expires-at"])}. `}
+            {!limits?.["max-tokens"] && !limits?.["valid-for-seconds"] && !limits?.["expires-at"] && "Needs a limit."}
+          </p>
+        )}
       </div>
       <div className="text-sm">
         <RequestStatusBadge status={entry.status} className="mb-1" />

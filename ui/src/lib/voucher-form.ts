@@ -1,12 +1,14 @@
-import type { Template, VoucherTerms } from "@/lib/api";
+import type { ProposedVoucher, Template, VoucherTerms } from "@/lib/api";
 import { formFromTerms, type TemplateForm } from "@/lib/template-form";
-import { DEFAULT_DURATION, expiryFor, type Ttl, toWire } from "@/lib/time";
+import { DEFAULT_DURATION, expiryFor, type Ttl, toLocalInput, toWire } from "@/lib/time";
 import {
   type Errors,
   emptyGrant,
   errorKeyFor,
   filledRows,
   labelError,
+  otherDuration,
+  proposalTerms,
   rowField,
   type TermsForm,
 } from "@/lib/token-form";
@@ -18,11 +20,24 @@ export interface VoucherForm extends TermsForm {
   otherValidFor?: number;
   date: string;
   maxTokens: string;
+  exactExpiresAt?: string;
 }
 
 export function voucherForm(template?: Template): VoucherForm {
-  const defaults = { date: "", lifetime: DEFAULT_DURATION, validFor: DEFAULT_DURATION, maxTokens: "1" };
-  if (!template) return { ...defaults, label: "", choice: false, choiceDelegable: false, rows: [emptyGrant()] };
+  const defaults = {
+    date: "",
+    lifetime: DEFAULT_DURATION,
+    validFor: DEFAULT_DURATION,
+    maxTokens: "1",
+  };
+  if (!template)
+    return {
+      ...defaults,
+      label: "",
+      choice: false,
+      choiceDelegable: false,
+      rows: [emptyGrant()],
+    };
   const { scope: _scope, name: _name, ...terms } = formFromTerms(template, template);
   return {
     ...terms,
@@ -33,9 +48,37 @@ export function voucherForm(template?: Template): VoucherForm {
   };
 }
 
+export function voucherRequestForm(request: ProposedVoucher) {
+  const { terms, source } = proposalTerms(request);
+  const limits = request.limits;
+  const lifetime = request["lifetime-seconds"];
+  const validFor = limits?.["valid-for-seconds"];
+  const expiresAt = limits?.["expires-at"];
+  const form: VoucherForm = {
+    ...terms,
+    lifetime: lifetime ?? "none",
+    otherLifetime: otherDuration(lifetime),
+    validFor: validFor ?? (expiresAt ? "date" : "none"),
+    otherValidFor: otherDuration(validFor),
+    date: expiresAt ? toLocalInput(new Date(expiresAt)) : "",
+    exactExpiresAt: expiresAt ?? undefined,
+    maxTokens: limits?.["max-tokens"]?.toString() ?? "",
+  };
+  return { form, source };
+}
+
+function voucherExpiry(form: VoucherForm, now: Date) {
+  return form.exactExpiresAt ? new Date(form.exactExpiresAt) : expiryFor(form.validFor, form.date, now);
+}
+
 export function voucherTemplate(form: VoucherForm): TemplateForm {
-  const { date: _date, validFor, ...terms } = form;
-  return { ...terms, scope: "personal", name: "", validFor: validFor === "date" ? null : validFor };
+  const { date: _date, exactExpiresAt: _exact, validFor, ...terms } = form;
+  return {
+    ...terms,
+    scope: "personal",
+    name: "",
+    validFor: validFor === "date" ? null : validFor,
+  };
 }
 
 export function voucherErrors(form: VoucherForm, now: Date): Errors {
@@ -51,7 +94,7 @@ export function voucherErrors(form: VoucherForm, now: Date): Errors {
     errors.maxTokens = "Give a whole number of tokens, at least 1, or leave it empty for no limit.";
   if (form.validFor === "none" && !max) errors.validFor = "Choose a time limit or a maximum number of tokens.";
   if (form.validFor === "date") {
-    const at = expiryFor(form.validFor, form.date, now);
+    const at = voucherExpiry(form, now);
     if (!at || at <= now) errors.date = "Choose a date and time in the future.";
   }
   return errors;
@@ -59,11 +102,15 @@ export function voucherErrors(form: VoucherForm, now: Date): Errors {
 
 export function toVoucher(form: VoucherForm): VoucherTerms {
   const { grants, directives } = filledRows(form);
-  const at = form.validFor === "date" ? expiryFor(form.validFor, form.date, new Date()) : null;
+  const at = form.validFor === "date" ? voucherExpiry(form, new Date()) : null;
   return {
     label: form.label,
     "operator-choice": form.choice ? { delegable: form.choiceDelegable } : null,
-    grants: grants.map((row) => ({ name: row.name.trim(), value: row.value, delegable: row.delegable })),
+    grants: grants.map((row) => ({
+      name: row.name.trim(),
+      value: row.value,
+      delegable: row.delegable,
+    })),
     directives: directives.map((row) => row.text),
     "lifetime-seconds": typeof form.lifetime === "number" ? form.lifetime : null,
     limits: {
