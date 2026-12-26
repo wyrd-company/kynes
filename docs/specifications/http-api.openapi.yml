@@ -1301,9 +1301,8 @@ components:
         - $ref: "#/components/schemas/Terms"
       properties:
         replaces:
-          description: The number of the revision its author last saw as the current one.
+          description: The number of the revision its author last saw as the current one. Any other whole number answers 409 `template-changed`, one that no revision has as well.
           type: integer
-          minimum: 1
     TemplateRevision:
       type: object
       unevaluatedProperties: false

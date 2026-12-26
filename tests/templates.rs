@@ -160,6 +160,9 @@ async fn of_two_revisions_written_from_the_same_one_the_second_is_refused_until_
     // The answer to a revision was lost, and it is sent again.
     assert_refused(&harness.revise(&carol, &id, 3, &release()).await, CONFLICT, "template-changed");
     for never_current in [0, -1, 5] {
+        // The document lets it be sent, since the answer to it is about the template and not about the request.
+        let sent = with(&release(), "replaces", json!(never_current));
+        harness.openapi.validate(&harness.openapi.schema("NewTemplateRevision"), &sent).unwrap();
         assert_refused(&harness.revise(&bob, &id, never_current, &release()).await, CONFLICT, "template-changed");
     }
     assert_eq!(harness.revisions(&bob, &id).await.len(), 4, "nothing refused was added");
