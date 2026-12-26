@@ -38,8 +38,8 @@ pub trait Custody: Send + Sync {
 /// What an operator approved, complete but for what the moment of signing decides: when the token is issued, and with a lifetime when it ends.
 #[derive(Clone, Debug)]
 pub struct ToSign {
-    /// Without an expiry when there is a lifetime.
     pub request: TokenRequest,
+    /// The longest that the token lasts from its signing. An expiry in `request` can end it earlier, and never later.
     pub lifetime_seconds: Option<i64>,
 }
 
@@ -54,10 +54,9 @@ pub struct Signed {
 impl ToSign {
     /// The request as it is when it is signed at `now`.
     pub fn at(&self, now: OffsetDateTime) -> Result<TokenRequest, Nonconforming> {
-        let expires = match self.lifetime_seconds {
-            Some(seconds) => Some(terms::after("lifetime-seconds", seconds, now)?),
-            None => self.request.expires,
-        };
+        let longest = self.lifetime_seconds.map(|seconds| terms::after("lifetime-seconds", seconds, now)).transpose()?;
+        // The earlier of the two, or the one there is.
+        let expires = self.request.expires.into_iter().chain(longest).min();
         Ok(TokenRequest { expires, ..self.request.clone() })
     }
 
@@ -240,6 +239,25 @@ mod tests {
             expires: None,
         };
         ToSign { request, lifetime_seconds: None }
+    }
+
+    #[test]
+    fn a_token_ends_at_the_earlier_of_its_expiry_and_its_lifetime_from_the_signing() {
+        use time::macros::datetime;
+        let now = datetime!(2026-12-16 08:00 UTC);
+        let (minute, hour) = (datetime!(2026-12-16 08:01 UTC), datetime!(2026-12-16 09:00 UTC));
+        for (expires, lifetime_seconds, ends) in [
+            (None, None, None),
+            (Some(hour), None, Some(hour)),
+            (None, Some(60), Some(minute)),
+            (Some(hour), Some(60), Some(minute)),
+            (Some(minute), Some(3600), Some(minute)),
+            (Some(minute), Some(60), Some(minute)),
+        ] {
+            let mut to_sign = ToSign { lifetime_seconds, ..request() };
+            to_sign.request.expires = expires;
+            assert_eq!(to_sign.at(now).unwrap().expires, ends, "{expires:?} {lifetime_seconds:?}");
+        }
     }
 
     #[tokio::test]
