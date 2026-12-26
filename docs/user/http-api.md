@@ -21,7 +21,7 @@ List every operator that has a keypair.
 | Status | Response |
 |---|---|
 | `200` | Every operator with a keypair, by handle in ascending order. |
-| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `GET /api/public/operators/{operator}`
 
@@ -36,7 +36,7 @@ Return one operator's public key.
 | `200` | The operator and their public key. |
 | `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
 | `404` | `not-found`: there is no such operator, token or request, or it is another operator's. |
-| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `GET /api/public/revocations`
 
@@ -45,7 +45,7 @@ Return the revoked list.
 | Status | Response |
 |---|---|
 | `200` | The revocation identifiers of revoked tokens that have not yet expired. A token without an expiry stays on the list. |
-| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `GET /healthz`
 
@@ -54,7 +54,7 @@ Report that the service, its database and OpenBao are reachable.
 | Status | Response |
 |---|---|
 | `200` | The service, its database and OpenBao are reachable. |
-| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ## Agent endpoints
 
@@ -65,17 +65,42 @@ Requests from agents, with the credentials of the client they run in.
 Submit a request for an operator to review.
 
 Stores what an agent asks an operator to approve as pending, with the name of the client it came from. The `kind` says what it is, and a field that does not belong to that kind is refused. This release takes the kind `token` alone, and answers any other with 422 `invalid-request` for `kind`. A body larger than 64 KiB answers 400 `bad-request`, and more than 100 grants or 100 directives answer 422 `invalid-request`. The response holds the request's id, status, creation time and review URL, and nothing of its content.
+The request's id is the first 32 characters of its `pickup-hash`. A submission whose id is stored already is recognised before its content is checked. The same body, byte for byte, answers 200 with the request as it is now, so a client that got no answer sends it again. While the token is being signed, that answer waits until the attempt has ended. A token that was signed and could not be stored is stored first, and answers 503 `token-not-stored` when that fails again. Any other body answers 409 `pickup-hash-in-use`.
 
 Needs a client's credentials.
 
 | Status | Response |
 |---|---|
+| `200` | The same submission was stored before. This is its request as it is now. |
 | `201` | The request was stored as pending. |
 | `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
 | `401` | `client-unauthorized`: the credentials are missing, name no client, or hold the wrong secret. |
+| `409` | `pickup-hash-in-use`: another request has this `pickup-hash`, or one that starts with the same 32 characters. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `expires-at`, and `message` says why. |
-| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
+
+### `POST /api/agent/requests/{id}/pickup`
+
+Collect the result of a request with its pickup secret.
+
+Returns the request's status and, when that is `approved`, the token. Collecting changes nothing, so it can be repeated for as long as the token is live. While the request is undecided, the response is held for up to `wait-seconds`. It comes at once when the request is decided, and early, as `pending`, when the service stops. A pickup that waited checks the client's credentials again before it answers. Whoever has the pickup secret can collect, from any configured client.
+
+Needs a client's credentials.
+
+| Parameter | In | Description |
+|---|---|---|
+| `id` | path | The request's id. |
+
+| Status | Response |
+|---|---|
+| `200` | Where the request stands, and the token when it is approved. |
+| `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
+| `401` | `client-unauthorized`: the credentials are missing, name no client, or hold the wrong secret. |
+| `404` | `not-found`: there is no request with that id and pickup secret. A request stored before requests had a pickup secret answers the same. |
+| `415` | `not-json`: the `Content-Type` is not `application/json`. |
+| `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `expires-at`, and `message` says why. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ## Signing in
 
@@ -137,7 +162,7 @@ Needs a session.
 |---|---|
 | `200` | The grant names, in the order they are offered. |
 | `401` | `signed-out`: there is no valid session. |
-| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `PUT /api/grant-names`
 
@@ -153,7 +178,7 @@ Needs a session.
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `expires-at`, and `message` says why. |
-| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `POST /api/key`
 
@@ -172,7 +197,7 @@ Request body: No input. The body is empty or `{}`, sent as `application/json`.
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `409` | `keypair-exists`: the operator already has a keypair. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
-| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `GET /api/me`
 
@@ -184,7 +209,7 @@ Needs a session.
 |---|---|
 | `200` | The operator, whether they have a keypair, and their public key. |
 | `401` | `signed-out`: there is no valid session. |
-| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `GET /api/requests`
 
@@ -194,20 +219,20 @@ Needs a session.
 
 | Parameter | In | Description |
 |---|---|---|
-| `state` | query | `pending` (the default) lists pending requests; `all` also includes requests this operator approved or denied. |
+| `state` | query | `pending` (the default) lists pending requests and those this operator approved whose token could not be stored; `all` also includes the requests this operator decided. |
 
 | Status | Response |
 |---|---|
 | `200` | The requests, the most recently submitted first. |
 | `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
 | `401` | `signed-out`: there is no valid session. |
-| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `GET /api/requests/{id}`
 
 Return one request.
 
-Returns a pending request or one this operator decided. A request decided by another operator is not found.
+Returns a pending request or one this operator decided. A request decided by another operator is not found, and neither is one whose token is being signed at that moment.
 
 Needs a session.
 
@@ -221,13 +246,13 @@ Needs a session.
 | `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
 | `401` | `signed-out`: there is no valid session. |
 | `404` | `not-found`: there is no such operator, token or request, or it is another operator's. |
-| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `POST /api/requests/{id}/approve`
 
 Approve a pending token request and sign the resulting token.
 
-Accepts the operator's reviewed (and optionally edited) token request, atomically claims the pending request so repeat or concurrent approvals cannot issue duplicate tokens, signs the token with the operator's private key, and returns both the decided request and the signed token.
+Accepts the operator's reviewed (and optionally edited) token request, atomically claims the pending request so repeat or concurrent approvals cannot issue duplicate tokens, signs the token with the operator's private key, and returns both the decided request and the signed token. When the token was signed and could not be stored it answers 503 `token-not-stored`. The same approval sent again by the same operator then stores that token and signs nothing, even when the approved expiry has passed since.
 
 Needs a session.
 
@@ -242,10 +267,10 @@ Needs a session.
 | `401` | `signed-out`: there is no valid session. |
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `404` | `not-found`: there is no such operator, token or request, or it is another operator's. |
-| `409` | `no-keypair` when the operator has no keypair yet, or `request-already-decided` when the request was already approved, denied or claimed. |
+| `409` | `no-keypair` when the operator has no keypair yet, or `request-already-decided` when the request is no longer pending and this is not the same approval sent again for a token that could not be stored. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `expires-at`, and `message` says why. |
-| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `POST /api/requests/{id}/deny`
 
@@ -270,7 +295,7 @@ Request body: No input. The body is empty or `{}`, sent as `application/json`.
 | `404` | `not-found`: there is no such operator, token or request, or it is another operator's. |
 | `409` | `request-already-decided`: the request was already approved, denied or claimed. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
-| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `GET /api/tokens`
 
@@ -287,7 +312,7 @@ Needs a session.
 | `200` | The operator's tokens, the most recently issued first. |
 | `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
 | `401` | `signed-out`: there is no valid session. |
-| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `POST /api/tokens`
 
@@ -306,7 +331,7 @@ Needs a session.
 | `409` | `no-keypair`: the operator has no keypair yet. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `expires-at`, and `message` says why. |
-| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `POST /api/tokens/preview`
 
@@ -324,7 +349,7 @@ Needs a session.
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `expires-at`, and `message` says why. |
-| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `GET /api/tokens/{id}`
 
@@ -342,7 +367,7 @@ Needs a session.
 | `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
 | `401` | `signed-out`: there is no valid session. |
 | `404` | `not-found`: there is no such operator, token or request, or it is another operator's. |
-| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `POST /api/tokens/{id}/revoke`
 
@@ -366,4 +391,4 @@ Request body: No input. The body is empty or `{}`, sent as `application/json`.
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `404` | `not-found`: there is no such operator, token or request, or it is another operator's. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
-| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |

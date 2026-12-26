@@ -65,6 +65,15 @@ struct SubmittedResponse {
     review_url: String,
 }
 
+/// The hash of a new pickup secret, which is not kept yet.
+fn pickup_hash() -> Result<String, Stop> {
+    use ring::rand::SecureRandom;
+    let mut secret = [0u8; 32];
+    ring::rand::SystemRandom::new().fill(&mut secret).map_err(|_| usage("the system's random number generator failed"))?;
+    let digest = ring::digest::digest(&ring::digest::SHA256, &secret);
+    Ok(digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 /// `kynes request`.
 pub async fn run(args: RequestArgs) -> u8 {
     match run_inner(args).await {
@@ -144,6 +153,7 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
 
     let payload = json!({
         "kind": "token",
+        "pickup-hash": pickup_hash()?,
         "label": args.label,
         "subject": {
             "kind": subject.kind().as_str(),

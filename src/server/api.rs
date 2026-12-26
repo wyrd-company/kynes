@@ -4,12 +4,13 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{FromRequest, FromRequestParts, Path, RawQuery, Request, State};
 use axum::handler::Handler;
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, any};
 use axum::{Extension, Json, Router, middleware};
@@ -19,11 +20,13 @@ use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 
-use super::Service;
 use super::auth::clients::{self, Client};
 use super::auth::{Changing, Operator, sign_in};
 use super::custody::SignError;
-use super::store::{ClaimOutcome, DenyOutcome, OperatorRecord, RequestKind, RequestRecord, StoreError, TokenRecord};
+use super::store::{
+    AddOutcome, ClaimOutcome, DenyOutcome, OperatorRecord, RequestKind, RequestRecord, RequestStatus, StoreError, TokenRecord,
+};
+use super::{Service, Unstored};
 use crate::identity::{Identity, IdentityError, Kind};
 use crate::token::{self, Grant, GrantEntry, OPERATOR_GRANT, RequestError, TokenRequest};
 
@@ -32,6 +35,12 @@ const MAX_SUBMISSION_BYTES: usize = 64 * 1024;
 
 /// Maximum number of grants or directives accepted in a submitted request.
 const MAX_REQUEST_ROWS: usize = 100;
+
+/// The longest a pickup is held open for a decision, in seconds.
+const MAX_WAIT_SECONDS: u64 = 30;
+
+/// How many characters of the pickup hash make the request's id.
+const REQUEST_ID_LENGTH: usize = 32;
 
 /// An error response: a status and an `Error` body with a `code` and a `message`, and for `invalid-request` the `field`.
 /// Server-error responses keep internal diagnostics in `detail` for stderr logs only and send a generic message to callers.
@@ -111,6 +120,15 @@ impl ApiError {
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
             "Kynes could not complete the request. Try again, or check the service logs.",
+            detail,
+        )
+    }
+
+    fn token_not_stored(detail: impl Into<String>) -> ApiError {
+        ApiError::server_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "token-not-stored",
+            "The token was signed and could not be stored. Send the same again to store it; nothing is signed a second time.",
             detail,
         )
     }
@@ -297,16 +315,21 @@ fn rfc3339(seconds: i64) -> String {
     OffsetDateTime::from_unix_timestamp(seconds).ok().and_then(|at| at.format(&Rfc3339).ok()).unwrap_or_else(|| seconds.to_string())
 }
 
-fn entry(record: TokenRecord, now: OffsetDateTime) -> Result<TokenEntry, ApiError> {
-    let request: TokenRequestBody = serde_json::from_str(&record.request)
-        .map_err(|error| ApiError::internal(format!("The stored request of token {} could not be read: {error}.", record.id)))?;
-    let state = if record.revoked.is_some() {
+/// `revoked`, `expired` or `live`.
+fn token_state(record: &TokenRecord, now: OffsetDateTime) -> &'static str {
+    if record.revoked.is_some() {
         "revoked"
     } else if record.expires.is_some_and(|at| at < now.unix_timestamp()) {
         "expired"
     } else {
         "live"
-    };
+    }
+}
+
+fn entry(record: TokenRecord, now: OffsetDateTime) -> Result<TokenEntry, ApiError> {
+    let request: TokenRequestBody = serde_json::from_str(&record.request)
+        .map_err(|error| ApiError::internal(format!("The stored request of token {} could not be read: {error}.", record.id)))?;
+    let state = token_state(&record, now);
     Ok(TokenEntry {
         id: record.id,
         label: record.label,
@@ -328,7 +351,7 @@ fn entry(record: TokenRecord, now: OffsetDateTime) -> Result<TokenEntry, ApiErro
 struct RequestEntry {
     id: String,
     kind: RequestKind,
-    status: String,
+    status: RequestStatus,
     client: Option<String>,
     created_at: String,
     decided_by: Option<String>,
@@ -406,6 +429,7 @@ fn routes() -> Routes {
         .get("/api/public/operators/{operator}", get_operator)
         .get("/api/public/revocations", list_revocations)
         .post("/api/agent/requests", submit_request)
+        .post("/api/agent/requests/{id}/pickup", pick_up)
         .get("/auth/login", sign_in::login)
         .get("/auth/callback", sign_in::callback)
         .post("/auth/logout", sign_in::logout)
@@ -492,12 +516,58 @@ struct SubmittedKind {
     kind: RequestKind,
 }
 
+/// What a submission is recognised by when it is sent again.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct SubmittedPickupHash {
+    pickup_hash: PickupHash,
+}
+
+/// The SHA-256 of a pickup secret, in lower-case hexadecimal.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct PickupHash(String);
+
+impl TryFrom<String> for PickupHash {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<PickupHash, &'static str> {
+        if text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
+            Ok(PickupHash(text))
+        } else {
+            Err("a pickup-hash is the SHA-256 of the pickup secret, as 64 lower-case hexadecimal digits")
+        }
+    }
+}
+
+impl PickupHash {
+    fn of(pickup_secret: &str) -> PickupHash {
+        PickupHash(sha256(pickup_secret.as_bytes()))
+    }
+
+    /// The id of the request that has this pickup hash.
+    fn request_id(&self) -> &str {
+        &self.0[..REQUEST_ID_LENGTH]
+    }
+}
+
+/// The SHA-256 of `bytes`, in lower-case hexadecimal.
+fn sha256(bytes: &[u8]) -> String {
+    hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// A submitted request of the kind `token`: the fields of a token request beside the kind.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct SubmittedToken {
     #[serde(rename = "kind")]
     _kind: RequestKind,
+    #[serde(rename = "pickup-hash")]
+    _pickup_hash: PickupHash,
     label: String,
     subject: SubjectBody,
     #[serde(default)]
@@ -512,7 +582,7 @@ struct SubmittedToken {
 
 impl From<SubmittedToken> for TokenRequestBody {
     fn from(submitted: SubmittedToken) -> TokenRequestBody {
-        let SubmittedToken { _kind, label, subject, operator_choice, grants, directives, expires_at } = submitted;
+        let SubmittedToken { _kind, _pickup_hash, label, subject, operator_choice, grants, directives, expires_at } = submitted;
         TokenRequestBody { label, subject, operator_choice, grants, directives, expires_at }
     }
 }
@@ -526,6 +596,14 @@ async fn submit_request(
     let bytes = axum::body::to_bytes(request.into_body(), MAX_SUBMISSION_BYTES).await.map_err(|_| {
         ApiError::bad_request(format!("The request body is larger than {MAX_SUBMISSION_BYTES} bytes or could not be read."))
     })?;
+    // The same submission sent again is recognised before anything else about it is checked, because what it depends on may have changed since.
+    let submission_hash = sha256(&bytes);
+    let pickup_hash = parse_json::<SubmittedPickupHash>(&bytes).map(|submitted| submitted.pickup_hash);
+    if let Ok(pickup_hash) = &pickup_hash
+        && let Some(known) = service.store().submitted_request(pickup_hash.request_id()).await?
+    {
+        return submitted_again(&service, known, &submission_hash).await;
+    }
     let SubmittedKind { kind } = parse_json(&bytes)?;
     let mut body = match kind {
         RequestKind::Token => TokenRequestBody::from(parse_json::<SubmittedToken>(&bytes)?),
@@ -546,31 +624,118 @@ async fn submit_request(
     token::preview(&request, "kynes", now).map_err(refused)?;
     normalize_request_body(&mut body);
     let stored = serde_json::to_string(&body).map_err(|error| ApiError::internal(format!("The request could not be stored: {error}.")))?;
-    let id = random_id().map_err(ApiError::internal)?;
+    let pickup_hash = pickup_hash?;
     let record = RequestRecord {
-        id: id.clone(),
+        id: pickup_hash.request_id().to_owned(),
         kind,
         client: Some(client),
-        status: "pending".to_owned(),
+        status: RequestStatus::Pending,
         request: stored,
+        pickup_hash: Some(pickup_hash.0),
+        submission_hash: Some(submission_hash.clone()),
         created: now.unix_timestamp(),
         decided_by: None,
         decided_at: None,
         token_id: None,
         final_request: None,
     };
-    service.store().add_request(record).await?;
-    let review_url = format!("{}/requests/{id}", service.sessions().public_url());
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({
-            "id": id,
-            "status": "pending",
-            "created-at": rfc3339(now.unix_timestamp()),
-            "review-url": review_url,
-        })),
-    )
-        .into_response())
+    match service.store().add_request(record.clone()).await? {
+        AddOutcome::Added => Ok(receipt(&service, StatusCode::CREATED, &record)),
+        // The same submission was sent twice at once, and the other one was stored first.
+        AddOutcome::Known(known) => submitted_again(&service, *known, &submission_hash).await,
+    }
+}
+
+/// What an agent gets back about a request it submitted.
+fn receipt(service: &Service, status: StatusCode, record: &RequestRecord) -> Response {
+    let body = json!({
+        "id": record.id,
+        "status": record.status,
+        "created-at": rfc3339(record.created),
+        "review-url": format!("{}/requests/{}", service.sessions().public_url(), record.id),
+    });
+    (status, Json(body)).into_response()
+}
+
+/// Answers a submission whose request `known` is stored already: the same one with that request once no attempt to sign its token is running, and any other with a conflict. A token that was signed and could not be stored is stored now.
+async fn submitted_again(service: &Arc<Service>, known: RequestRecord, submission_hash: &str) -> Result<Response, ApiError> {
+    if known.submission_hash.as_deref() != Some(submission_hash) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "pickup-hash-in-use",
+            "Another request has this pickup-hash. Generate a new pickup secret, and submit again with its hash.",
+        ));
+    }
+    let id = known.id;
+    let mut progress = service.progress();
+    loop {
+        let record = service.store().submitted_request(&id).await?.ok_or_else(no_request)?;
+        if record.status != RequestStatus::Issuing {
+            return Ok(receipt(service, StatusCode::OK, &record));
+        }
+        match service.take_unstored(&id, |_| true) {
+            Some(unstored) => {
+                let (service, id) = (service.clone(), id.clone());
+                // In a task of its own, so that a dropped connection cannot lose the token.
+                finish(tokio::spawn(async move { store_token(&service, &id, unstored).await })).await?;
+            }
+            None => progress.changed().await.map_err(|error| ApiError::internal(format!("Waiting for the token failed: {error}.")))?,
+        }
+    }
+}
+
+/// What an agent sends to collect the result of its request.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct PickupBody {
+    pickup_secret: String,
+    #[serde(default)]
+    wait_seconds: u64,
+}
+
+async fn pick_up(State(service): State<Arc<Service>>, Segment(id): Segment, request: Request) -> Response {
+    let mut response = picked_up(&service, &id, request).await.into_response();
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn picked_up(service: &Service, id: &str, request: Request) -> Result<Json<Value>, ApiError> {
+    check_json_header(request.headers())?;
+    let headers = request.headers().clone();
+    let JsonBody(PickupBody { pickup_secret, wait_seconds }) = JsonBody::from_request(request, &()).await?;
+    if wait_seconds > MAX_WAIT_SECONDS {
+        return Err(ApiError::invalid("wait-seconds", format!("a pickup waits for at most {MAX_WAIT_SECONDS} seconds")));
+    }
+    let pickup_hash = PickupHash::of(&pickup_secret).0;
+    let until = tokio::time::Instant::now() + Duration::from_secs(wait_seconds);
+    let mut progress = service.progress();
+    let mut waited = false;
+    let (status, token) = loop {
+        let found = service.store().pick_up(id, &pickup_hash).await?.ok_or_else(no_request)?;
+        let undecided = matches!(found.0, RequestStatus::Pending | RequestStatus::Issuing);
+        if !undecided || wait_seconds == 0 || service.is_stopping() {
+            break found;
+        }
+        waited = true;
+        if tokio::time::timeout_at(until, progress.changed()).await.is_err() {
+            break found;
+        }
+    };
+    if waited {
+        // The client's secret may have been changed because someone else has it.
+        service.clients().authenticate(&headers).await?;
+    }
+    let status = match (status, token) {
+        (RequestStatus::Pending | RequestStatus::Issuing, _) => "pending",
+        (RequestStatus::Denied, _) => "denied",
+        (RequestStatus::Interrupted, _) => "interrupted",
+        (RequestStatus::Approved, Some(token)) => match token_state(&token, service.now()) {
+            "live" => return Ok(Json(json!({ "status": "approved", "token": token.token }))),
+            ended => ended,
+        },
+        (RequestStatus::Approved, None) => return Err(ApiError::internal(format!("The approved request {id} has no token."))),
+    };
+    Ok(Json(json!({ "status": status })))
 }
 
 async fn me(State(service): State<Arc<Service>>, Operator(operator): Operator) -> Result<Json<Value>, ApiError> {
@@ -663,7 +828,7 @@ fn random_id() -> Result<String, String> {
     use ring::rand::SecureRandom;
     let mut bytes = [0u8; 16];
     ring::rand::SystemRandom::new().fill(&mut bytes).map_err(|_| "The system's random number generator failed.".to_owned())?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hex(&bytes))
 }
 
 async fn preview_token(
@@ -703,13 +868,19 @@ fn no_request() -> ApiError {
     ApiError::not_found("There is no request with that id.")
 }
 
-fn already_decided(status: &str, decided_by: Option<&str>, caller: &str) -> ApiError {
+fn already_decided(status: RequestStatus, decided_by: Option<&str>, caller: &str) -> ApiError {
     let message = if decided_by == Some(caller) {
         match status {
-            "approved" => "This request has already been approved and issued.",
-            "denied" => "This request has already been denied.",
-            "issuing" => "This request is already being approved or could not finish saving after signing; it cannot be signed again.",
-            _ => "This request has already been decided.",
+            RequestStatus::Approved => "This request has already been approved and issued.",
+            RequestStatus::Denied => "This request has already been denied.",
+            RequestStatus::Issuing => {
+                "This request has already been approved, and its token is being signed or stored. When that fails, send the same approval \
+                 again to store the token."
+            }
+            RequestStatus::Interrupted => {
+                "Kynes stopped while it was signing the token for this request, so it yields none. The agent has to submit a new request."
+            }
+            RequestStatus::Pending => "This request has already been decided.",
         }
     } else {
         "This request has already been decided."
@@ -731,6 +902,11 @@ fn wants_all_requests(query: Option<&str>) -> Result<bool, ApiError> {
     Ok(all)
 }
 
+/// Whether an operator sees `record`, which the store gives them. While its token is being signed they do not, because there is nothing to do about it; they do once it could not be stored.
+fn shown(service: &Service, record: &RequestRecord) -> bool {
+    record.status != RequestStatus::Issuing || service.is_unstored(&record.id)
+}
+
 async fn list_requests(
     State(service): State<Arc<Service>>,
     Operator(operator): Operator,
@@ -738,7 +914,7 @@ async fn list_requests(
 ) -> Result<Json<Value>, ApiError> {
     let include_decided = wants_all_requests(query.as_deref())?;
     let records = service.store().requests(&operator, include_decided).await?;
-    let requests = records.into_iter().map(request_entry).collect::<Result<Vec<_>, _>>()?;
+    let requests = records.into_iter().filter(|record| shown(&service, record)).map(request_entry).collect::<Result<Vec<_>, _>>()?;
     Ok(Json(json!({ "requests": requests })))
 }
 
@@ -747,7 +923,7 @@ async fn get_request(
     Operator(operator): Operator,
     Segment(id): Segment,
 ) -> Result<Json<RequestEntry>, ApiError> {
-    let record = service.store().request(&operator, &id).await?.ok_or_else(no_request)?;
+    let record = service.store().request(&operator, &id).await?.filter(|record| shown(&service, record)).ok_or_else(no_request)?;
     Ok(Json(request_entry(record)?))
 }
 
@@ -758,99 +934,104 @@ async fn approve_request(
     JsonBody(mut body): JsonBody<TokenRequestBody>,
 ) -> Result<Response, ApiError> {
     let request = body.to_request()?;
+    normalize_request_body(&mut body);
+    let approved =
+        serde_json::to_string(&body).map_err(|error| ApiError::internal(format!("The request could not be stored: {error}.")))?;
+    // The same approval sent again stores the token that was signed for it. It is recognised before any other check, because the approved expiry may have passed since.
+    if let Some(unstored) = service.take_unstored(&id, |held| held.token.operator == operator && held.approved == approved) {
+        let task = tokio::spawn({
+            let service = service.clone();
+            async move { store_token(&service, &id, unstored).await }
+        });
+        return approval(&service, finish(task).await?);
+    }
+
     let now = service.now();
     // Validate and prepare all local inputs before claiming or signing so post-sign work only persists.
     token::preview(&request, &operator, now).map_err(refused)?;
-    normalize_request_body(&mut body);
-    let stored = serde_json::to_string(&body).map_err(|error| ApiError::internal(format!("The request could not be stored: {error}.")))?;
     let token_id = random_id().map_err(ApiError::internal)?;
     if service.store().operator(&operator).await?.is_none() {
         return Err(no_keypair());
     }
-
-    // Run claim, signing, and persistence inside a detached task so a client disconnect cannot strand a claimed request.
-    let task = tokio::spawn(async move {
-        match service.take_pending_approval(&id, &operator, &stored) {
-            super::PendingApprovalLookup::Matched(pending) => return persist_approval(&service, &id, *pending).await,
-            super::PendingApprovalLookup::EditedMismatch => {
-                return Err(ApiError::new(
-                    StatusCode::CONFLICT,
-                    "request-already-decided",
-                    "This request was already signed with different terms before saving failed; retry with the original terms to finish saving it, or submit a new request.",
-                ));
-            }
-            super::PendingApprovalLookup::OtherOperator => return Err(already_decided("issuing", None, &operator)),
-            super::PendingApprovalLookup::None => {}
-        }
-        match service.store().claim_request(&id, &operator).await? {
-            ClaimOutcome::Claimed => {}
-            ClaimOutcome::NotFound => return Err(no_request()),
-            ClaimOutcome::AlreadyDecided { status, decided_by } => {
-                return Err(already_decided(&status, decided_by.as_deref(), &operator));
+    // Claim, sign and store in a task of its own, so that a dropped connection cannot strand a claimed request.
+    let task = tokio::spawn({
+        let service = service.clone();
+        async move {
+            match service.store().claim_request(&id, &operator, now.unix_timestamp(), &approved).await? {
+                ClaimOutcome::Claimed => issue_token(&service, &id, token_id, &operator, request, approved, now).await,
+                ClaimOutcome::NotFound => Err(no_request()),
+                ClaimOutcome::AlreadyDecided { status, decided_by } => Err(already_decided(status, decided_by.as_deref(), &operator)),
             }
         }
-        let signed = match service.custody().sign(&operator, &request, now).await {
-            Ok(token) => token,
-            Err(error) => {
-                // Signing did not produce a token, so releasing the claim lets an operator retry safely.
-                let _ = service.store().release_request_claim(&id, &operator).await;
-                return Err(match error {
-                    SignError::NoKeypair => no_keypair(),
-                    SignError::Request(error) => refused(error),
-                    SignError::Custody(error) => ApiError::custody(error.0),
-                });
-            }
-        };
-        let pending = super::PendingApproval {
-            operator: operator.clone(),
-            decided_at: now,
-            final_request: stored.clone(),
-            token: TokenRecord {
-                id: token_id,
-                operator,
-                label: request.label,
-                subject: request.subject.to_string(),
-                request: stored,
-                token: signed.as_str().to_owned(),
-                revocation_id: signed.revocation_id().to_owned(),
-                issued: now.unix_timestamp(),
-                expires: request.expires.map(OffsetDateTime::unix_timestamp),
-                revoked: None,
-            },
-        };
-        persist_approval(&service, &id, pending).await
     });
-
-    let (updated, token_record, decided_at) =
-        task.await.map_err(|error| ApiError::internal(format!("Approval task failed: {error}.")))??;
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({
-            "request": request_entry(updated)?,
-            "token": entry(token_record, decided_at)?,
-        })),
-    )
-        .into_response())
+    approval(&service, finish(task).await?)
 }
 
-async fn persist_approval(
-    service: &Arc<Service>,
+/// The answer to an approval: the decided request and the token.
+fn approval(service: &Service, (record, token): (RequestRecord, TokenRecord)) -> Result<Response, ApiError> {
+    let body = json!({ "request": request_entry(record)?, "token": entry(token, service.now())? });
+    Ok((StatusCode::CREATED, Json(body)).into_response())
+}
+
+/// What a task that signs or stores a token came to.
+async fn finish<T>(task: tokio::task::JoinHandle<Result<T, ApiError>>) -> Result<T, ApiError> {
+    task.await.map_err(|error| ApiError::internal(format!("The task that issues the token failed: {error}.")))?
+}
+
+/// Signs the token of the request `id`, which is claimed for `operator` on the content `approved`, and stores it with the decision. When signing fails, the claim is undone.
+async fn issue_token(
+    service: &Service,
     id: &str,
-    pending: super::PendingApproval,
-) -> Result<(RequestRecord, TokenRecord, OffsetDateTime), ApiError> {
-    match service
-        .store()
-        .complete_approval(id, &pending.operator, pending.decided_at.unix_timestamp(), pending.final_request.clone(), pending.token.clone())
-        .await
-    {
-        Ok(Some(record)) => Ok((record, pending.token, pending.decided_at)),
-        Ok(None) => Err(already_decided("decided", None, &pending.operator)),
+    token_id: String,
+    operator: &str,
+    request: TokenRequest,
+    approved: String,
+    now: OffsetDateTime,
+) -> Result<(RequestRecord, TokenRecord), ApiError> {
+    let signed = match service.custody().sign(operator, &request, now).await {
+        Ok(signed) => signed,
         Err(error) => {
-            // Never release the claim back to pending after signing succeeded; retain the signed token for idempotent retry.
-            service.store_pending_approval(id.to_owned(), pending);
-            Err(error.into())
+            // Nothing was signed, so the request can be approved again.
+            if let Err(error) = service.store().release_request_claim(id, operator).await {
+                eprintln!(
+                    "error: the request {id} was not signed and cannot be approved again, and is interrupted at the next start: {error}"
+                );
+            }
+            service.progressed();
+            return Err(match error {
+                SignError::NoKeypair => no_keypair(),
+                SignError::Request(error) => refused(error),
+                SignError::Custody(error) => ApiError::custody(error.0),
+            });
         }
-    }
+    };
+    let token = TokenRecord {
+        id: token_id,
+        operator: operator.to_owned(),
+        label: request.label,
+        subject: request.subject.to_string(),
+        request: approved.clone(),
+        token: signed.as_str().to_owned(),
+        revocation_id: signed.revocation_id().to_owned(),
+        issued: now.unix_timestamp(),
+        expires: request.expires.map(OffsetDateTime::unix_timestamp),
+        revoked: None,
+    };
+    store_token(service, id, Unstored { approved, token }).await
+}
+
+/// Stores a signed token and the approval of its request `id`. When that fails, the token is held, so that the next attempt signs nothing.
+async fn store_token(service: &Service, id: &str, unstored: Unstored) -> Result<(RequestRecord, TokenRecord), ApiError> {
+    let stored = match service.store().complete_approval(id, unstored.token.clone()).await {
+        Ok(Some(record)) => Ok((record, unstored.token)),
+        Ok(None) => Err(ApiError::internal(format!("The request {id} was not claimed when its token was stored."))),
+        Err(error) => {
+            service.hold_unstored(id.to_owned(), unstored);
+            Err(ApiError::token_not_stored(error.0))
+        }
+    };
+    service.progressed();
+    stored
 }
 
 async fn deny_request(
@@ -860,9 +1041,12 @@ async fn deny_request(
 ) -> Result<Json<RequestEntry>, ApiError> {
     let now = service.now();
     match service.store().deny_request(&id, &operator, now.unix_timestamp()).await? {
-        DenyOutcome::Denied(record) => Ok(Json(request_entry(record)?)),
+        DenyOutcome::Denied(record) => {
+            service.progressed();
+            Ok(Json(request_entry(record)?))
+        }
         DenyOutcome::NotFound => Err(no_request()),
-        DenyOutcome::AlreadyDecided { status, decided_by } => Err(already_decided(&status, decided_by.as_deref(), &operator)),
+        DenyOutcome::AlreadyDecided { status, decided_by } => Err(already_decided(status, decided_by.as_deref(), &operator)),
     }
 }
 

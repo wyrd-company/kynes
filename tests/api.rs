@@ -82,15 +82,27 @@ impl Harness {
 
     /// A service on the state in `state_dir`.
     fn open(state_dir: TempDir) -> Harness {
-        let store = Store::open(state_dir.path()).unwrap();
         let custody = Arc::new(Memory::new());
+        Harness { custody: custody.clone(), ..Harness::with_custody(state_dir, custody) }
+    }
+
+    /// A service on the state in `state_dir` that signs with `custody`.
+    fn with_custody(state_dir: TempDir, signer: Arc<dyn Custody>) -> Harness {
+        let store = Store::open(state_dir.path()).unwrap();
         let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap());
         let clock = Arc::new(Mutex::new(datetime!(2026-12-16 08:00 UTC)));
         let read = clock.clone();
-        let service = Arc::new(
-            Service::new(store, custody.clone(), sessions).with_clients(clients()).with_clock(Arc::new(move || *read.lock().unwrap())),
-        );
+        let service =
+            Arc::new(Service::new(store, signer, sessions).with_clients(clients()).with_clock(Arc::new(move || *read.lock().unwrap())));
+        let custody = Arc::new(Memory::new());
         Harness { router: router(service.clone()), service, custody, clock, openapi: OpenApi::load(), state_dir }
+    }
+
+    /// The state directory, once this service has stopped.
+    fn stop(self) -> TempDir {
+        let Harness { router, service, state_dir, .. } = self;
+        drop((router, service));
+        state_dir
     }
 
     fn now(&self) -> OffsetDateTime {
@@ -141,6 +153,44 @@ impl Harness {
     /// Submits a request for the token that `proposed` describes, from the client `workspace`.
     async fn submit(&self, proposed: &Value) -> Answer {
         self.agent_call(Method::POST, "/api/agent/requests", Some(&basic(WORKSPACE)), Some(submission(proposed))).await
+    }
+
+    /// Submits a request for the token that `proposed` describes, and returns what collects it.
+    async fn submit_to_collect(&self, proposed: &Value) -> Pickup {
+        let pickup = Pickup::new();
+        let submitted = self.submit_body(&pickup.submission(proposed)).await;
+        assert_eq!((submitted.status, &submitted.body["id"]), (StatusCode::CREATED, &json!(pickup.id())), "{}", submitted.text);
+        pickup
+    }
+
+    /// Submits exactly `body`, from the client `workspace`.
+    async fn submit_body(&self, body: &Value) -> Answer {
+        self.agent_call(Method::POST, "/api/agent/requests", Some(&basic(WORKSPACE)), Some(body.clone())).await
+    }
+
+    /// Collects what `pickup` is for, waiting for up to `wait` seconds, from the client `workspace`.
+    async fn collect(&self, pickup: &Pickup, wait: u64) -> Answer {
+        let body = json!({ "pickup-secret": pickup.secret, "wait-seconds": wait });
+        self.agent_call(Method::POST, &pickup.uri(), Some(&basic(WORKSPACE)), Some(body)).await
+    }
+
+    async fn approve(&self, pickup: &Pickup, session: &Session, content: &Value) -> Answer {
+        self.post(&format!("/api/requests/{}/approve", pickup.id()), session, content.clone()).await
+    }
+
+    async fn deny(&self, pickup: &Pickup, session: &Session) -> Answer {
+        self.call(Method::POST, &format!("/api/requests/{}/deny", pickup.id()), Some(session), None).await
+    }
+
+    /// Makes storing a token fail, or work again.
+    fn fail_storing(&self, fail: bool) {
+        let connection = rusqlite::Connection::open(self.state_dir.path().join(FILE_NAME)).unwrap();
+        let sql = if fail {
+            "CREATE TRIGGER fail_token_insert BEFORE INSERT ON tokens BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+        } else {
+            "DROP TRIGGER fail_token_insert;"
+        };
+        connection.execute_batch(sql).unwrap();
     }
 
     /// Sends any request and checks the exchange against the OpenAPI document.
@@ -206,11 +256,41 @@ fn release_night(expires_at: &str) -> Value {
     })
 }
 
-/// A token request as an agent submits it.
+/// A token request as an agent submits it, with a pickup secret of its own.
 fn submission(proposed: &Value) -> Value {
-    let mut submission = proposed.clone();
-    submission["kind"] = json!("token");
-    submission
+    Pickup::new().submission(proposed)
+}
+
+/// The pickup secret that a client makes for one request.
+struct Pickup {
+    secret: String,
+}
+
+impl Pickup {
+    fn new() -> Pickup {
+        static MADE: AtomicUsize = AtomicUsize::new(0);
+        Pickup { secret: format!("pickup-secret-{}", MADE.fetch_add(1, Ordering::SeqCst)) }
+    }
+
+    fn hash(&self) -> String {
+        let digest = ring::digest::digest(&ring::digest::SHA256, self.secret.as_bytes());
+        digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn id(&self) -> String {
+        self.hash()[..32].to_owned()
+    }
+
+    fn uri(&self) -> String {
+        format!("/api/agent/requests/{}/pickup", self.id())
+    }
+
+    fn submission(&self, proposed: &Value) -> Value {
+        let mut submission = proposed.clone();
+        submission["kind"] = json!("token");
+        submission["pickup-hash"] = json!(self.hash());
+        submission
+    }
 }
 
 fn public_key(text: &str) -> PublicKey {
@@ -414,7 +494,7 @@ async fn every_agent_endpoint_answers_401_without_a_client_s_credentials_and_sto
     let alice = harness.sign_in("alice").await;
     let endpoints = harness.openapi.agent_endpoints();
     let served = api::endpoints().iter().filter(|(_, path)| path.starts_with("/api/agent/")).count();
-    assert_eq!((endpoints.len(), served), (1, 1), "{endpoints:?}");
+    assert_eq!((endpoints.len(), served), (2, 2), "{endpoints:?}");
 
     let (name, secret) = WORKSPACE;
     let refused = [
@@ -436,9 +516,10 @@ async fn every_agent_endpoint_answers_401_without_a_client_s_credentials_and_sto
     ];
     let mut bodies = BTreeSet::new();
     // Paths and methods that do not exist are refused in the same way, so the answer says nothing about what does.
-    let unknown = ["GET /api/agent/requests", "DELETE /api/agent/requests", "GET /api/agent/nothing", "POST /api/agent/requests/x/pickup"];
+    let unknown = ["GET /api/agent/requests", "DELETE /api/agent/requests", "GET /api/agent/nothing", "GET /api/agent/requests/x/pickup"];
     for endpoint in endpoints.iter().map(String::as_str).chain(unknown) {
         let (method, uri) = endpoint.split_once(' ').unwrap();
+        let uri = &uri.replace("{id}", "0123456789abcdef0123456789abcdef");
         for authorization in &refused {
             let body = (method == "POST").then(|| submission(&release_night("2026-12-17T08:00:00Z")));
             let answer = harness.agent_call(method.parse().unwrap(), uri, authorization.as_deref(), body).await;
@@ -500,11 +581,11 @@ async fn a_client_s_secret_is_read_for_each_request_and_one_that_cannot_be_read_
     harness.router = router(Arc::new(service));
     std::fs::write(path("workspace"), format!("{}\n", WORKSPACE.1)).unwrap();
     std::fs::write(path("other"), OTHER.1).unwrap();
-    let proposed = json!({ "kind": "token", "label": "x", "subject": { "kind": "other", "id": "x" } });
+    let proposed = json!({ "label": "x", "subject": { "kind": "other", "id": "x" } });
     let submit = |client| {
         let authorization = basic(client);
-        let (harness, proposed) = (&harness, proposed.clone());
-        async move { harness.agent_call(Method::POST, "/api/agent/requests", Some(&authorization), Some(proposed)).await }
+        let (harness, body) = (&harness, submission(&proposed));
+        async move { harness.agent_call(Method::POST, "/api/agent/requests", Some(&authorization), Some(body)).await }
     };
     assert_eq!(submit(WORKSPACE).await.status, StatusCode::CREATED);
 
@@ -1105,17 +1186,20 @@ async fn a_submission_needs_json_and_its_fields_are_validated() {
         assert_eq!((answer.status, answer.code()), (StatusCode::BAD_REQUEST, "bad-request"), "size {size}: {}", answer.text);
     }
 
-    let proposed = json!({ "kind": "token", "label": "Fine", "subject": { "kind": "other", "id": "x" } });
+    let proposed = submission(&json!({ "label": "Fine", "subject": { "kind": "other", "id": "x" } }));
     let with = |field: &str, value: Value| {
         let mut body = proposed.clone();
         body[field] = value;
         body
     };
-    let mut without_kind = proposed.clone();
-    without_kind.as_object_mut().unwrap().remove("kind");
+    let without = |field: &str| {
+        let mut body = proposed.clone();
+        body.as_object_mut().unwrap().remove(field);
+        body
+    };
     for (body, field) in [
         // A kind that is not built yet is refused, as one that does not exist is.
-        (without_kind, "kind"),
+        (without("kind"), "kind"),
         (with("kind", json!("voucher")), "kind"),
         (with("kind", json!("template")), "kind"),
         (with("kind", json!("grant")), "kind"),
@@ -1127,6 +1211,12 @@ async fn a_submission_needs_json_and_its_fields_are_validated() {
         (with("grants", json!(vec![json!({ "name": "merge", "value": "x", "delegable": false }); 101])), "grants"),
         (with("directives", json!(vec!["x"; 101])), "directives"),
         (with("subject", json!({ "kind": "person", "id": "x" })), "subject.kind"),
+        // A hash that is not one, and none.
+        (with("pickup-hash", json!("0123456789abcdef0123456789abcdef")), "pickup-hash"),
+        (with("pickup-hash", json!("0123456789ABCDEF".repeat(4))), "pickup-hash"),
+        (with("pickup-hash", json!("é".repeat(32))), "pickup-hash"),
+        (with("pickup-hash", Value::Null), "pickup-hash"),
+        (without("pickup-hash"), "pickup-hash"),
     ] {
         let answer = harness.agent_call(Method::POST, "/api/agent/requests", Some(&credentials), Some(body.clone())).await;
         let refused = (answer.status, answer.code(), answer.body["field"].as_str());
@@ -1247,9 +1337,11 @@ async fn failure_before_signing_allows_retry_and_failure_after_signing_never_re_
     }
 
     let storage_failed = harness.post(&format!("/api/requests/{id2}/approve"), &alice, proposed.clone()).await;
-    assert_eq!((storage_failed.status, storage_failed.code()), (StatusCode::SERVICE_UNAVAILABLE, "storage-unavailable"));
+    assert_eq!((storage_failed.status, storage_failed.code()), (StatusCode::SERVICE_UNAVAILABLE, "token-not-stored"));
     assert_eq!(custody.sign_calls.load(Ordering::SeqCst), calls_before + 1);
-    assert_eq!(harness.get("/api/requests", Some(&alice)).await.body["requests"].as_array().unwrap().len(), 0, "must not reopen pending");
+    let listed = harness.get("/api/requests", Some(&alice)).await;
+    let statuses: Vec<&Value> = listed.body["requests"].as_array().unwrap().iter().map(|entry| &entry["status"]).collect();
+    assert_eq!(statuses, ["issuing"], "it does not go back to pending");
 
     {
         let conn = rusqlite::Connection::open(&db_path).unwrap();
@@ -1285,7 +1377,7 @@ async fn failure_before_signing_allows_retry_and_failure_after_signing_never_re_
             .unwrap();
     }
     let failed_before_restart = harness.post(&format!("/api/requests/{id3}/approve"), &alice, proposed.clone()).await;
-    assert_eq!((failed_before_restart.status, failed_before_restart.code()), (StatusCode::SERVICE_UNAVAILABLE, "storage-unavailable"));
+    assert_eq!((failed_before_restart.status, failed_before_restart.code()), (StatusCode::SERVICE_UNAVAILABLE, "token-not-stored"));
     assert_eq!(custody.sign_calls.load(Ordering::SeqCst), calls_before_restart + 1);
 
     // Simulate service restart: drop router and service (releasing kynes.lock), drop trigger, and reopen the same state dir.
@@ -1418,4 +1510,366 @@ async fn client_disconnect_during_signing_completes_without_stranding_request() 
     }
     server.abort();
     assert_eq!(harness.get("/api/tokens?state=all", Some(&alice)).await.body["tokens"].as_array().unwrap().len(), 1);
+}
+
+// Sending a submission again.
+
+#[tokio::test]
+async fn the_same_submission_sent_again_is_answered_with_its_request_and_creates_no_other() {
+    let harness = Harness::new();
+    let alice = harness.operator_with_keypair("alice").await;
+    let proposed = release_night("2026-12-16T09:00:00Z");
+    let pickup = Pickup::new();
+    let body = pickup.submission(&proposed);
+    let first = harness.submit_body(&body).await;
+    assert_eq!((first.status, &first.body["status"]), (StatusCode::CREATED, &json!("pending")), "{}", first.text);
+    assert_eq!(first.body["id"], pickup.id(), "the client knows the id before it submits");
+
+    // The expiry it asks for has passed since, which would refuse a new one.
+    harness.advance(time::Duration::hours(2));
+    let again = harness.submit_body(&body).await;
+    assert_eq!((again.status, &again.body), (StatusCode::OK, &first.body), "{}", again.text);
+    assert_eq!(harness.submit_body(&submission(&proposed)).await.body["field"], "expires-at");
+    // Two at once.
+    let at_once = Pickup::new().submission(&release_night("2026-12-17T09:00:00Z"));
+    let (one, other) = tokio::join!(harness.submit_body(&at_once), harness.submit_body(&at_once));
+    assert_eq!(BTreeSet::from([one.status, other.status]), BTreeSet::from([StatusCode::OK, StatusCode::CREATED]));
+    assert_eq!(one.body, other.body);
+    assert_eq!(harness.get("/api/requests", Some(&alice)).await.body["requests"].as_array().unwrap().len(), 2);
+
+    // Once it is decided, the same submission says so, with nothing of what was decided.
+    let denied = harness.deny(&pickup, &alice).await;
+    assert_eq!(denied.status, StatusCode::OK, "{}", denied.text);
+    let again = harness.submit_body(&body).await;
+    assert_eq!((again.status, &again.body["status"]), (StatusCode::OK, &json!("denied")), "{}", again.text);
+    let approved = Pickup::new();
+    let (proposed, body) = (release_night("2026-12-17T09:00:00Z"), approved.submission(&release_night("2026-12-17T09:00:00Z")));
+    harness.submit_body(&body).await;
+    assert_eq!(harness.approve(&approved, &alice, &proposed).await.status, StatusCode::CREATED);
+    let again = harness.submit_body(&body).await;
+    assert_eq!((again.status, &again.body["status"]), (StatusCode::OK, &json!("approved")), "{}", again.text);
+    assert_eq!(again.body.as_object().unwrap().len(), 4, "{}", again.text);
+}
+
+#[tokio::test]
+async fn another_submission_with_a_pickup_hash_in_use_is_refused_and_stores_nothing() {
+    let harness = Harness::open(state_of_0_1_4());
+    let alice = harness.sign_in("alice").await;
+    let proposed = release_night("2026-12-17T08:00:00Z");
+    let pickup = harness.submit_to_collect(&proposed).await;
+    let before = harness.get("/api/requests?state=all", Some(&alice)).await.body;
+
+    let mut other_label = pickup.submission(&proposed);
+    other_label["label"] = json!("Something else");
+    // A hash that only starts as the other one does would have the same id, as would one made from the id of a request 0.1.4 stored.
+    let mut same_id = pickup.submission(&proposed);
+    same_id["pickup-hash"] = json!(format!("{}{}", pickup.id(), "0".repeat(32)));
+    let mut old_id = pickup.submission(&proposed);
+    old_id["pickup-hash"] = json!(format!("5502c44a3745ad6c55500f84099d915d{}", "0".repeat(32)));
+    for body in [&other_label, &same_id, &old_id] {
+        let answer = harness.submit_body(body).await;
+        assert_eq!((answer.status, answer.code()), (StatusCode::CONFLICT, "pickup-hash-in-use"), "{}", answer.text);
+    }
+    // The same content written differently is another body.
+    let spaced = serde_json::to_string_pretty(&pickup.submission(&proposed)).unwrap();
+    let request = Request::post("/api/agent/requests").header(header::AUTHORIZATION, basic(WORKSPACE));
+    let request = request.header(header::CONTENT_TYPE, "application/json").body(Body::from(spaced)).unwrap();
+    assert_eq!(harness.send(request, None).await.code(), "pickup-hash-in-use");
+    assert_eq!(harness.get("/api/requests?state=all", Some(&alice)).await.body, before);
+}
+
+// Collecting.
+
+#[tokio::test]
+async fn whoever_has_the_pickup_secret_collects_the_token_as_approved_for_as_long_as_it_is_live() {
+    let harness = Harness::new();
+    let alice = harness.operator_with_keypair("alice").await;
+    let proposed = release_night("2026-12-17T08:00:00Z");
+    let pickup = harness.submit_to_collect(&proposed).await;
+    let pending = harness.collect(&pickup, 0).await;
+    assert_eq!((pending.status, &pending.body), (StatusCode::OK, &json!({ "status": "pending" })));
+    assert_eq!(pending.headers[header::CACHE_CONTROL], "no-store");
+
+    let mut edited = proposed.clone();
+    edited["grants"] = json!([{ "name": "merge", "value": "wyrd-company/kynes", "delegable": false }]);
+    let approved = harness.approve(&pickup, &alice, &edited).await;
+    let token = &approved.body["token"]["token"];
+    for client in [WORKSPACE, WORKSPACE, OTHER] {
+        let body = json!({ "pickup-secret": pickup.secret });
+        let collected = harness.agent_call(Method::POST, &pickup.uri(), Some(&basic(client)), Some(body)).await;
+        assert_eq!(collected.body, json!({ "status": "approved", "token": token }), "{}", collected.text);
+        assert_eq!(collected.headers[header::CACHE_CONTROL], "no-store");
+    }
+
+    // No row holds the secret, and what the operator sees does not hold its hash.
+    assert!(!harness.database_text().contains(&pickup.secret));
+    assert!(harness.database_text().contains(&pickup.hash()), "the search reads the rows");
+    assert!(!approved.text.contains(&pickup.hash()[32..]), "{}", approved.text);
+
+    // It is live up to and at its expiry.
+    harness.advance(time::Duration::hours(24));
+    assert_eq!(harness.collect(&pickup, 0).await.body["status"], "approved");
+    harness.advance(time::Duration::seconds(1));
+    assert_eq!(harness.collect(&pickup, 0).await.body, json!({ "status": "expired" }));
+    let token_id = approved.body["token"]["id"].as_str().unwrap();
+    let alice = harness.sign_in("alice").await;
+    let revoked = harness.call(Method::POST, &format!("/api/tokens/{token_id}/revoke"), Some(&alice), None).await;
+    assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.text);
+    assert_eq!(harness.collect(&pickup, 0).await.body, json!({ "status": "revoked" }));
+}
+
+#[tokio::test]
+async fn an_unknown_id_a_wrong_secret_and_a_request_without_one_get_the_same_answer() {
+    let harness = Harness::open(state_of_0_1_4());
+    let bob = harness.operator_with_keypair("bob").await;
+    let proposed = release_night("2026-12-17T08:00:00Z");
+    let (pickup, other) = (harness.submit_to_collect(&proposed).await, harness.submit_to_collect(&proposed).await);
+    assert_eq!(harness.approve(&pickup, &bob, &proposed).await.status, StatusCode::CREATED);
+    let mut answers = BTreeSet::new();
+    for (id, secret) in [
+        ("0123456789abcdef0123456789abcdef", pickup.secret.as_str()),
+        (&pickup.id(), &other.secret),
+        (&pickup.id(), ""),
+        (&pickup.id(), &pickup.hash()),
+        // Stored by 0.1.4: one approved, one pending.
+        ("f9a63ed8ce9aced98589f2435cd9a02d", &pickup.secret),
+        ("5502c44a3745ad6c55500f84099d915d", ""),
+    ] {
+        // It is not held open either, which would tell them apart.
+        let body = json!({ "pickup-secret": secret, "wait-seconds": 30 });
+        let uri = format!("/api/agent/requests/{id}/pickup");
+        let answer = harness.agent_call(Method::POST, &uri, Some(&basic(WORKSPACE)), Some(body)).await;
+        assert_eq!((answer.status, answer.code()), (StatusCode::NOT_FOUND, "not-found"), "{id}: {}", answer.text);
+        assert_eq!(answer.headers[header::CACHE_CONTROL], "no-store");
+        answers.insert(answer.text);
+    }
+    assert_eq!(answers.len(), 1, "{answers:?}");
+
+    for (body, field) in [
+        (json!({ "pickup-secret": pickup.secret, "wait-seconds": 31 }), "wait-seconds"),
+        (json!({ "pickup-secret": pickup.secret, "wait-seconds": -1 }), "wait-seconds"),
+        (json!({ "pickup-secret": 5 }), "pickup-secret"),
+        (json!({ "wait-seconds": 1 }), "pickup-secret"),
+        (json!({ "pickup-secret": pickup.secret, "token": true }), "token"),
+    ] {
+        let answer = harness.agent_call(Method::POST, &pickup.uri(), Some(&basic(WORKSPACE)), Some(body)).await;
+        let refused = (answer.status, answer.code(), answer.body["field"].as_str());
+        assert_eq!(refused, (StatusCode::UNPROCESSABLE_ENTITY, "invalid-request", Some(field)), "{}", answer.text);
+    }
+}
+
+#[tokio::test]
+async fn a_pickup_is_held_until_the_request_is_decided_or_the_wait_is_over() {
+    let harness = Harness::new();
+    let alice = harness.operator_with_keypair("alice").await;
+    let proposed = release_night("2026-12-17T08:00:00Z");
+    let started = std::time::Instant::now();
+    let pickup = harness.submit_to_collect(&proposed).await;
+    assert_eq!(harness.collect(&pickup, 1).await.body, json!({ "status": "pending" }));
+    assert!(started.elapsed() >= std::time::Duration::from_secs(1), "it was held");
+
+    // Another request's decision does not end the wait; this one's does, whatever it is.
+    let (other, denied) = (harness.submit_to_collect(&proposed).await, harness.submit_to_collect(&proposed).await);
+    let started = std::time::Instant::now();
+    let decide = async {
+        for (request, approve) in [(&other, false), (&pickup, true), (&denied, false)] {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let decided = if approve { harness.approve(request, &alice, &proposed).await } else { harness.deny(request, &alice).await };
+            assert!(decided.status.is_success(), "{}", decided.text);
+        }
+    };
+    let (approved, denied, ()) = tokio::join!(harness.collect(&pickup, 30), harness.collect(&denied, 30), decide);
+    assert_eq!((&approved.body["status"], &denied.body), (&json!("approved"), &json!({ "status": "denied" })));
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
+
+    // A service that stops does not wait for it.
+    let undecided = harness.submit_to_collect(&proposed).await;
+    let started = std::time::Instant::now();
+    let stop = async {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        harness.service.stop_waiting();
+    };
+    let (stopped, ()) = tokio::join!(harness.collect(&undecided, 30), stop);
+    assert_eq!(stopped.body, json!({ "status": "pending" }));
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
+}
+
+#[tokio::test]
+async fn a_secret_changed_while_a_pickup_waits_delivers_nothing() {
+    let secrets = tempfile::tempdir().unwrap();
+    let path = secrets.path().join("workspace");
+    std::fs::write(&path, WORKSPACE.1).unwrap();
+    let mut harness = Harness::new();
+    let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap());
+    let state_dir = tempfile::tempdir().unwrap();
+    let source = Secret { source: SecretSource::File(path.clone()), dir: Default::default() };
+    let clock = harness.clock.clone();
+    let service = Service::new(Store::open(state_dir.path()).unwrap(), Arc::new(Memory::new()), sessions)
+        .with_clients(Clients::new([("workspace".to_owned(), source)].into()))
+        .with_clock(Arc::new(move || *clock.lock().unwrap()));
+    harness.service = Arc::new(service);
+    harness.router = router(harness.service.clone());
+    let alice = harness.operator_with_keypair("alice").await;
+    let proposed = release_night("2026-12-17T08:00:00Z");
+    for (contents, code) in
+        [(Some("another-client-secret-of-at-least-32-characters"), "client-unauthorized"), (None, "client-secret-unavailable")]
+    {
+        std::fs::write(&path, WORKSPACE.1).unwrap();
+        let (approved, undecided) = (harness.submit_to_collect(&proposed).await, harness.submit_to_collect(&proposed).await);
+        let change = async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            match contents {
+                Some(contents) => std::fs::write(&path, contents).unwrap(),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+            assert_eq!(harness.approve(&approved, &alice, &proposed).await.status, StatusCode::CREATED);
+        };
+        let (approved, undecided, ()) = tokio::join!(harness.collect(&approved, 30), harness.collect(&undecided, 1), change);
+        for answer in [approved, undecided] {
+            assert_eq!(answer.code(), code, "{}", answer.text);
+            assert!(answer.body.get("token").is_none() && answer.body.get("status").is_none(), "{}", answer.text);
+            assert_eq!(answer.headers.contains_key(header::WWW_AUTHENTICATE), answer.status == StatusCode::UNAUTHORIZED);
+        }
+    }
+}
+
+// Signing, step by step.
+
+#[tokio::test]
+async fn while_a_token_is_being_signed_its_request_is_pending_to_the_agent_and_a_repeated_submission_waits() {
+    let (entered, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let custody = Arc::new(BarrierCustody {
+        inner: Memory::new(),
+        sign_calls: AtomicUsize::new(0),
+        entered: entered.clone(),
+        release: release.clone(),
+    });
+    let harness = Harness::with_custody(tempfile::tempdir().unwrap(), custody.clone());
+    let alice = harness.operator_with_keypair("alice").await;
+    let proposed = release_night("2026-12-17T08:00:00Z");
+    let pickup = harness.submit_to_collect(&proposed).await;
+    let body = pickup.submission(&proposed);
+    let answered = AtomicBool::new(false);
+    let approve = async {
+        let approved = harness.approve(&pickup, &alice, &proposed).await;
+        assert_eq!(approved.status, StatusCode::CREATED, "{}", approved.text);
+    };
+    let again = async {
+        entered.notified().await;
+        let again = harness.submit_body(&body).await;
+        answered.store(true, Ordering::SeqCst);
+        assert_eq!((again.status, &again.body["status"]), (StatusCode::OK, &json!("approved")), "{}", again.text);
+    };
+    let look = async {
+        // Longer than a service that did not wait would take.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!answered.load(Ordering::SeqCst), "the repeated submission waits for the attempt to end");
+        assert_eq!(harness.collect(&pickup, 0).await.body, json!({ "status": "pending" }));
+        // The operator has nothing to do about it, so it is not offered to them, and the same approval is not taken twice.
+        for query in ["", "?state=all"] {
+            assert_eq!(harness.get(&format!("/api/requests{query}"), Some(&alice)).await.body, json!({ "requests": [] }));
+        }
+        assert_eq!(harness.get(&format!("/api/requests/{}", pickup.id()), Some(&alice)).await.status, StatusCode::NOT_FOUND);
+        assert_eq!(harness.approve(&pickup, &alice, &proposed).await.code(), "request-already-decided");
+        release.notify_one();
+    };
+    tokio::join!(approve, again, look);
+    assert_eq!(custody.sign_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_token_that_could_not_be_stored_is_stored_by_the_same_approval_or_the_same_submission_and_signed_once() {
+    let custody = Arc::new(FailOnceCustody { inner: Memory::new(), fail_next: AtomicBool::new(false), sign_calls: AtomicUsize::new(0) });
+    let harness = Harness::with_custody(tempfile::tempdir().unwrap(), custody.clone());
+    let alice = harness.operator_with_keypair("alice").await;
+    let bob = harness.operator_with_keypair("bob").await;
+    let proposed = release_night("2026-12-16T09:00:00Z");
+    let mut edited = proposed.clone();
+    edited["label"] = json!("Kynes release night (edited)");
+    let (by_operator, by_agent) = (harness.submit_to_collect(&proposed).await, harness.submit_to_collect(&proposed).await);
+    harness.fail_storing(true);
+    for pickup in [&by_operator, &by_agent] {
+        let failed = harness.approve(pickup, &alice, &edited).await;
+        assert_eq!((failed.status, failed.code()), (StatusCode::SERVICE_UNAVAILABLE, "token-not-stored"), "{}", failed.text);
+        assert!(!failed.text.contains("disk full"), "{}", failed.text);
+        // Nobody can have it yet, and only its operator sees that it is to be finished, with what they approved.
+        assert_eq!(harness.collect(pickup, 0).await.body, json!({ "status": "pending" }));
+        let entry = harness.get(&format!("/api/requests/{}", pickup.id()), Some(&alice)).await;
+        assert_eq!((&entry.body["status"], &entry.body["decided-by"]), (&json!("issuing"), &json!("alice")), "{}", entry.text);
+        assert_eq!(entry.body["decided-at"], "2026-12-16T08:00:00Z");
+        assert_eq!(entry.body["approved"]["label"], edited["label"]);
+        assert_eq!(harness.get(&format!("/api/requests/{}", pickup.id()), Some(&bob)).await.status, StatusCode::NOT_FOUND);
+    }
+    let count = async |session: &Session, query: &str| {
+        harness.get(&format!("/api/requests{query}"), Some(session)).await.body["requests"].as_array().unwrap().len()
+    };
+    assert_eq!((count(&alice, "").await, count(&alice, "?state=all").await), (2, 2));
+    assert_eq!((count(&bob, "").await, count(&bob, "?state=all").await), (0, 0));
+
+    // Other content, another operator and a denial change nothing.
+    for (session, content) in [(&alice, &proposed), (&bob, &edited)] {
+        let answer = harness.approve(&by_operator, session, content).await;
+        assert_eq!((answer.status, answer.code()), (StatusCode::CONFLICT, "request-already-decided"), "{}", answer.text);
+    }
+    assert_eq!(harness.deny(&by_operator, &alice).await.code(), "request-already-decided");
+    // While storing still fails, both keep answering so.
+    assert_eq!(harness.approve(&by_operator, &alice, &edited).await.code(), "token-not-stored");
+    let again = harness.submit_body(&by_agent.submission(&proposed)).await;
+    assert_eq!((again.status, again.code()), (StatusCode::SERVICE_UNAVAILABLE, "token-not-stored"), "{}", again.text);
+
+    harness.fail_storing(false);
+    // One is stored in time, by the agent's submission, and the other after its expiry has passed, by its operator.
+    let again = harness.submit_body(&by_agent.submission(&proposed)).await;
+    assert_eq!((again.status, &again.body["status"]), (StatusCode::OK, &json!("approved")), "{}", again.text);
+    assert_eq!(harness.collect(&by_agent, 0).await.body["status"], "approved");
+    harness.advance(time::Duration::hours(2));
+    // The approval returns the content as the service showed it.
+    let content = harness.get(&format!("/api/requests/{}", by_operator.id()), Some(&alice)).await.body["approved"].clone();
+    let stored = harness.approve(&by_operator, &alice, &content).await;
+    assert_eq!(stored.status, StatusCode::CREATED, "{}", stored.text);
+    assert_eq!((&stored.body["request"]["status"], &stored.body["token"]["state"]), (&json!("approved"), &json!("expired")));
+    assert_eq!(harness.collect(&by_operator, 0).await.body, json!({ "status": "expired" }));
+    assert_eq!(custody.sign_calls.load(Ordering::SeqCst), 2, "each was signed once");
+    assert_eq!(harness.get("/api/tokens?state=all", Some(&alice)).await.body["tokens"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_request_whose_signing_failed_is_pending_again_for_everyone_who_waits() {
+    let custody = Arc::new(FailOnceCustody { inner: Memory::new(), fail_next: AtomicBool::new(true), sign_calls: AtomicUsize::new(0) });
+    let harness = Harness::with_custody(tempfile::tempdir().unwrap(), custody);
+    let alice = harness.operator_with_keypair("alice").await;
+    let proposed = release_night("2026-12-17T08:00:00Z");
+    let pickup = harness.submit_to_collect(&proposed).await;
+    assert_eq!(harness.approve(&pickup, &alice, &proposed).await.code(), "custody-unavailable");
+    let entry = harness.get(&format!("/api/requests/{}", pickup.id()), Some(&alice)).await;
+    assert_eq!((&entry.body["status"], &entry.body["decided-at"]), (&json!("pending"), &Value::Null), "{}", entry.text);
+    assert_eq!((&entry.body["decided-by"], &entry.body["approved"]), (&Value::Null, &Value::Null), "{}", entry.text);
+    assert_eq!(harness.submit_body(&pickup.submission(&proposed)).await.body["status"], "pending");
+    assert_eq!(harness.collect(&pickup, 0).await.body, json!({ "status": "pending" }));
+    assert_eq!(harness.approve(&pickup, &alice, &proposed).await.status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn a_token_not_stored_when_the_service_stops_leaves_its_request_interrupted() {
+    let custody = Arc::new(FailOnceCustody { inner: Memory::new(), fail_next: AtomicBool::new(false), sign_calls: AtomicUsize::new(0) });
+    let harness = Harness::with_custody(tempfile::tempdir().unwrap(), custody.clone());
+    let alice = harness.operator_with_keypair("alice").await;
+    let proposed = release_night("2026-12-17T08:00:00Z");
+    let pickup = harness.submit_to_collect(&proposed).await;
+    harness.fail_storing(true);
+    assert_eq!(harness.approve(&pickup, &alice, &proposed).await.code(), "token-not-stored");
+    harness.fail_storing(false);
+
+    let harness = Harness::with_custody(harness.stop(), custody.clone());
+    assert_eq!(harness.collect(&pickup, 0).await.body, json!({ "status": "interrupted" }));
+    let again = harness.submit_body(&pickup.submission(&proposed)).await;
+    assert_eq!((again.status, &again.body["status"]), (StatusCode::OK, &json!("interrupted")), "{}", again.text);
+    let refused = harness.approve(&pickup, &alice, &proposed).await;
+    assert_eq!((refused.status, refused.code()), (StatusCode::CONFLICT, "request-already-decided"), "{}", refused.text);
+    // It is decided: only the list of every request has it, for its operator, with what they approved.
+    assert_eq!(harness.get("/api/requests", Some(&alice)).await.body, json!({ "requests": [] }));
+    let all = harness.get("/api/requests?state=all", Some(&alice)).await.body;
+    assert_eq!((&all["requests"][0]["status"], &all["requests"][0]["token-id"]), (&json!("interrupted"), &Value::Null), "{all}");
+    assert_eq!(all["requests"][0]["approved"]["label"], proposed["label"]);
+    assert_eq!(custody.sign_calls.load(Ordering::SeqCst), 1, "it is never signed again");
 }
