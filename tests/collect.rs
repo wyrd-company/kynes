@@ -199,6 +199,17 @@ impl World {
         assert_eq!(status, 200, "{body}");
     }
 
+    /// Sends the first submission again, as it was, from the agent's client.
+    fn submit_again(&self) -> (u16, Value) {
+        let address = self.running.lock().unwrap().as_ref().unwrap().address;
+        self.runtime.block_on(async {
+            let request = client().post(format!("http://{address}/api/agent/requests")).basic_auth("workspace", Some(SECRET));
+            let body = self.gate.submissions()[0].clone();
+            let response = request.header("Content-Type", "application/json").body(body).send().await.unwrap();
+            (response.status().as_u16(), serde_json::from_slice(&response.bytes().await.unwrap()).unwrap())
+        })
+    }
+
     fn fail_storing(&self, fail: bool) {
         let connection = rusqlite::Connection::open(self.state.path().join(FILE_NAME)).unwrap();
         let sql = if fail {
@@ -916,7 +927,13 @@ fn collect_without_wait_asks_once() {
     let world = World::new();
     let agent = world.agent();
     let id = submit(&agent);
-    for loss in [At::LoseRequest, At::LoseAnswer, At::Answer(503, "{}".to_owned()), At::Answer(404, "404 page not found".to_owned())] {
+    for loss in [
+        At::LoseRequest,
+        At::LoseAnswer,
+        At::Answer(503, "{}".to_owned()),
+        At::Answer(404, "404 page not found".to_owned()),
+        At::Answer(307, String::new()),
+    ] {
         let before = world.gate.arrived.lock().unwrap().len();
         world.gate.then([loss.clone()]);
         let ended = agent.run(&["collect", &id], 3);
@@ -1029,6 +1046,10 @@ fn a_stop_at_each_step_of_signing_yields_one_token_or_none() {
                 };
                 let expected = if ended.code == Some(0) { ("approved", 1) } else { ("interrupted", 0) };
                 assert_eq!((ended.json()["status"].as_str().unwrap(), world.tokens()), expected, "{at:?}");
+                // The same submission sent again says the same, and creates and signs nothing.
+                let (status, again) = world.submit_again();
+                assert_eq!((status, &again["id"], &again["status"]), (200, &json!(id), &json!(expected.0)), "{at:?}");
+                assert_eq!(world.tokens(), expected.1, "{at:?}");
                 assert_eq!(world.requests(), BTreeMap::from([(id.clone(), expected.0.to_owned())]), "{at:?}");
                 assert_eq!(agent.dir(&id).exists(), expected.1 == 1, "{at:?}");
                 assert!(world.keys.signed.load(Ordering::SeqCst) <= 1, "{at:?}");
@@ -1133,9 +1154,21 @@ fn collect_calls_the_service_the_request_was_sent_to_whatever_is_configured_now(
     agent.credentials(&other.gate.url, &format!("value: {SECRET}"));
     let ended = agent.run(&["collect", &id], 2);
     assert!(ended.stderr.contains(&format!("no credentials for the service at {}", world.gate.url)), "{}", ended.stderr);
-    agent.env.insert("KYNES_OFFLINE".to_owned(), "true".to_owned());
-    assert!(agent.run(&["collect", &id], 2).stderr.contains("offline"));
     assert!(other.gate.arrived.lock().unwrap().is_empty());
+
+    // Its secret is not read when it may not be sent: in offline mode, or in the clear to another machine.
+    let arrived = world.gate.arrived.lock().unwrap().len();
+    agent.credentials(&world.gate.url, "command: [touch, secret-was-read]");
+    let config = agent.home.path().join(".config/kynes");
+    std::fs::write(config.join("client.yml"), "offline: true\n").unwrap();
+    assert!(agent.run(&["collect", &id], 2).stderr.contains("offline"));
+    std::fs::remove_file(config.join("client.yml")).unwrap();
+    let elsewhere = "http://kynes.example.com";
+    std::fs::write(agent.dir(&id).join("service-url"), elsewhere).unwrap();
+    agent.credentials(elsewhere, "command: [touch, secret-was-read]");
+    assert!(agent.run(&["collect", &id], 2).stderr.contains("neither https nor on a loopback address"));
+    assert!(!config.join("secret-was-read").exists());
+    assert_eq!(world.gate.arrived.lock().unwrap().len(), arrived);
 }
 
 #[test]

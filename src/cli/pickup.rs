@@ -438,7 +438,7 @@ impl Follow {
                     && (self.wait || self.collects)
                     && let Some(review_url) = &outcome.review_url
                 {
-                    eprintln!("The request is stored. An operator reviews it at {review_url}");
+                    eprintln!("The request {} is stored. An operator reviews it at {review_url}", outcome.id);
                 }
                 Ok(outcome)
             }
