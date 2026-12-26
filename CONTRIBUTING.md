@@ -99,7 +99,7 @@ task dev:service   # http://127.0.0.1:8080
 task dev           # http://127.0.0.1:5173
 ```
 
-The development service, `examples/dev-service.rs`, is the real HTTP interface with keys in memory and its database in a scratch directory, both gone when it stops. It reads no configuration and no OpenBao settings. It has one route the service does not: open <http://127.0.0.1:5173/dev/sign-in?operator=alice> to sign in as `alice`.
+The development service, `examples/dev-service.rs`, is the real HTTP interface with keys in memory and its database in a scratch directory, both gone when it stops. It reads no configuration and no OpenBao settings. It has two routes the service does not: open <http://127.0.0.1:5173/dev/sign-in?operator=alice> to sign in as `alice`, and <http://127.0.0.1:5173/dev/storing?works=false> to make storing a token fail until you open it with `works=true`.
 
 It accepts requests from one client, `development`, whose secret is in `examples/dev-service.rs`. To submit one with `kynes request --service-url http://127.0.0.1:8080`, put this in a file and name it with `--credentials`:
 

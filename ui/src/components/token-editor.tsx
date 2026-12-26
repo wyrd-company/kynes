@@ -58,7 +58,8 @@ export interface TokenEditorProps {
   intro: ReactNode;
   signFn: (request: TokenRequest) => Promise<TokenEntry>;
   onSigned: (entry: TokenEntry) => void;
-  onConflict?: (error: ApiError) => void;
+  /** The request is no longer pending: someone decided it, or its token was signed now and could not be stored. */
+  onDecided?: (error: ApiError) => void;
   /** Extra controls placed beside the Preview button (such as Deny request on a pending request). */
   secondaryActions?: ReactNode;
   signLabel?: string;
@@ -70,7 +71,7 @@ export function TokenEditor({
   intro,
   signFn,
   onSigned,
-  onConflict,
+  onDecided,
   secondaryActions,
   signLabel = "Sign token",
 }: TokenEditorProps) {
@@ -133,8 +134,12 @@ export function TokenEditor({
   }
 
   function serviceError(error: unknown) {
-    if (error instanceof ApiError && error.code === "request-already-decided" && onConflict) {
-      onConflict(error);
+    if (
+      error instanceof ApiError &&
+      ["request-already-decided", "token-not-stored"].includes(error.code) &&
+      onDecided
+    ) {
+      onDecided(error);
       return;
     }
     if (error instanceof ApiError && error.code === "invalid-request") {
@@ -719,9 +724,12 @@ export function Signed({
   operator,
   onAnother,
   secondaryAction,
+  collected = false,
 }: {
   entry: TokenEntry;
   operator: string;
+  /** Whether the agent that asked for the token collects it, so that nobody has to hand it over. */
+  collected?: boolean;
   onAnother?: () => void;
   secondaryAction?: ReactNode;
 }) {
@@ -742,8 +750,9 @@ export function Signed({
       <Section
         description={
           <p>
-            Copy the token and give it to its subject, for example in the thread's prompt. You can copy it again from
-            your tokens.
+            {collected
+              ? "The agent that asked collects this token by itself, so you have nothing to hand over. You can copy it here or from your tokens."
+              : "Copy the token and give it to its subject, for example in the thread's prompt. You can copy it again from your tokens."}
           </p>
         }
       >

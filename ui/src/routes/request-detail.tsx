@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ArrowLeftIcon, BanIcon, CircleAlertIcon, RotateCwIcon } from "lucide-react";
+import { ArrowLeftIcon, BanIcon, CircleAlertIcon, DatabaseIcon, RotateCwIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { CopyButton } from "@/components/copy-button";
 import { PageHeading, Section } from "@/components/page";
 import { RequestClient } from "@/components/request-client";
+import { RequestStatusBadge } from "@/components/request-status";
 import { PreviewSummary, Signed, TokenEditor } from "@/components/token-editor";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -19,19 +20,12 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { VisibleText } from "@/components/visible-text";
-import { ApiError, api, describeError, type RequestEntry, type TokenEntry } from "@/lib/api";
+import { ApiError, api, describeError, type RequestEntry, type TokenEntry, type TokenRequest } from "@/lib/api";
 import { requestQuery, tokenQuery, tokensQuery, useMe } from "@/lib/queries";
 import { formatDateTime } from "@/lib/time";
 import { formFromRequest } from "@/lib/token-form";
-
-const STATUS_BADGE = {
-  pending: { variant: "info", text: "Pending" },
-  approved: { variant: "success", text: "Approved" },
-  denied: { variant: "destructive", text: "Denied" },
-} as const;
 
 /** Review, edit, preview and sign, or deny one agent-submitted token request. */
 export function RequestDetailView({ id }: { id: string }) {
@@ -50,22 +44,41 @@ export function RequestDetailView({ id }: { id: string }) {
       await queryClient.invalidateQueries({ queryKey: ["requests"] });
     },
     onError: async (error) => {
-      if (error instanceof ApiError && error.code === "request-already-decided") {
-        setConflictMessage(error.message);
-        await queryClient.invalidateQueries({ queryKey: ["requests"] });
-        await query.refetch();
-        return;
-      }
+      if (error instanceof ApiError && error.code === "request-already-decided") return onDecided(error);
       toast.error(`The token request was not denied. ${describeError(error)}`, { duration: Infinity });
     },
   });
 
   const initialForm = useMemo(() => (query.data ? formFromRequest(query.data.requested) : null), [query.data]);
 
+  /** Approves the request. The same approval sent again stores a token that was signed and could not be stored. */
+  async function approve(content: TokenRequest): Promise<TokenEntry> {
+    const result = await api.approveRequest(id, content);
+    queryClient.setQueryData(requestQuery(id).queryKey, result.request);
+    return result.token;
+  }
+
+  function onSigned(entry: TokenEntry) {
+    setSigned(entry);
+    void queryClient.invalidateQueries({ queryKey: ["requests"] });
+    void queryClient.invalidateQueries({ queryKey: ["tokens"] });
+    queryClient.setQueryData(tokensQuery("live").queryKey, (old: TokenEntry[] | undefined) =>
+      old ? [entry, ...old] : old,
+    );
+  }
+
+  /** Shows the request as it is now, and says so when someone else decided it. */
+  async function onDecided(error: ApiError) {
+    if (error.code === "request-already-decided") setConflictMessage(error.message);
+    await queryClient.invalidateQueries({ queryKey: ["requests"] });
+    await query.refetch();
+  }
+
   if (signed) {
     return (
       <Signed
         entry={signed}
+        collected={query.data?.client != null}
         operator={me.data?.operator ?? ""}
         secondaryAction={
           <Button asChild variant="ghost" size="sm">
@@ -132,7 +145,7 @@ export function RequestDetailView({ id }: { id: string }) {
       ) : query.data.status === "pending" && initialForm ? (
         <>
           <PageHeading title="Review token request">
-            <Badge variant="info">Pending</Badge>
+            <RequestStatusBadge status="pending" />
           </PageHeading>
           {conflictMessage && (
             <Alert variant="warning" className="mb-6">
@@ -161,24 +174,9 @@ export function RequestDetailView({ id }: { id: string }) {
               </>
             }
             signLabel="Approve and sign token"
-            signFn={async (request) => {
-              const result = await api.approveRequest(query.data.id, request);
-              queryClient.setQueryData(requestQuery(query.data.id).queryKey, result.request);
-              return result.token;
-            }}
-            onSigned={(tokenEntry) => {
-              setSigned(tokenEntry);
-              void queryClient.invalidateQueries({ queryKey: ["requests"] });
-              void queryClient.invalidateQueries({ queryKey: ["tokens"] });
-              queryClient.setQueryData(tokensQuery("live").queryKey, (old: TokenEntry[] | undefined) =>
-                old ? [tokenEntry, ...old] : old,
-              );
-            }}
-            onConflict={async (error) => {
-              setConflictMessage(error.message);
-              await queryClient.invalidateQueries({ queryKey: ["requests"] });
-              await query.refetch();
-            }}
+            signFn={approve}
+            onSigned={onSigned}
+            onDecided={onDecided}
             secondaryActions={
               <DenyButton
                 label={query.data.requested.label}
@@ -188,6 +186,15 @@ export function RequestDetailView({ id }: { id: string }) {
             }
           />
         </>
+      ) : query.data.status === "issuing" && query.data.approved ? (
+        <UnstoredRequest
+          entry={query.data}
+          approved={query.data.approved}
+          operator={me.data?.operator ?? ""}
+          store={approve}
+          onStored={onSigned}
+          onDecided={onDecided}
+        />
       ) : (
         <DecidedRequest
           entry={query.data}
@@ -228,6 +235,71 @@ function DenyButton({ label, isPending, onConfirm }: { label: string; isPending:
   );
 }
 
+/** An approved request whose signed token could not be stored, with the way to finish it. */
+function UnstoredRequest({
+  entry,
+  approved,
+  operator,
+  store,
+  onStored,
+  onDecided,
+}: {
+  entry: RequestEntry;
+  approved: TokenRequest;
+  operator: string;
+  store: (approved: TokenRequest) => Promise<TokenEntry>;
+  onStored: (token: TokenEntry) => void;
+  onDecided: (error: ApiError) => void;
+}) {
+  const storing = useMutation({
+    mutationFn: () => store(approved),
+    onSuccess: onStored,
+    onError: (error) => {
+      if (error instanceof ApiError && error.code === "request-already-decided") onDecided(error);
+    },
+  });
+  return (
+    <>
+      <PageHeading title="Token request">
+        <RequestStatusBadge status={entry.status} />
+      </PageHeading>
+      <Alert variant="warning" className="mb-6">
+        <CircleAlertIcon aria-hidden />
+        <AlertTitle>The token is signed but not stored</AlertTitle>
+        <AlertDescription>
+          <p>
+            You approved this request
+            {entry["decided-at"] ? ` on ${formatDateTime(entry["decided-at"])}` : ""}, and Kynes could not store the
+            token it signed. Nobody can use the token until it is stored. Storing it signs nothing again. If Kynes
+            restarts first, the token is lost and the agent has to submit a new request.
+          </p>
+          <Button className="mt-2" onClick={() => storing.mutate()} disabled={storing.isPending}>
+            <DatabaseIcon aria-hidden />
+            {storing.isPending ? "Storing…" : "Store the token"}
+          </Button>
+        </AlertDescription>
+      </Alert>
+      {storing.isError && (
+        <Alert variant="destructive" className="mb-6">
+          <CircleAlertIcon aria-hidden />
+          <AlertTitle>The token was not stored</AlertTitle>
+          <AlertDescription>
+            <p>{describeError(storing.error)}</p>
+          </AlertDescription>
+        </Alert>
+      )}
+      <div className="flex flex-col gap-6">
+        <Section title="Approved token" description={<RequestClient client={entry.client} />}>
+          <PreviewSummary request={approved} operator={operator} />
+        </Section>
+        <Section title="Original request">
+          <PreviewSummary request={entry.requested} operator={operator} />
+        </Section>
+      </div>
+    </>
+  );
+}
+
 function DecidedRequest({
   entry,
   operator,
@@ -239,7 +311,6 @@ function DecidedRequest({
   conflictMessage: string | null;
   justDenied: boolean;
 }) {
-  const badge = STATUS_BADGE[entry.status];
   const tokenId = entry["token-id"];
   const token = useQuery({
     ...tokenQuery(tokenId ?? ""),
@@ -250,7 +321,7 @@ function DecidedRequest({
   return (
     <>
       <PageHeading title="Token request">
-        <Badge variant={badge.variant}>{badge.text}</Badge>
+        <RequestStatusBadge status={entry.status} />
       </PageHeading>
       {conflictMessage && (
         <Alert variant="warning" className="mb-6">
@@ -270,7 +341,7 @@ function DecidedRequest({
                 <RequestClient client={entry.client} />
               </p>
               <p>
-                Submitted {formatDateTime(entry["created-at"])}. {entry.status === "approved" ? "Approved" : "Denied"}
+                Submitted {formatDateTime(entry["created-at"])}. {entry.status === "denied" ? "Denied" : "Approved"}
                 {entry["decided-by"] ? ` by ${entry["decided-by"]}` : ""}
                 {entry["decided-at"] ? ` on ${formatDateTime(entry["decided-at"])}` : ""}.
               </p>
@@ -290,6 +361,12 @@ function DecidedRequest({
               {justDenied
                 ? "Denied the token request. No token was signed for this request."
                 : "No token was signed for this request."}
+            </p>
+          )}
+          {entry.status === "interrupted" && (
+            <p className="text-muted-foreground text-sm">
+              Kynes stopped while it was signing the token, so this request yields none. The agent has to submit a new
+              request.
             </p>
           )}
         </Section>
