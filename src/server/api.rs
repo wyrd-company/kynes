@@ -1255,6 +1255,69 @@ mod tests {
     use crate::server::custody::Memory;
     use crate::server::store::Store;
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_concurrent_submission_uses_the_first_receipt_when_the_template_has_just_been_deleted() {
+        use crate::server::store::templates::{RevisionRecord, TemplateRecord};
+        use std::sync::Mutex;
+        use std::sync::mpsc;
+
+        let state_dir = tempfile::tempdir().unwrap();
+        let key = SecretSource::Value(SecretString::new("a cookie key for the tests, at least 32 bytes".to_owned()));
+        let sessions = Sessions::new(Secret { source: key, dir: Default::default() }, &"https://kynes.example.com".parse().unwrap());
+        let (paused, at_clock) = tokio::sync::oneshot::channel();
+        let (resume, wait) = mpsc::channel();
+        let (paused, wait) = (Mutex::new(Some(paused)), Mutex::new(wait));
+        let now = time::macros::datetime!(2026-12-16 08:00 UTC);
+        let service = Arc::new(Service::new(Store::open(state_dir.path()).unwrap(), Arc::new(Memory::new()), sessions).with_clock(
+            Arc::new(move || {
+                let paused = paused.lock().unwrap().take();
+                if let Some(paused) = paused {
+                    paused.send(()).unwrap();
+                    wait.lock().unwrap().recv_timeout(Duration::from_secs(15)).unwrap();
+                }
+                now
+            }),
+        ));
+        let id = "a".repeat(32);
+        service
+            .store()
+            .add_template(TemplateRecord {
+                id: id.clone(),
+                owner: None,
+                name: "release".to_owned(),
+                current: RevisionRecord {
+                    number: 1,
+                    content: json!({ "label": "Release" }).to_string(),
+                    author: "alice".to_owned(),
+                    created: now.unix_timestamp(),
+                    request_id: None,
+                },
+            })
+            .await
+            .unwrap();
+        let body = json!({
+            "kind": "token", "pickup-hash": "b".repeat(64), "template": "release",
+            "subject": { "kind": "t3-thread", "id": "release-thread" }
+        })
+        .to_string();
+        let submit = |service, body| async move {
+            let request = Request::builder().header(header::CONTENT_TYPE, "application/json").body(axum::body::Body::from(body)).unwrap();
+            submit_request(State(service), Extension(Client("workspace".to_owned())), request).await.unwrap()
+        };
+
+        // The first copy has already looked for a stored request, and has yet to look up the template.
+        let first = tokio::spawn(submit(service.clone(), body.clone()));
+        tokio::time::timeout(Duration::from_secs(10), at_clock).await.unwrap().unwrap();
+        let second = submit(service.clone(), body).await;
+        assert_eq!(second.status(), StatusCode::CREATED);
+        assert!(service.store().delete_template("alice", &id).await.unwrap());
+        resume.send(()).unwrap();
+        let retried = first.await.unwrap();
+        assert_eq!(retried.status(), StatusCode::OK);
+        let receipt = |response: Response| axum::body::to_bytes(response.into_body(), 4096);
+        assert_eq!(receipt(retried).await.unwrap(), receipt(second).await.unwrap());
+    }
+
     /// The request was read while its token was being signed, and by the time that is looked at the attempt has ended.
     #[tokio::test]
     async fn a_submission_sent_again_is_answered_by_how_the_request_stands_and_not_by_how_it_was_read() {
