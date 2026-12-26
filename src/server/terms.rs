@@ -65,6 +65,23 @@ pub struct Terms {
     pub limits: Option<Limits>,
 }
 
+/// What a request that presents a voucher asks for within the voucher's terms. Whatever it does not name stays as the voucher has it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Narrowing {
+    /// All that the token is to hold, or `None` for every grant of the voucher and its operator choice.
+    pub held: Option<Held>,
+    /// In UTC, to the second. At most one of this and the lifetime is given.
+    pub expires_at: Option<OffsetDateTime>,
+    pub lifetime_seconds: Option<i64>,
+}
+
+/// The operator choice and the grants that a request names. It asks for nothing else.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    pub operator_choice: Option<OperatorChoice>,
+    pub grants: Vec<TermsGrant>,
+}
+
 /// What ends a voucher.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -160,7 +177,76 @@ impl Terms {
     }
 }
 
+impl Terms {
+    /// A voucher's terms narrowed to what a request presented at `now` asks for. Asking for anything beyond them is refused. Where an expiry is asked for, the result has no lifetime, because the token ends then instead.
+    pub fn narrow(&self, asked: Narrowing, now: OffsetDateTime) -> Result<Terms, Nonconforming> {
+        let mut narrowed = self.clone();
+        if let Some(Held { operator_choice, grants }) = asked.held {
+            let may_delegate = |field: &str, asked: bool, held: bool| {
+                if asked && !held {
+                    return Err(Nonconforming::new(
+                        format!("{field}.delegable"),
+                        "the voucher's tokens hold this one only as not delegable",
+                    ));
+                }
+                Ok(())
+            };
+            if let Some(choice) = operator_choice {
+                let held = self
+                    .operator_choice
+                    .ok_or_else(|| Nonconforming::new("operator-choice", "the voucher does not hold the operator choice"))?;
+                may_delegate("operator-choice", choice.delegable, held.delegable)?;
+            }
+            for (index, row) in grants.iter().enumerate() {
+                let field = format!("grants[{index}]");
+                let held = self.grants.iter().find(|held| held.name == row.name && held.value == row.value);
+                let held = held.ok_or_else(|| Nonconforming::new(&field, "the voucher does not hold this grant"))?;
+                may_delegate(&field, row.delegable, held.delegable)?;
+            }
+            narrowed.operator_choice = operator_choice;
+            narrowed.grants = grants;
+        }
+        if let Some(seconds) = asked.lifetime_seconds {
+            if let Some(longest) = self.lifetime_seconds.filter(|longest| seconds > *longest) {
+                return Err(Nonconforming::new("lifetime-seconds", format!("the voucher's tokens last {longest} seconds at most")));
+            }
+            narrowed.lifetime_seconds = Some(seconds);
+        }
+        if let Some(at) = asked.expires_at {
+            if let Some(longest) = self.lifetime_seconds
+                && at > after("lifetime-seconds", longest, now)?
+            {
+                return Err(Nonconforming::new("expires-at", format!("the voucher's tokens last {longest} seconds at most")));
+            }
+            narrowed.lifetime_seconds = None;
+        }
+        Ok(narrowed)
+    }
+}
+
 impl Limits {
+    /// Checks these as those of a voucher created at `now`, and returns the last moment it can be used, if there is one.
+    pub fn check_voucher(&self, now: OffsetDateTime) -> Result<Option<OffsetDateTime>, Nonconforming> {
+        self.check_max_tokens()?;
+        match (self.expires_at, self.valid_for_seconds) {
+            (Some(_), Some(_)) => {
+                Err(Nonconforming::new("limits.valid-for-seconds", "give either expires-at or valid-for-seconds, not both"))
+            }
+            (Some(at), None) if at <= now => Err(Nonconforming::new("limits.expires-at", "the time is not in the future")),
+            (Some(at), None) => Ok(Some(at)),
+            (None, Some(seconds)) => after("limits.valid-for-seconds", seconds, now).map(Some),
+            (None, None) if self.max_tokens.is_none() => Err(Nonconforming::new("limits", NO_LIMIT)),
+            (None, None) => Ok(None),
+        }
+    }
+
+    fn check_max_tokens(&self) -> Result<(), Nonconforming> {
+        if self.max_tokens.is_some_and(|tokens| tokens < 1) {
+            return Err(Nonconforming::new("limits.max-tokens", "a voucher yields at least 1 token"));
+        }
+        Ok(())
+    }
+
     fn check_template(&self, now: OffsetDateTime) -> Result<(), Nonconforming> {
         if self.expires_at.is_some() {
             return Err(Nonconforming::new(
@@ -174,12 +260,12 @@ impl Limits {
         if let Some(seconds) = self.valid_for_seconds {
             after("limits.valid-for-seconds", seconds, now)?;
         }
-        if self.max_tokens.is_some_and(|tokens| tokens < 1) {
-            return Err(Nonconforming::new("limits.max-tokens", "a voucher yields at least 1 token"));
-        }
-        Ok(())
+        self.check_max_tokens()
     }
 }
+
+/// Why a voucher without a limit is refused.
+pub const NO_LIMIT: &str = "a voucher has a time limit, a number of tokens or both: give expires-at or valid-for-seconds, or max-tokens";
 
 /// The time `seconds` after `now`, for the field that gives that duration. A time ends with the year 9999, which is the last that RFC 3339 can write.
 pub fn after(field: &str, seconds: i64, now: OffsetDateTime) -> Result<OffsetDateTime, Nonconforming> {
@@ -241,6 +327,108 @@ mod tests {
                 expires: Some(datetime!(2026-12-16 09:00 UTC)),
             }
         );
+    }
+
+    fn voucher() -> Terms {
+        terms(json!({
+            "label": "Release",
+            "operator-choice": { "delegable": true },
+            "grants": [grant("merge", Some("a")), { "name": "release", "value": "a", "delegable": false }],
+            "directives": ["Wait for CI"],
+            "lifetime-seconds": 3600,
+            "limits": { "max-tokens": 5 },
+        }))
+    }
+
+    /// What a token on `terms` holds, with a `*` after what may be passed on.
+    fn holds(terms: &Terms) -> Vec<String> {
+        let mark = |delegable| if delegable { "*" } else { "" };
+        let choice = terms.operator_choice.iter().map(|choice| format!("choice{}", mark(choice.delegable)));
+        choice
+            .chain(terms.grants.iter().map(|row| format!("{}={}{}", row.name, row.value.as_deref().unwrap_or("?"), mark(row.delegable))))
+            .collect()
+    }
+
+    /// Every pair of what is held and what is asked for, so that no combination of flags, names and values is left out.
+    #[test]
+    fn a_narrowed_voucher_holds_exactly_what_is_named_and_never_more_than_it_did() {
+        let voucher = voucher();
+        assert_eq!(voucher.narrow(Narrowing::default(), NOW), Ok(voucher.clone()), "naming nothing keeps all");
+        let choices = [None, Some(false), Some(true)].map(|choice| choice.map(|delegable| OperatorChoice { delegable }));
+        let row = |name: &str, value: &str, delegable| TermsGrant { name: name.to_owned(), value: Some(value.to_owned()), delegable };
+        let mut rows = vec![None];
+        for name in ["merge", "release", "Merge", "deploy", "operator", ""] {
+            for value in ["a", "b", "a ", "A", ""] {
+                rows.extend([false, true].map(|delegable| Some(row(name, value, delegable))));
+            }
+        }
+        let allowed = ["merge=a", "merge=a*", "release=a"];
+        for without_choice in [false, true] {
+            let mut voucher = voucher.clone();
+            if without_choice {
+                voucher.operator_choice = None;
+            }
+            for operator_choice in choices {
+                for (first, second) in rows.iter().flat_map(|first| rows.iter().map(move |second| (first, second))) {
+                    let grants: Vec<TermsGrant> = [first, second].into_iter().flatten().cloned().collect();
+                    let held = Held { operator_choice, grants };
+                    let asked = Terms { operator_choice, grants: held.grants.clone(), ..voucher.clone() };
+                    let within = (operator_choice.is_none() || !without_choice)
+                        && holds(&asked).iter().all(|held| held.starts_with("choice") || allowed.contains(&held.as_str()));
+                    let narrowed = voucher.narrow(Narrowing { held: Some(held), ..Default::default() }, NOW);
+                    match narrowed {
+                        Ok(narrowed) => assert!(within && narrowed == asked, "{:?}", holds(&asked)),
+                        Err(error) => assert!(!within, "{:?}: {error:?}", holds(&asked)),
+                    }
+                }
+            }
+        }
+        // A choice that may not be passed on is not asked for as one that may.
+        let voucher = Terms { operator_choice: Some(OperatorChoice { delegable: false }), ..voucher };
+        let asked = |delegable| Held { operator_choice: Some(OperatorChoice { delegable }), grants: Vec::new() };
+        assert!(voucher.narrow(Narrowing { held: Some(asked(false)), ..Default::default() }, NOW).is_ok());
+        let refused = voucher.narrow(Narrowing { held: Some(asked(true)), ..Default::default() }, NOW).unwrap_err();
+        assert_eq!(refused.field, "operator-choice.delegable");
+    }
+
+    #[test]
+    fn a_narrowed_voucher_never_ends_a_token_later_than_its_lifetime_does() {
+        let lifetime = |seconds| Narrowing { lifetime_seconds: Some(seconds), ..Default::default() };
+        let expiry = |at| Narrowing { expires_at: Some(at), ..Default::default() };
+        let voucher = voucher();
+        for seconds in [1, 3599, 3600] {
+            assert_eq!(voucher.narrow(lifetime(seconds), NOW).unwrap().lifetime_seconds, Some(seconds));
+        }
+        assert_eq!(voucher.narrow(lifetime(3601), NOW).unwrap_err().field, "lifetime-seconds");
+        for at in [datetime!(2026-12-16 08:00:01 UTC), datetime!(2026-12-16 09:00 UTC)] {
+            assert_eq!(voucher.narrow(expiry(at), NOW).unwrap().lifetime_seconds, None, "the expiry ends it instead");
+        }
+        assert_eq!(voucher.narrow(expiry(datetime!(2026-12-16 09:00:01 UTC)), NOW).unwrap_err().field, "expires-at");
+        // Any end is earlier than none.
+        let endless = Terms { lifetime_seconds: None, ..voucher };
+        assert_eq!(endless.narrow(lifetime(i64::MAX), NOW).unwrap().lifetime_seconds, Some(i64::MAX));
+        assert_eq!(endless.narrow(expiry(datetime!(9999-12-31 23:59:59 UTC)), NOW).unwrap().lifetime_seconds, None);
+    }
+
+    #[test]
+    fn a_voucher_has_a_limit_and_at_most_one_of_them_is_a_time() {
+        let limits = |text: Value| serde_json::from_value::<Limits>(text).unwrap().check_voucher(NOW).map_err(|error| error.field);
+        let hour = datetime!(2026-12-16 09:00 UTC);
+        assert_eq!(limits(json!({ "max-tokens": 1 })), Ok(None));
+        assert_eq!(limits(json!({ "valid-for-seconds": 3600 })), Ok(Some(hour)));
+        assert_eq!(limits(json!({ "expires-at": "2026-12-16T09:00:00Z", "max-tokens": 1 })), Ok(Some(hour)));
+        for (refused, field) in [
+            (json!({}), "limits"),
+            (json!({ "expires-at": null, "valid-for-seconds": null, "max-tokens": null }), "limits"),
+            (json!({ "max-tokens": 0 }), "limits.max-tokens"),
+            (json!({ "valid-for-seconds": 60, "max-tokens": -1 }), "limits.max-tokens"),
+            (json!({ "valid-for-seconds": 0 }), "limits.valid-for-seconds"),
+            (json!({ "valid-for-seconds": i64::MAX }), "limits.valid-for-seconds"),
+            (json!({ "expires-at": "2026-12-16T08:00:00Z" }), "limits.expires-at"),
+            (json!({ "expires-at": "2026-12-16T09:00:00Z", "valid-for-seconds": 3600 }), "limits.valid-for-seconds"),
+        ] {
+            assert_eq!(limits(refused.clone()), Err(field.to_owned()), "{refused}");
+        }
     }
 
     #[test]
