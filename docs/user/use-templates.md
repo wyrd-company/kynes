@@ -1,5 +1,5 @@
 ---
-title: Keep templates for tokens
+title: Keep terms as templates
 product: kynes
 order: 7
 ---

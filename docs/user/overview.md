@@ -48,4 +48,5 @@ The operator sees their live tokens in the web interface and can revoke any of t
 
 - [Getting started](getting-started.md) walks one token from the operator to two agent threads and back.
 - [Verify a token](verify-a-token.md), [Delegate a token](delegate-a-token.md) and [Request a token](request-a-token.md) cover the holder's side.
-- [Run the service](run-the-service.md) covers the operator's side.
+- [Keep terms as templates](use-templates.md) and [Approve tokens in advance with a voucher](use-vouchers.md) cover reusable terms and advance approval.
+- [Run the service](run-the-service.md) covers installation and upgrades.
