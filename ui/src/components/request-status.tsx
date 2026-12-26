@@ -18,3 +18,12 @@ export function RequestStatusBadge({ status, className }: { status: RequestStatu
     </Badge>
   );
 }
+
+/**
+ * What an operator did to a decided request, for the front of the time they did it. An interrupted one is not called approved, because that
+ * reads as if it had a token.
+ */
+export function decisionWord(status: RequestStatus): string {
+  if (status === "denied") return "Denied";
+  return status === "interrupted" ? "Signing started" : "Approved";
+}

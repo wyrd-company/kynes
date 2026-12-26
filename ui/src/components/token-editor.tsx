@@ -763,11 +763,13 @@ export function Signed({
           {entry.token}
         </pre>
         <div className="mb-6 flex flex-wrap items-center gap-3">
-          <CopyButton value={entry.token} label="token" variant="default" />
+          {/* What there is to do next comes first: nothing but going on, when the agent collects the token. */}
+          {collected && secondaryAction}
+          <CopyButton value={entry.token} label="token" variant={collected ? "outline" : "default"} />
           <Button asChild variant="outline" size="sm">
             <Link to="/tokens">See your tokens</Link>
           </Button>
-          {secondaryAction}
+          {!collected && secondaryAction}
           {onAnother && (
             <Button variant="ghost" size="sm" onClick={onAnother}>
               New token

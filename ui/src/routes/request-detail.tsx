@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { CopyButton } from "@/components/copy-button";
 import { PageHeading, Section } from "@/components/page";
 import { RequestClient } from "@/components/request-client";
-import { RequestStatusBadge } from "@/components/request-status";
+import { decisionWord, RequestStatusBadge } from "@/components/request-status";
 import { PreviewSummary, Signed, TokenEditor } from "@/components/token-editor";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -75,13 +75,14 @@ export function RequestDetailView({ id }: { id: string }) {
   }
 
   if (signed) {
+    const collected = query.data?.client != null;
     return (
       <Signed
         entry={signed}
-        collected={query.data?.client != null}
+        collected={collected}
         operator={me.data?.operator ?? ""}
         secondaryAction={
-          <Button asChild variant="ghost" size="sm">
+          <Button asChild variant={collected ? "default" : "ghost"} size="sm">
             <Link to="/requests">Back to requests</Link>
           </Button>
         }
@@ -267,7 +268,7 @@ function UnstoredRequest({
         <CircleAlertIcon aria-hidden />
         <AlertTitle>The token is signed but not stored</AlertTitle>
         <AlertDescription>
-          <p>
+          <p className="max-w-prose">
             You approved this request
             {entry["decided-at"] ? ` on ${formatDateTime(entry["decided-at"])}` : ""}, and Kynes could not store the
             token it signed. Nobody can use the token until it is stored. Storing it signs nothing again. If Kynes
@@ -284,7 +285,7 @@ function UnstoredRequest({
           <CircleAlertIcon aria-hidden />
           <AlertTitle>The token was not stored</AlertTitle>
           <AlertDescription>
-            <p>{describeError(storing.error)}</p>
+            <p className="max-w-prose">{describeError(storing.error)}</p>
           </AlertDescription>
         </Alert>
       )}
@@ -341,7 +342,7 @@ function DecidedRequest({
                 <RequestClient client={entry.client} />
               </p>
               <p>
-                Submitted {formatDateTime(entry["created-at"])}. {entry.status === "denied" ? "Denied" : "Approved"}
+                Submitted {formatDateTime(entry["created-at"])}. {decisionWord(entry.status)}
                 {entry["decided-by"] ? ` by ${entry["decided-by"]}` : ""}
                 {entry["decided-at"] ? ` on ${formatDateTime(entry["decided-at"])}` : ""}.
               </p>
@@ -350,7 +351,11 @@ function DecidedRequest({
         >
           {entry.status === "approved" && token.data && (
             <div className="flex flex-wrap items-center gap-3">
-              <CopyButton value={token.data.token} label="token" variant="default" />
+              <CopyButton
+                value={token.data.token}
+                label="token"
+                variant={entry.client === null ? "default" : "outline"}
+              />
               <Button asChild variant="outline" size="sm">
                 <Link to="/tokens">See your tokens</Link>
               </Button>
@@ -372,7 +377,7 @@ function DecidedRequest({
         </Section>
 
         {entry.approved && (
-          <Section title="Approved token">
+          <Section title={entry.status === "interrupted" ? "What was being signed" : "Approved token"}>
             <PreviewSummary request={entry.approved} operator={decidedBy} />
           </Section>
         )}
