@@ -60,7 +60,7 @@ It exits `0` when the configuration is valid. `kynes config show --mode server` 
 
 ## Start the service
 
-Mount the configuration, the files its secrets name, and a volume for `/data`, which holds the service's database, `kynes.db`. The service runs as the image's user `nonroot`, user and group id 65532, so the files its secrets name must be readable by that user.
+Mount the configuration, the files its secrets name, and a volume for `/data`, which holds the service's database, `kynes.db`. The database contains live tokens. Give only the service user access to the state directory and restrict access to any database backups. The service runs as the image's user `nonroot`, user and group id 65532, so the files its secrets name must be readable by that user.
 
 ```sh
 docker volume create kynes-data &&
@@ -76,7 +76,8 @@ To keep the state in a directory on the host instead of a volume, give the direc
 
 ```sh
 sudo mkdir -p /srv/kynes/data &&
-sudo chown 65532:65532 /srv/kynes/data
+sudo chown 65532:65532 /srv/kynes/data &&
+sudo chmod 0700 /srv/kynes/data
 ```
 
 ```sh
@@ -84,6 +85,14 @@ sudo chown 65532:65532 /srv/kynes/data
 ```
 
 The container runs `kynes serve` as a user that is not root. At start-up the service opens the state directory, reads the cookie key and signs in to OpenBao; when one of them fails, it exits with a message that says why. It prints `listening on` and its address once it is ready, and stops cleanly on an interrupt or terminate signal.
+
+### Restrict an existing state directory
+
+Stop the service and set the state directory mode to `0700`. For a bind mount, apply the ownership and mode commands above to your existing directory. For a named volume, mount it temporarily with a tool that can change the directory mode. Replace `kynes-data` with your volume's name:
+
+```sh
+docker run --rm -v kynes-data:/data busybox chmod 0700 /data
+```
 
 ## Check that it runs
 
@@ -141,7 +150,7 @@ The service reads a client's secret for each request, so a changed secret takes 
 
 Each release publishes three image tags to GitHub Container Registry: the exact version (`ghcr.io/wyrd-company/kynes:X.Y.Z`), the minor line (`ghcr.io/wyrd-company/kynes:X.Y`), and `ghcr.io/wyrd-company/kynes:latest`. Pin to `:X.Y.Z` for controlled rollouts or `:X.Y` to follow patch releases.
 
-To upgrade the service container, pull the target tag, stop and remove the running container, and start a new one mounted to the same configuration, secrets and `/data` volume or host directory:
+To upgrade the service container, pull the target tag, stop the running container, and [restrict access to its state directory](#restrict-an-existing-state-directory). Then remove the stopped container and start a new one mounted to the same configuration, secrets and `/data` volume or host directory:
 
 ```sh
 docker pull ghcr.io/wyrd-company/kynes:0.2.0 &&
@@ -157,7 +166,7 @@ docker run -d --name kynes \
 
 Replace `0.2.0` with the version you are upgrading to. Each command runs only when the one before it succeeded: when one fails, correct what its message says and go on from that command. The running container is stopped only once the new image is there. Operators' private keys live in OpenBao, and the tokens, requests and grant names live in `/data/kynes.db` (upgraded automatically on start-up), so both survive the container replacement. A token that is being signed at the moment the service stops does not: its request becomes **Interrupted**, and the agent submits a new one. An agent that waits for a decision goes on by itself when the service is back within five minutes. An earlier version does not read a database that a later one has upgraded, so keep a copy of `kynes.db`, taken while the service is stopped, if you may want to go back. Check `/healthz` or `docker inspect --format '{{.State.Health.Status}}' kynes` once it starts.
 
-Upgrade the command line on agent machines with Homebrew, and re-export the bundled skill if your agents keep a copy:
+The `kynes request` command in 0.1.4 stops working with the upgraded service. [Configure each client](#let-agents-submit-requests), upgrade the command line on agent machines with Homebrew, and re-export the bundled skill if your agents keep a copy:
 
 ```sh
 brew upgrade wyrd-company/tools/kynes &&

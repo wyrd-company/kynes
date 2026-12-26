@@ -65,14 +65,26 @@ Each block below prints a last line that says what it did. Go on only when you s
 4. Revoke the old one, and only then delete its file:
 
    ```sh
-   sudo cat secrets/kynes-openbao-secret-id.old | tr -d '[:space:]' |
-     bao write -field=secret_id_accessor auth/approle/role/kynes/secret-id/lookup secret_id=- |
-     bao write auth/approle/role/kynes/secret-id-accessor/destroy secret_id_accessor=- &&
+   (
+     old_id=$(sudo cat secrets/kynes-openbao-secret-id.old) &&
+     accessor=$(printf '%s' "$old_id" | tr -d '[:space:]' |
+       bao write -field=secret_id_accessor auth/approle/role/kynes/secret-id/lookup secret_id=-) &&
+     case "$accessor" in
+       'Success! Data written to: auth/approle/role/kynes/secret-id/lookup')
+         printf '%s\n' "$accessor" >&2
+         exit 1 ;;
+       '')
+         echo 'OpenBao returned an empty accessor.' >&2
+         exit 1 ;;
+     esac &&
+     printf '%s' "$accessor" |
+       bao write auth/approle/role/kynes/secret-id-accessor/destroy secret_id_accessor=-
+   ) &&
    sudo rm secrets/kynes-openbao-secret-id.old &&
    echo 'The old secret id is revoked.'
    ```
 
-   `Success!` from OpenBao alone does not mean that: it answers so for a secret id it does not know. That is why this looks the old one up first, and revokes what it found. When it fails to find the accessor, no secret id of this role is in the file, as when an earlier run revoked it and could not delete the file: delete the file with `sudo rm secrets/kynes-openbao-secret-id.old`.
+   `Success! Data written to: auth/approle/role/kynes/secret-id/lookup` is OpenBao's answer when the role has no such secret id, for example when an earlier run revoked it and could not delete the file. When you see that exact answer, delete the file with `sudo rm secrets/kynes-openbao-secret-id.old`. If OpenBao reports an error or an empty accessor, keep the file, fix the lookup, and retry.
 
    Then run the check of step 3 again. If the service no longer signs in, it was still using the old one: create the container again.
 
