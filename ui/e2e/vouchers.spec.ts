@@ -359,24 +359,26 @@ test("an unstored token says the voucher approved its request", async ({ page })
   await start(page, "Unstored release");
   await preview(page).click();
   const { value, id } = await openCreated(page);
-  await page.request.get("/dev/storing?works=false");
-  try {
-    const refused = await issue(page, value, "waiting-on-storage");
-    expect(refused.status()).toBe(503);
-    expect((await refused.json()).code).toBe("token-not-stored");
-    await page.goto("/requests");
-    await page.getByRole("link", { name: /Unstored release/ }).click();
-    await expect(page.getByText("The token is signed but not stored")).toBeVisible();
-    await expect(page.getByRole("link", { name: "voucher", exact: true })).toHaveAttribute("href", `/vouchers/${id}`);
-    await expect(page.getByText(/Your voucher approved this request/)).toBeVisible();
-    await checked(page, "voucher-unstored-request");
-    await page.getByRole("link", { name: "voucher", exact: true }).click();
-    await expect(page.getByText("1 of 1 used")).toBeVisible();
-    await expect(page.getByText("The count includes uses", { exact: false })).toBeVisible();
-    await expect(page.getByText("This voucher has produced no stored tokens.")).toBeVisible();
-  } finally {
-    await page.request.get("/dev/storing?works=true");
-  }
+  expect((await page.request.get("/dev/storing?works=false")).status()).toBe(204);
+  const refused = await issue(page, value, "waiting-on-storage").finally(async () => {
+    expect((await page.request.get("/dev/storing?works=true")).status()).toBe(204);
+  });
+  expect(refused.status()).toBe(503);
+  expect((await refused.json()).code).toBe("token-not-stored");
+  await page.goto("/requests");
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: "Unstored release" })
+    .getByRole("link", { name: "Finish" })
+    .click();
+  await expect(page.getByText("The token is signed but not stored")).toBeVisible();
+  await expect(page.getByRole("link", { name: "voucher", exact: true })).toHaveAttribute("href", `/vouchers/${id}`);
+  await expect(page.getByText(/Your voucher approved this request/)).toBeVisible();
+  await checked(page, "voucher-unstored-request");
+  await page.getByRole("link", { name: "voucher", exact: true }).click();
+  await expect(page.getByText("1 of 1 used")).toBeVisible();
+  await expect(page.getByText("The count includes uses", { exact: false })).toBeVisible();
+  await expect(page.getByText("This voucher has produced no stored tokens.")).toBeVisible();
 });
 
 test("a refused cancellation leaves its consequences visible and requires a fresh confirmation", async ({ page }) => {
