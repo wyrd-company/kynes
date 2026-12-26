@@ -543,6 +543,7 @@ struct RequestEntry {
     decided_at: Option<String>,
     token_id: Option<String>,
     presented_voucher_id: Option<String>,
+    voucher_id: Option<String>,
     requested: Value,
     approved: Option<Value>,
 }
@@ -558,6 +559,10 @@ fn request_entry(record: RequestRecord) -> Result<RequestEntry, ApiError> {
                 .map(|_| templates::approved_snapshot(&record).and_then(templates::template_entry))
                 .transpose()?
                 .map(|template| json!(template)),
+        ),
+        RequestKind::Voucher => (
+            serde_json::from_str(&record.request).map_err(unreadable)?,
+            record.final_request.as_deref().map(serde_json::from_str::<Terms>).transpose().map_err(unreadable)?.map(|body| json!(body)),
         ),
         _ => (
             json!(serde_json::from_str::<ProposedToken>(&record.request).map_err(unreadable)?),
@@ -580,6 +585,7 @@ fn request_entry(record: RequestRecord) -> Result<RequestEntry, ApiError> {
         decided_at: record.decided_at.map(rfc3339),
         token_id: record.token_id,
         presented_voucher_id: record.presented_voucher_id,
+        voucher_id: record.voucher_id,
         requested,
         approved,
     })
@@ -769,12 +775,16 @@ impl TryFrom<String> for PickupHash {
     type Error = &'static str;
 
     fn try_from(text: String) -> Result<PickupHash, &'static str> {
-        if text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
+        if is_hex_hash(&text) {
             Ok(PickupHash(text))
         } else {
             Err("a pickup-hash is the SHA-256 of the pickup secret, as 64 lower-case hexadecimal digits")
         }
     }
+}
+
+fn is_hex_hash(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 impl PickupHash {
@@ -932,45 +942,48 @@ async fn submit_request(
     let SubmittedKind { kind, voucher } = deserialize(&bytes)?;
     if voucher.is_some() {
         if kind != RequestKind::Token {
-            return Err(ApiError::invalid("kind", "a voucher only approves a token request"));
+            return Err(ApiError::invalid("voucher", "a voucher can approve a request for a token only"));
         }
         return vouchers::submit(&service, client, pickup_hash?, submission_hash, &bytes).await;
     }
     let now = service.now();
-    let (stored, proposal_target) = match kind {
-        RequestKind::Token => {
-            let (mut body, template, has_label) = deserialize::<SubmittedToken>(&bytes)?.checked(now)?;
-            if let Some(name) = template
-                && let Err(error) = body.start_from(&service, name, has_label).await
-            {
-                // A concurrent copy may already have taken the revision that has since been deleted.
-                if let Some(known) = service
-                    .store()
-                    .submitted_request(pickup_hash.as_ref().expect("the token submission has a valid hash").request_id())
-                    .await?
-                {
-                    return submitted_again(&service, known, &submission_hash).await;
+    let pickup_hash = pickup_hash?;
+    let proposal = async {
+        match kind {
+            RequestKind::Token => {
+                let (mut body, template, has_label) = deserialize::<SubmittedToken>(&bytes)?.checked(now)?;
+                if let Some(name) = template {
+                    body.start_from(&service, name, has_label).await?;
                 }
-                return Err(error);
+                Ok((json!(body), None, None))
             }
-            (serde_json::to_string(&body), None)
+            RequestKind::Voucher => {
+                let (body, hash) = deserialize::<vouchers::SubmittedVoucher>(&bytes)?.proposal(&service, now).await?;
+                Ok((body, Some(hash), None))
+            }
+            RequestKind::Template => {
+                let (body, target) = templates::proposal(&bytes, now)?;
+                Ok((json!(body), None, Some(target)))
+            }
         }
-        RequestKind::Template => {
-            let (body, target) = templates::proposal(&bytes, now)?;
-            (serde_json::to_string(&body), Some(target))
-        }
-        RequestKind::Voucher => {
-            return Err(ApiError::invalid("kind", "this service does not take voucher requests"));
+    }
+    .await;
+    let (stored, voucher_hash, proposal_target) = match proposal {
+        Ok(proposal) => proposal,
+        Err(error) => {
+            // A concurrent copy may already have taken the revision that has since been deleted.
+            if let Some(known) = service.store().submitted_request(pickup_hash.request_id()).await? {
+                return submitted_again(&service, known, &submission_hash).await;
+            }
+            return Err(error);
         }
     };
-    let pickup_hash = pickup_hash?;
-    let stored = stored.map_err(|error| ApiError::internal(format!("The request could not be stored: {error}.")))?;
     let record = RequestRecord {
         id: pickup_hash.request_id().to_owned(),
         kind,
         client: Some(client),
         status: RequestStatus::Pending,
-        request: stored,
+        request: stored.to_string(),
         pickup_hash: Some(pickup_hash.0),
         submission_hash: Some(submission_hash.clone()),
         created: now.unix_timestamp(),
@@ -979,12 +992,15 @@ async fn submit_request(
         token_id: None,
         final_request: None,
         presented_voucher_id: None,
+        voucher_hash,
+        voucher_id: None,
     };
     let outcome = match proposal_target {
         Some(target) => templates::submit(&service, record.clone(), target).await?,
         None => service.store().add_request(record.clone()).await?,
     };
     match outcome {
+        AddOutcome::VoucherHashInUse => Err(vouchers::hash_in_use()),
         AddOutcome::Added => Ok(receipt(&service, StatusCode::CREATED, &record)),
         // The same submission was sent twice at once, and the other one was stored first.
         AddOutcome::Known(known) => submitted_again(&service, *known, &submission_hash).await,
@@ -1081,12 +1097,16 @@ async fn picked_up(service: &Service, id: &str, request: Request) -> Result<Json
         service.clients().authenticate(&headers).await?;
         found = read().await?;
     }
-    let (record, token) = found;
+    let (record, token, voucher) = found;
     let status = match record.status {
         RequestStatus::Pending | RequestStatus::Issuing => "pending",
         RequestStatus::Denied => "denied",
         RequestStatus::Interrupted => "interrupted",
         RequestStatus::Approved if record.kind == RequestKind::Template => return Ok(Json(templates::picked_up(&record)?)),
+        RequestStatus::Approved if record.kind == RequestKind::Voucher => {
+            let voucher = voucher.ok_or_else(|| ApiError::internal(format!("The approved request {id} has no voucher.")))?;
+            return Ok(Json(vouchers::picked_up(voucher, service.now())?));
+        }
         RequestStatus::Approved => {
             let token = token.ok_or_else(|| ApiError::internal(format!("The approved request {id} has no token.")))?;
             match token_state(&token, service.now()) {
@@ -1330,6 +1350,12 @@ async fn approve_request(
             return Err(already_decided(known.status, known.decided_by.as_deref(), &operator));
         }
         return templates::approve(&service, &operator, &id, &bytes?).await;
+    }
+    if known.kind == RequestKind::Voucher {
+        if known.status != RequestStatus::Pending {
+            return Err(already_decided(known.status, known.decided_by.as_deref(), &operator));
+        }
+        return vouchers::approve(&service, &operator, &id, &bytes?).await;
     }
     let body = bytes.and_then(|bytes| parse_json::<TokenRequestBody>(&bytes)).map(|mut body| {
         normalize_request_body(&mut body);
@@ -1587,6 +1613,8 @@ mod tests {
             token_id: None,
             final_request: Some("{}".to_owned()),
             presented_voucher_id: None,
+            voucher_hash: None,
+            voucher_id: None,
         };
         for held in [false, true] {
             let id = if held { "held" } else { "decided" };
@@ -1653,6 +1681,8 @@ mod tests {
                 token_id: None,
                 final_request: None,
                 presented_voucher_id: None,
+                voucher_hash: None,
+                voucher_id: None,
             };
             service.store().add_request(pending).await.unwrap();
             assert_eq!(service.store().claim_request(id, "alice", 2, "{}").await.unwrap(), ClaimOutcome::Claimed);

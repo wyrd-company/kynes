@@ -1057,6 +1057,29 @@ fn an_agent_command_exits_2_without_credentials_and_with_refused_ones() {
 }
 
 #[test]
+fn requesting_a_voucher_requires_client_credentials_and_stops_in_offline_mode() {
+    let service = StandIn::start();
+    service.accept_requests();
+    let args = ["request-voucher", "--label", "Release", "--as", "other:request-test"];
+    let bare = Client::new(&service.url);
+    let missing = bare.command(&args).output().unwrap();
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no credentials for the service"));
+    assert!(service.requests().is_empty());
+
+    let client = bare.credentials(&service.url, &literal());
+    service.route("/api/agent/requests", 401, json!({ "code": "client-unauthorized", "message": "Check the client's credentials." }));
+    let refused = client.command(&args).output().unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("refused the credentials"));
+    assert_eq!(service.requests().len(), 1);
+    let offline = client.command(&args).env("KYNES_OFFLINE", "true").output().unwrap();
+    assert_eq!(offline.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&offline.stderr).contains("offline"));
+    assert_eq!(service.requests().len(), 1);
+}
+
+#[test]
 fn the_secret_comes_from_a_file_or_a_command_and_the_credentials_file_from_a_flag_or_a_variable() {
     let service = StandIn::start();
     service.accept_requests();

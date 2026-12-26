@@ -208,6 +208,10 @@ pub struct RequestRecord {
     pub final_request: Option<String>,
     /// The voucher it presented, which approved it for the voucher's operator.
     pub presented_voucher_id: Option<String>,
+    /// The hash of the voucher this request asks the operator to approve.
+    pub voucher_hash: Option<String>,
+    /// The voucher this request created, which counts as no use.
+    pub voucher_id: Option<String>,
 }
 
 /// Outcome of storing a submitted request.
@@ -216,6 +220,7 @@ pub enum AddOutcome {
     Added,
     /// The id is taken, by this request, and nothing was stored.
     Known(Box<RequestRecord>),
+    VoucherHashInUse,
 }
 
 /// Outcome of atomically claiming a pending request for signing.
@@ -246,7 +251,7 @@ pub enum DenyOutcome {
 // A private template's owner is part of the immutable submitted snapshot, so deleting the template cannot change who sees the request.
 const TEMPLATE_OWNER: &str = "json_extract(request, '$.template.owner')";
 
-const REQUEST_COLUMNS: &str = "id, kind, status, client, request, pickup_hash, submission_hash, created, decided_by, decided_at, token_id, final_request, presented_voucher_id";
+const REQUEST_COLUMNS: &str = "id, kind, status, client, request, pickup_hash, submission_hash, created, decided_by, decided_at, token_id, final_request, presented_voucher_id, voucher_hash, voucher_id";
 
 fn request_record(row: &Row<'_>) -> rusqlite::Result<RequestRecord> {
     Ok(RequestRecord {
@@ -263,6 +268,8 @@ fn request_record(row: &Row<'_>) -> rusqlite::Result<RequestRecord> {
         token_id: row.get(10)?,
         final_request: row.get(11)?,
         presented_voucher_id: row.get(12)?,
+        voucher_hash: row.get(13)?,
+        voucher_id: row.get(14)?,
     })
 }
 
@@ -272,7 +279,7 @@ fn request_by_id(connection: &Connection, id: &str) -> rusqlite::Result<Option<R
 
 fn insert_request(connection: &Connection, record: &RequestRecord) -> rusqlite::Result<()> {
     connection.execute(
-        &format!("INSERT INTO requests ({REQUEST_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"),
+        &format!("INSERT INTO requests ({REQUEST_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"),
         params![
             record.id,
             record.kind.as_str(),
@@ -286,7 +293,9 @@ fn insert_request(connection: &Connection, record: &RequestRecord) -> rusqlite::
             record.decided_at,
             record.token_id,
             record.final_request,
-            record.presented_voucher_id
+            record.presented_voucher_id,
+            record.voucher_hash,
+            record.voucher_id,
         ],
     )?;
     Ok(())
@@ -528,6 +537,11 @@ impl Store {
             if let Some(known) = request_by_id(&transaction, &record.id)? {
                 return Ok(AddOutcome::Known(Box::new(known)));
             }
+            if let Some(hash) = &record.voucher_hash
+                && vouchers::hash_in_use(&transaction, hash, None)?
+            {
+                return Ok(AddOutcome::VoucherHashInUse);
+            }
             insert_request(&transaction, &record)?;
             transaction.commit()?;
             Ok(AddOutcome::Added)
@@ -541,24 +555,32 @@ impl Store {
         self.run(move |connection| request_by_id(connection, &id)).await
     }
 
-    /// The request with this id and pickup hash, and its token when it was approved.
-    pub async fn pick_up(&self, id: &str, pickup_hash: &str) -> Result<Option<(RequestRecord, Option<TokenRecord>)>, StoreError> {
+    /// The request with this id and pickup hash, plus any token or voucher it created, from one snapshot.
+    pub async fn pick_up(
+        &self,
+        id: &str,
+        pickup_hash: &str,
+    ) -> Result<Option<(RequestRecord, Option<TokenRecord>, Option<vouchers::VoucherRecord>)>, StoreError> {
         let (id, pickup_hash) = (id.to_owned(), pickup_hash.to_owned());
         self.run(move |connection| {
             let transaction = connection.transaction()?;
-            let found = transaction
+            let record = transaction
                 .query_row(
                     &format!("SELECT {REQUEST_COLUMNS} FROM requests WHERE id = ?1 AND pickup_hash = ?2"),
                     [id, pickup_hash],
                     request_record,
                 )
                 .optional()?;
-            let Some(record) = found else { return Ok(None) };
-            let token = match record.token_id.as_deref() {
+            let Some(record) = record else { return Ok(None) };
+            let token = match &record.token_id {
                 Some(id) => transaction.query_row(&format!("{} WHERE id = ?1", select_tokens()), [id], token_record).optional()?,
                 None => None,
             };
-            Ok(Some((record, token)))
+            let voucher = match &record.voucher_id {
+                Some(id) => vouchers::by_id(&transaction, id)?,
+                None => None,
+            };
+            Ok(Some((record, token, voucher)))
         })
         .await
     }
@@ -815,6 +837,8 @@ mod tests {
             token_id: None,
             final_request: None,
             presented_voucher_id: None,
+            voucher_hash: None,
+            voucher_id: None,
         }
     }
 

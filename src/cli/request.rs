@@ -62,7 +62,7 @@ pub struct RequestArgs {
     pub agent: AgentArgs,
 }
 
-fn parse_rfc3339(text: &str) -> Result<OffsetDateTime, String> {
+pub(super) fn parse_rfc3339(text: &str) -> Result<OffsetDateTime, String> {
     OffsetDateTime::parse(text, &Rfc3339).map_err(|_| format!("{text:?} is not an RFC 3339 timestamp such as 2026-12-25T08:00:00Z"))
 }
 
@@ -92,36 +92,16 @@ fn check_flags(args: &RequestArgs, voucher: Option<&Voucher>) -> Result<(), Stop
 /// `kynes request`.
 pub async fn run(args: RequestArgs) -> u8 {
     // The content is made within the time that --timeout gives, because reading a voucher can take any time.
-    pickup::submit("token", content(&args), &args.agent, &args.wait, args.json).await
+    pickup::submit(pickup::RequestKind::Token, content(&args), &args.agent, &args.wait, args.json).await
 }
 
 /// What the request asks for, without its kind and pickup hash.
 async fn content(args: &RequestArgs) -> Result<Map<String, Value>, Stop> {
     let voucher = args.voucher.read().await?;
     check_flags(args, voucher.as_ref())?;
-    if let Some(template) = &args.template {
-        let (owner, name) = template.split_once('/').map_or((None, template.as_str()), |(owner, name)| (Some(owner), name));
-        if !token::is_grant_name(name) || owner.is_some_and(|owner| !token::is_handle(owner)) {
-            return Err(usage("give a template name, or operator/name for a personal template"));
-        }
-    }
-    let subject = requested_by(args.subject.clone())?;
-
-    let mut grants = Vec::with_capacity(args.grant.len() + args.delegable_grant.len());
-    let mut seen = HashSet::new();
-    for (grant, delegable) in args.grant.iter().map(|grant| (grant, false)).chain(args.delegable_grant.iter().map(|grant| (grant, true))) {
-        if grant.name == OPERATOR_GRANT {
-            return Err(usage("a grant named operator is requested with --operator-choice or --operator-choice-delegable, not --grant"));
-        }
-        if !seen.insert(grant) {
-            return Err(usage(format_args!("the grant {grant} is given twice")));
-        }
-        grants.push(json!({
-            "name": grant.name,
-            "value": grant.value,
-            "delegable": delegable,
-        }));
-    }
+    check_template(args.template.as_deref())?;
+    let subject = request_identity(args.subject.as_ref(), "subject")?;
+    let grants = request_grants(&args.grant, &args.delegable_grant)?;
 
     let now = OffsetDateTime::now_utc();
     let expires_at = match args.expires_at {
@@ -138,13 +118,7 @@ async fn content(args: &RequestArgs) -> Result<Map<String, Value>, Stop> {
         lasts.ok_or_else(|| usage("the time to live is too long"))?;
     }
 
-    let operator_choice = if args.operator_choice_delegable {
-        Some(json!({ "delegable": true }))
-    } else if args.operator_choice {
-        Some(json!({ "delegable": false }))
-    } else {
-        None
-    };
+    let operator_choice = operator_choice(args.operator_choice, args.operator_choice_delegable);
 
     let names_grants = !grants.is_empty() || operator_choice.is_some() || args.no_grants;
     let mut content = vec![("subject", json!({ "kind": subject.kind().as_str(), "id": subject.id() })), ("expires-at", json!(expires_at))];
@@ -164,27 +138,48 @@ async fn content(args: &RequestArgs) -> Result<Map<String, Value>, Stop> {
     Ok(content.into_iter().map(|(name, value)| (name.to_owned(), value)).collect())
 }
 
-/// Uses the one stated or detected identity for a request.
-pub(super) fn requested_by(given: Option<Identity>) -> Result<Identity, Stop> {
-    let env = holder::environment();
-    let subject = match given {
-        Some(subject) => subject,
-        None => {
-            let detected = identity::detect(&env);
-            match detected.as_slice() {
-                [] => {
-                    return Err(usage(
-                        "no subject identity was detected (T3CODE_THREAD_ID, or DAG_NAME and DAG_RUN_ID): pass --as <kind>:<id>",
-                    ));
-                }
-                [one] => one.clone(),
-                many => {
-                    let listed = many.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
-                    return Err(usage(format_args!("multiple identities were detected ({listed}); pass --as <kind>:<id> to choose one")));
-                }
-            }
+pub(super) fn check_template(template: Option<&str>) -> Result<(), Stop> {
+    if let Some(template) = template {
+        let (owner, name) = template.split_once('/').map_or((None, template), |(owner, name)| (Some(owner), name));
+        if !token::is_grant_name(name) || owner.is_some_and(|owner| !token::is_handle(owner)) {
+            return Err(usage("give a template name, or operator/name for a personal template"));
         }
-    };
+    }
+    Ok(())
+}
 
-    Ok(subject)
+pub(super) fn request_identity(given: Option<&Identity>, role: &str) -> Result<Identity, Stop> {
+    if let Some(given) = given {
+        return Ok(given.clone());
+    }
+    let detected = identity::detect(&holder::environment());
+    match detected.as_slice() {
+        [] => Err(usage(format_args!(
+            "no {role} identity was detected (T3CODE_THREAD_ID, or DAG_NAME and DAG_RUN_ID): pass --as <kind>:<id>"
+        ))),
+        [one] => Ok(one.clone()),
+        many => {
+            let listed = many.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+            Err(usage(format_args!("multiple identities were detected ({listed}); pass --as <kind>:<id> to choose one")))
+        }
+    }
+}
+
+pub(super) fn request_grants(grant: &[Grant], delegable_grant: &[Grant]) -> Result<Vec<Value>, Stop> {
+    let mut grants = Vec::with_capacity(grant.len() + delegable_grant.len());
+    let mut seen = HashSet::new();
+    for (grant, delegable) in grant.iter().map(|grant| (grant, false)).chain(delegable_grant.iter().map(|grant| (grant, true))) {
+        if grant.name == OPERATOR_GRANT {
+            return Err(usage("a grant named operator is requested with --operator-choice or --operator-choice-delegable, not --grant"));
+        }
+        if !seen.insert(grant) {
+            return Err(usage(format_args!("the grant {grant} is given twice")));
+        }
+        grants.push(json!({ "name": grant.name, "value": grant.value, "delegable": delegable }));
+    }
+    Ok(grants)
+}
+
+pub(super) fn operator_choice(choice: bool, delegable: bool) -> Option<Value> {
+    (choice || delegable).then(|| json!({ "delegable": delegable }))
 }

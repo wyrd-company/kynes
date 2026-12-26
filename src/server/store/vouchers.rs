@@ -7,7 +7,9 @@
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use time::OffsetDateTime;
 
-use super::{RequestRecord, Store, StoreError, TokenRecord, insert_request, request_by_id, select_tokens, token_record};
+use super::{
+    RequestKind, RequestRecord, RequestStatus, Store, StoreError, TokenRecord, insert_request, request_by_id, select_tokens, token_record,
+};
 use crate::server::{Clock, to_the_second};
 
 /// Added by schema version 4. A request that presents a voucher is stored already approved by it, so its operator has a keypair.
@@ -24,6 +26,10 @@ CREATE TABLE vouchers (
 ) STRICT;
 CREATE INDEX vouchers_by_operator ON vouchers (operator, created);
 ALTER TABLE requests ADD COLUMN presented_voucher_id TEXT REFERENCES vouchers (id);
+ALTER TABLE requests ADD COLUMN voucher_hash TEXT;
+ALTER TABLE requests ADD COLUMN voucher_id TEXT REFERENCES vouchers (id);
+CREATE UNIQUE INDEX requests_by_voucher_hash ON requests (voucher_hash) WHERE voucher_hash IS NOT NULL;
+CREATE UNIQUE INDEX requests_by_created_voucher ON requests (voucher_id) WHERE voucher_id IS NOT NULL;
 CREATE INDEX requests_by_presented_voucher ON requests (presented_voucher_id);
 CREATE INDEX requests_by_token ON requests (token_id);
 ";
@@ -44,6 +50,8 @@ pub struct VoucherRecord {
     pub cancelled: Option<i64>,
     /// How many of its requests got a token, may still get one or were interrupted.
     pub used: i64,
+    pub request_id: Option<String>,
+    pub requested_by: Option<String>,
 }
 
 /// Why a voucher cannot be used.
@@ -86,17 +94,29 @@ pub enum PresentOutcome<T, E> {
 /// Outcome of storing a voucher.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CreateOutcome<E> {
-    Created(VoucherRecord),
+    Created(Box<VoucherRecord>),
     /// The operator has no keypair, and nothing was stored.
     NoKeypair,
+    HashInUse,
     /// It does not conform, and nothing was stored.
+    Refused(E),
+}
+
+pub enum ApproveOutcome<E> {
+    Approved(Box<(RequestRecord, VoucherRecord)>),
+    AlreadyDecided(Box<RequestRecord>),
+    NotFound,
+    NoKeypair,
+    HashInUse,
     Refused(E),
 }
 
 /// Selects vouchers with how much of each is used. A denied request got no token, and one whose signing failed is gone.
 const SELECT: &str = "
 SELECT id, operator, secret_hash, content, created, expires, max_tokens, cancelled,
-    (SELECT count(*) FROM requests WHERE presented_voucher_id = vouchers.id AND status IN ('issuing', 'approved', 'interrupted')) AS used
+    (SELECT count(*) FROM requests WHERE presented_voucher_id = vouchers.id AND status IN ('issuing', 'approved', 'interrupted')) AS used,
+    (SELECT id FROM requests WHERE voucher_id = vouchers.id) AS request_id,
+    (SELECT json_extract(request, '$.requested-by') FROM requests WHERE voucher_id = vouchers.id) AS requested_by
 FROM vouchers";
 
 fn voucher_record(row: &Row<'_>) -> rusqlite::Result<VoucherRecord> {
@@ -110,7 +130,45 @@ fn voucher_record(row: &Row<'_>) -> rusqlite::Result<VoucherRecord> {
         max_tokens: row.get("max_tokens")?,
         cancelled: row.get("cancelled")?,
         used: row.get("used")?,
+        request_id: row.get("request_id")?,
+        requested_by: row.get("requested_by")?,
     })
+}
+
+pub(super) fn by_id(connection: &Connection, id: &str) -> rusqlite::Result<Option<VoucherRecord>> {
+    connection.query_row(&format!("{SELECT} WHERE id = ?1"), [id], voucher_record).optional()
+}
+
+/// A voucher hash cannot be reserved by two requests or approved for two vouchers.
+pub(super) fn hash_in_use(connection: &Connection, hash: &str, own_request: Option<&str>) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM vouchers WHERE secret_hash = ?1) OR
+                EXISTS(SELECT 1 FROM requests WHERE voucher_hash = ?1 AND id IS NOT ?2)",
+        params![hash, own_request],
+        |row| row.get(0),
+    )
+}
+
+fn has_keypair(connection: &Connection, operator: &str) -> rusqlite::Result<bool> {
+    connection.query_row("SELECT EXISTS (SELECT 1 FROM operators WHERE handle = ?1)", [operator], |row| row.get(0))
+}
+
+fn insert_voucher(connection: &Connection, record: &VoucherRecord) -> rusqlite::Result<()> {
+    connection.execute(
+        "INSERT INTO vouchers (id, operator, secret_hash, content, created, expires, max_tokens, cancelled)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            record.id,
+            record.operator,
+            record.secret_hash,
+            record.content,
+            record.created,
+            record.expires,
+            record.max_tokens,
+            record.cancelled
+        ],
+    )?;
+    Ok(())
 }
 
 /// A voucher and the tokens it produced, the first one first.
@@ -145,25 +203,59 @@ impl Store {
                 Ok(record) => record,
                 Err(refused) => return Ok(CreateOutcome::Refused(refused)),
             };
-            if !transaction.query_row("SELECT EXISTS (SELECT 1 FROM operators WHERE handle = ?1)", [operator], |row| row.get(0))? {
+            if !has_keypair(&transaction, &operator)? {
                 return Ok(CreateOutcome::NoKeypair);
             }
-            transaction.execute(
-                "INSERT INTO vouchers (id, operator, secret_hash, content, created, expires, max_tokens, cancelled) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    record.id,
-                    record.operator,
-                    record.secret_hash,
-                    record.content,
-                    record.created,
-                    record.expires,
-                    record.max_tokens,
-                    record.cancelled
-                ],
-            )?;
+            if hash_in_use(&transaction, &record.secret_hash, None)? {
+                return Ok(CreateOutcome::HashInUse);
+            }
+            insert_voucher(&transaction, &record)?;
             transaction.commit()?;
-            Ok(CreateOutcome::Created(record))
+            Ok(CreateOutcome::Created(Box::new(record)))
+        })
+        .await
+    }
+
+    /// Approves a pending voucher request and activates its hash in the same transaction.
+    pub async fn approve_voucher<E: Send + 'static>(
+        &self,
+        operator: &str,
+        id: &str,
+        clock: &Clock,
+        make: impl FnOnce(OffsetDateTime, String) -> Result<VoucherRecord, E> + Send + 'static,
+    ) -> Result<ApproveOutcome<E>, StoreError> {
+        let (operator, id, clock) = (operator.to_owned(), id.to_owned(), clock.clone());
+        self.run(move |connection| {
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let Some(request) = request_by_id(&transaction, &id)? else { return Ok(ApproveOutcome::NotFound) };
+            if request.kind != RequestKind::Voucher {
+                return Ok(ApproveOutcome::NotFound);
+            }
+            if request.status != RequestStatus::Pending {
+                return Ok(ApproveOutcome::AlreadyDecided(Box::new(request)));
+            }
+            // The HTTP handler checks template ownership on the immutable submission before calling this.
+            let hash = request.voucher_hash.expect("a voucher request holds its hash");
+            let record = match make(to_the_second(&clock), hash) {
+                Ok(record) => record,
+                Err(refused) => return Ok(ApproveOutcome::Refused(refused)),
+            };
+            if !has_keypair(&transaction, &operator)? {
+                return Ok(ApproveOutcome::NoKeypair);
+            }
+            if hash_in_use(&transaction, &record.secret_hash, Some(&id))? {
+                return Ok(ApproveOutcome::HashInUse);
+            }
+            insert_voucher(&transaction, &record)?;
+            transaction.execute(
+                "UPDATE requests SET status = 'approved', decided_by = ?2, decided_at = ?3, final_request = ?4, voucher_id = ?5
+                 WHERE id = ?1",
+                params![id, operator, record.created, record.content, record.id],
+            )?;
+            let request = request_by_id(&transaction, &id)?.expect("the transaction holds the approved request");
+            let voucher = by_id(&transaction, &record.id)?.expect("the transaction holds the new voucher");
+            transaction.commit()?;
+            Ok(ApproveOutcome::Approved(Box::new((request, voucher))))
         })
         .await
     }

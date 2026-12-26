@@ -295,6 +295,8 @@ async fn an_operator_creates_a_voucher_and_sees_its_text_once() {
         "state": "live",
         "tokens-used": 0,
         "tokens": [],
+        "request-id": null,
+        "requested-by": null,
     });
     let voucher = Voucher { id: entry["id"].as_str().unwrap().to_owned(), text: created.body["text"].as_str().unwrap().to_owned() };
     assert_eq!(created.body, json!({ "voucher": entry, "text": voucher.text }));
@@ -420,7 +422,7 @@ async fn a_thread_that_presents_a_voucher_gets_a_token_on_its_terms_and_its_oper
     let expected = json!({
         "id": helper.id(), "kind": "token", "status": "approved", "client": "other",
         "created-at": "2026-12-16T09:00:00Z", "decided-by": "alice", "decided-at": "2026-12-16T09:00:00Z",
-        "token-id": token["id"], "presented-voucher-id": voucher.id, "requested": content, "approved": content,
+        "token-id": token["id"], "presented-voucher-id": voucher.id, "voucher-id": null, "requested": content, "approved": content,
     });
     assert_eq!(request, expected);
     let list = async |session: &Session, uri: &str, what: &str| {
@@ -546,8 +548,8 @@ async fn a_request_beyond_a_voucher_is_refused_and_neither_stored_nor_counted() 
         (&voucher, json!({ "voucher": 5 }), "voucher"),
         (&voucher, json!({ "voucher": null }), "voucher"),
         // A voucher approves a request for a token, and none for anything else.
-        (&voucher, json!({ "kind": "voucher" }), "kind"),
-        (&voucher, json!({ "kind": "template" }), "kind"),
+        (&voucher, json!({ "kind": "voucher" }), "voucher"),
+        (&voucher, json!({ "kind": "template" }), "voucher"),
     ] {
         let body = with(&Pickup::new().submission(&presents(&voucher.text, json!({}))), asked.clone());
         let answer = bench.harness.submit_body(&body).await;
@@ -1269,4 +1271,264 @@ async fn cancelling_with_revocation_leaves_no_live_token_whatever_is_being_signe
         assert!(tokens.len() >= answered && tokens.iter().all(|state| state == "revoked"), "{tokens:?}");
     }
     assert_eq!(bench.harness.get("/api/tokens", Some(&bench.alice)).await.body, json!({ "tokens": [] }));
+}
+
+fn requested_voucher(pickup: &Pickup, text: &str, proposed: Value) -> Value {
+    let mut body = pickup.submission(&proposed);
+    body["kind"] = json!("voucher");
+    let hash = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+    body["voucher-hash"] = json!(hash.as_ref().iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+    body["requested-by"] = json!({ "kind": "t3-thread", "id": "parent-thread" });
+    body
+}
+
+#[tokio::test]
+async fn approval_activates_only_its_voucher_on_the_edited_terms_without_spending_a_use() {
+    let bench = Bench::new().await;
+    let h = &bench.harness;
+    let text = format!("kynes-voucher.{}", "A".repeat(43));
+    let other = format!("kynes-voucher.{}", "B".repeat(42) + "A");
+    let pickup = Pickup::new();
+    let denied = Pickup::new();
+    let submitted = requested_voucher(&pickup, &text, release(json!({ "max-tokens": 5, "valid-for-seconds": 600 })));
+    let receipt = h.submit_body(&submitted).await;
+    assert_eq!(receipt.status, StatusCode::CREATED, "{}", receipt.text);
+    assert_eq!(receipt.body.as_object().unwrap().len(), 4);
+    let pending = h.collect(&pickup, 0).await;
+    assert_eq!(pending.body, json!({ "status": "pending" }));
+    let second = requested_voucher(&denied, &other, release(json!({ "max-tokens": 2 })));
+    assert_eq!(h.submit_body(&second).await.status, StatusCode::CREATED);
+    assert_eq!(h.deny(&denied, &bench.alice).await.status, StatusCode::OK);
+    assert_eq!(h.collect(&denied, 0).await.body, json!({ "status": "denied" }));
+    for raw in [&text, &other] {
+        let unknown = h.submit(&presents(raw, json!({}))).await;
+        assert_eq!((unknown.status, unknown.code()), (StatusCode::FORBIDDEN, "voucher-unknown"));
+        let duplicate = h.submit_body(&requested_voucher(&Pickup::new(), raw, release(json!({ "max-tokens": 2 })))).await;
+        assert_eq!((duplicate.status, duplicate.code()), (StatusCode::CONFLICT, "voucher-hash-in-use"));
+    }
+
+    h.advance(time::Duration::seconds(10));
+    let terms = with(
+        &release(json!({ "max-tokens": 1, "valid-for-seconds": 30 })),
+        json!({
+            "grants": [grant("merge", "allowed/repo", false)], "lifetime-seconds": 20
+        }),
+    );
+    let no_key = h.sign_in("bob").await;
+    assert_eq!(h.approve(&pickup, &no_key, &terms).await.code(), "no-keypair");
+    let (first, second) = tokio::join!(h.approve(&pickup, &bench.alice, &terms), h.approve(&pickup, &bench.alice, &terms));
+    let (approved, stale) = if first.status == StatusCode::CREATED { (first, second) } else { (second, first) };
+    assert_eq!(approved.status, StatusCode::CREATED, "{}", approved.text);
+    assert_eq!((stale.status, stale.code()), (StatusCode::CONFLICT, "request-already-decided"));
+    let voucher = &approved.body["voucher"];
+    assert_eq!(voucher["request-id"], pickup.id());
+    assert_eq!(voucher["requested-by"], submitted["requested-by"]);
+    assert_eq!(approved.body["request"]["voucher-id"], voucher["id"]);
+    assert_eq!(voucher["tokens-used"], 0);
+    assert_eq!(bench.keys.signed(), 0);
+    assert!(approved.body.get("text").is_none());
+    assert_eq!(h.submit_body(&submitted).await.body["status"], "approved");
+    let collected = h.collect(&pickup, 0).await;
+    assert_eq!(collected.body["voucher"]["operator"], "alice");
+    assert_eq!(collected.body["voucher"]["limits"]["max-tokens"], 1);
+    assert_eq!(collected.body["voucher"]["limits"]["expires-at"], "2026-12-16T08:00:40Z");
+    assert_eq!(collected.body["voucher"]["grants"], terms["grants"]);
+    assert_eq!(collected.body["voucher"]["lifetime-seconds"], 20);
+
+    for kind in ["voucher", "template"] {
+        let mut improper = requested_voucher(&Pickup::new(), &other, terms.clone());
+        improper["kind"] = json!(kind);
+        improper["voucher"] = json!(text);
+        let answer = h.submit_body(&improper).await;
+        assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", answer.text);
+    }
+    let refused = h.submit(&presents(&text, json!({ "grants": [grant("release", "wyrd-company/kynes", false)] }))).await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let use_it = h.submit(&presents(&text, json!({}))).await;
+    assert_eq!((use_it.status, &use_it.body["status"]), (StatusCode::CREATED, &json!("approved")), "{}", use_it.text);
+    assert_eq!(bench.keys.signed(), 1);
+    assert_eq!(h.submit(&presents(&text, json!({}))).await.code(), "voucher-used-up");
+    let used = h.collect(&pickup, 0).await;
+    assert_eq!(used.body["status"], "approved");
+    assert_eq!(used.body["voucher"]["tokens-used"], 1);
+    h.advance(time::Duration::seconds(31));
+    assert_eq!(h.collect(&pickup, 0).await.body, json!({ "status": "expired" }));
+    let voucher_id = voucher["id"].as_str().unwrap();
+    h.post(&format!("/api/vouchers/{voucher_id}/cancel"), &bench.alice, json!({})).await;
+    assert_eq!(h.collect(&pickup, 0).await.body, json!({ "status": "cancelled" }));
+    assert_eq!(h.submit(&presents(&text, json!({}))).await.code(), "voucher-cancelled");
+    for part in [text.as_str(), other.as_str(), &pickup.secret, &denied.secret] {
+        assert!(!h.database_text().contains(part));
+        assert!(!approved.text.contains(part));
+        assert!(!collected.text.contains(part));
+    }
+}
+
+#[tokio::test]
+async fn voucher_requests_snapshot_template_fields_and_require_missing_values_and_limits_at_approval() {
+    let bench = Bench::new().await;
+    let h = &bench.harness;
+    let created = h
+        .post(
+            "/api/templates",
+            &bench.alice,
+            json!({
+                "scope": "personal", "name": "release", "label": "Release", "lifetime-seconds": 3600,
+                "grants": [
+                    { "name": "merge", "value": null, "delegable": true },
+                    { "name": "merge", "value": null, "delegable": false }
+                ],
+                "limits": { "valid-for-seconds": 120 }
+            }),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.text);
+    let pickup = Pickup::new();
+    let text = format!("kynes-voucher.{}", "C".repeat(42) + "A");
+    let body = requested_voucher(
+        &pickup,
+        &text,
+        json!({
+            "template": "alice/release", "grants": [grant("merge", "first/repo", false)],
+            "limits": { "max-tokens": 4 }
+        }),
+    );
+    let receipt = h.submit_body(&body).await;
+    assert_eq!(receipt.status, StatusCode::CREATED, "{}", receipt.text);
+    assert!(!receipt.text.contains("release"));
+    let uri = format!("/api/requests/{}", pickup.id());
+    let first = h.get(&uri, Some(&bench.alice)).await;
+    let requested = &first.body["requested"];
+    assert_eq!(requested["grants"][0], grant("merge", "first/repo", true));
+    assert!(requested["grants"][1]["value"].is_null());
+    assert_eq!(requested["limits"]["max-tokens"], 4);
+    assert_eq!(requested["limits"]["valid-for-seconds"], 120);
+    assert_eq!(requested["template"]["supplied"], json!(["grants[0].value", "limits.max-tokens"]));
+    let bob = h.operator_with_keypair("bob").await;
+    assert_eq!(h.get(&uri, Some(&bob)).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(h.deny(&pickup, &bob).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(h.approve(&pickup, &bob, &release(json!({ "max-tokens": 1 }))).await.status, StatusCode::NOT_FOUND);
+    let template_id = created.body["id"].as_str().unwrap();
+    h.call(Method::DELETE, &format!("/api/templates/{template_id}"), Some(&bench.alice), None).await;
+    assert_eq!(h.get(&uri, Some(&bench.alice)).await.body, first.body);
+    let mut approval = requested.clone();
+    approval.as_object_mut().unwrap().retain(|name, _| !matches!(name.as_str(), "template" | "requested-by"));
+    assert_eq!(h.approve(&pickup, &bench.alice, &approval).await.body["field"], "grants[1].value");
+    approval["grants"][1]["value"] = json!("second/repo");
+    approval["limits"] = Value::Null;
+    assert_eq!(h.approve(&pickup, &bench.alice, &approval).await.body["field"], "limits");
+    approval["limits"] = json!({ "max-tokens": 2 });
+    assert_eq!(h.approve(&pickup, &bench.alice, &approval).await.status, StatusCode::CREATED);
+
+    let scratch = Pickup::new();
+    let proposal = requested_voucher(&scratch, &format!("kynes-voucher.{}", "D".repeat(42) + "A"), json!({"label": "From scratch"}));
+    assert_eq!(h.submit_body(&proposal).await.status, StatusCode::CREATED);
+    assert_eq!(h.collect(&scratch, 0).await.body, json!({"status": "pending"}));
+    assert_eq!(h.approve(&scratch, &bench.alice, &json!({"label": "From scratch"})).await.body["field"], "limits");
+}
+
+#[tokio::test]
+async fn a_time_override_keeps_the_templates_count_and_a_failed_decision_keeps_the_hash_inactive() {
+    let bench = Bench::new().await;
+    let h = &bench.harness;
+    let template = with(
+        &release(json!({ "max-tokens": 5, "valid-for-seconds": 600 })),
+        json!({
+            "scope": "team", "name": "release"
+        }),
+    );
+    assert_eq!(h.post("/api/templates", &bench.alice, template).await.status, StatusCode::CREATED);
+    let text = format!("kynes-voucher.{}", "E".repeat(42) + "A");
+    let pickup = Pickup::new();
+    let deadline = json!("2026-12-16T08:00:10Z");
+    let proposal = requested_voucher(
+        &pickup,
+        &text,
+        json!({
+            "template": "release", "limits": { "expires-at": deadline },
+            "grants": [grant("merge", "wyrd-company/kynes", false), grant("merge", "another/repo", false)]
+        }),
+    );
+    assert_eq!(h.submit_body(&proposal).await.status, StatusCode::CREATED);
+    let uri = format!("/api/requests/{}", pickup.id());
+    let request = h.get(&uri, Some(&bench.alice)).await;
+    let requested = &request.body["requested"];
+    assert_eq!(
+        requested["limits"],
+        json!({
+            "max-tokens": 5, "valid-for-seconds": null, "expires-at": deadline,
+        })
+    );
+    assert_eq!(requested["grants"].as_array().unwrap().len(), 3);
+    assert_eq!(requested["grants"][0], grant("merge", "wyrd-company/kynes", true));
+    assert_eq!(requested["template"]["supplied"], json!(["grants[2]", "limits.expires-at"]));
+
+    let mut approval = release(requested["limits"].clone());
+    h.advance(time::Duration::seconds(11));
+    assert_eq!(h.approve(&pickup, &bench.alice, &approval).await.body["field"], "limits.expires-at");
+    let connection = rusqlite::Connection::open(h.service.store().path()).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TRIGGER fail_voucher_decision BEFORE UPDATE OF voucher_id ON requests
+         BEGIN SELECT RAISE(ABORT, 'test decision failure'); END;",
+        )
+        .unwrap();
+    approval["limits"] = json!({ "valid-for-seconds": 30 });
+    let failed = h.approve(&pickup, &bench.alice, &approval).await;
+    assert_eq!((failed.status, failed.code()), (StatusCode::SERVICE_UNAVAILABLE, "storage-unavailable"));
+    assert_eq!(h.collect(&pickup, 0).await.body, json!({ "status": "pending" }));
+    assert_eq!(h.submit(&presents(&text, json!({}))).await.code(), "voucher-unknown");
+    assert_eq!(h.get("/api/vouchers?state=all", Some(&bench.alice)).await.body, json!({ "vouchers": [] }));
+    connection.execute_batch("DROP TRIGGER fail_voucher_decision").unwrap();
+    assert_eq!(h.approve(&pickup, &bench.alice, &approval).await.status, StatusCode::CREATED);
+    assert_eq!(h.collect(&pickup, 0).await.body["voucher"]["limits"]["expires-at"], "2026-12-16T08:00:41Z");
+}
+
+#[tokio::test]
+async fn the_request_list_approval_and_pickup_keep_each_kind_distinct() {
+    let bench = Bench::new().await;
+    let h = &bench.harness;
+    let token_terms = harness::release_night("2026-12-17T08:00:00Z");
+    let token = h.submit_to_collect(&token_terms).await;
+    let voucher = Pickup::new();
+    let voucher_terms = release(json!({"max-tokens": 1}));
+    let voucher_body = requested_voucher(&voucher, &format!("kynes-voucher.{}", "F".repeat(42) + "A"), voucher_terms.clone());
+    assert_eq!(h.submit_body(&voucher_body).await.status, StatusCode::CREATED);
+    let template = Pickup::new();
+    let template_terms = json!({"name": "release", "label": "Release", "scope": "team"});
+    let mut template_body = template.submission(&template_terms);
+    template_body["kind"] = json!("template");
+    template_body["requested-by"] = json!({"kind": "other", "id": "planner"});
+    assert_eq!(h.submit_body(&template_body).await.status, StatusCode::CREATED);
+
+    let kinds = async |path| {
+        h.get(path, Some(&bench.alice)).await.body["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|request| (request["id"].as_str().unwrap().to_owned(), request["kind"].as_str().unwrap().to_owned()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let expected = std::collections::BTreeMap::from([
+        (token.id(), "token".to_owned()),
+        (voucher.id(), "voucher".to_owned()),
+        (template.id(), "template".to_owned()),
+    ]);
+    assert_eq!(kinds("/api/requests").await, expected);
+    for (kind, pickup, terms) in
+        [("token", &token, token_terms), ("voucher", &voucher, voucher_terms), ("template", &template, template_terms)]
+    {
+        assert_eq!(h.collect(pickup, 0).await.body, json!({"status": "pending"}));
+        let approved = h.approve(pickup, &bench.alice, &terms).await;
+        assert_eq!(approved.status, StatusCode::CREATED, "{}", approved.text);
+        assert_eq!(approved.body["request"]["kind"], kind);
+        assert_eq!(approved.body.as_object().unwrap().len(), 2);
+        assert!(approved.body.get(kind).is_some());
+        let collected = h.collect(pickup, 0).await;
+        assert_eq!(collected.body["status"], "approved");
+        assert_eq!(collected.body.as_object().unwrap().len(), 2);
+        assert!(collected.body.get(kind).is_some());
+    }
+    assert!(kinds("/api/requests").await.is_empty());
+    assert_eq!(kinds("/api/requests?state=all").await, expected);
 }

@@ -1012,6 +1012,322 @@
     },
     {
       "examples": [
+        "kynes request-voucher --template release --grant merge=wyrd-company/kynes --max-tokens 5 --valid-for 8h --wait"
+      ],
+      "mode": "non-interactive",
+      "name": "request-voucher",
+      "options": [
+        {
+          "description": "Start from a team template (NAME) or a personal template (OPERATOR/NAME)",
+          "flags": [
+            "--template"
+          ],
+          "kind": "option",
+          "name": "template",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Explain what the voucher is for, in at most 200 characters. Required without a template",
+          "flags": [
+            "--label"
+          ],
+          "kind": "option",
+          "name": "label",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "State who is asking as <kind>:<id>. Defaults to the detected holder identity",
+          "flags": [
+            "--as"
+          ],
+          "kind": "option",
+          "name": "requester",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Ask for the operator choice grant in each token",
+          "flags": [
+            "--operator-choice"
+          ],
+          "kind": "flag",
+          "name": "operator-choice",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Ask for the operator choice grant as delegable in each token",
+          "flags": [
+            "--operator-choice-delegable"
+          ],
+          "kind": "flag",
+          "name": "operator-choice-delegable",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Ask for a non-delegable grant in each token. May repeat",
+          "flags": [
+            "--grant"
+          ],
+          "kind": "option",
+          "name": "grant",
+          "repeatable": true,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Ask for a delegable grant in each token. May repeat",
+          "flags": [
+            "--delegable-grant"
+          ],
+          "kind": "option",
+          "name": "delegable-grant",
+          "repeatable": true,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Suggest a directive that binds every holder. May repeat",
+          "flags": [
+            "--directive"
+          ],
+          "kind": "option",
+          "name": "directive",
+          "repeatable": true,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Ask for each token to last this long from signing, such as 90m, 2h or 1d",
+          "flags": [
+            "--ttl"
+          ],
+          "kind": "option",
+          "name": "ttl",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "duration"
+          }
+        },
+        {
+          "conflicts-with": [
+            "valid-until"
+          ],
+          "description": "Ask to use the voucher for this long from approval, such as 8h",
+          "flags": [
+            "--valid-for"
+          ],
+          "kind": "option",
+          "name": "valid-for",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "duration"
+          }
+        },
+        {
+          "description": "Ask to use the voucher until this RFC 3339 timestamp",
+          "flags": [
+            "--valid-until"
+          ],
+          "kind": "option",
+          "name": "valid-until",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Ask for at most this many tokens",
+          "flags": [
+            "--max-tokens"
+          ],
+          "kind": "option",
+          "name": "max-tokens",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Wait until the request is decided, then collect the result",
+          "flags": [
+            "--wait"
+          ],
+          "kind": "flag",
+          "name": "wait",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait",
+          "flags": [
+            "--timeout"
+          ],
+          "kind": "option",
+          "name": "timeout",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "duration"
+          }
+        },
+        {
+          "description": "Print the outcome as one JSON object",
+          "flags": [
+            "--json"
+          ],
+          "kind": "flag",
+          "name": "json",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Read this configuration file in place of the default locations. Also KYNES_CONFIG",
+          "env-vars": [
+            "KYNES_CONFIG"
+          ],
+          "flags": [
+            "--config",
+            "-c"
+          ],
+          "kind": "option",
+          "name": "config",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Make no network call: use only pinned keys, and do not check revocation [client: KYNES_OFFLINE]",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--offline"
+          ],
+          "kind": "flag",
+          "name": "offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Sets `offline` to false",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--no-offline"
+          ],
+          "kind": "flag",
+          "name": "no-offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "The URL of the Kynes service that publishes operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
+          "env-vars": [
+            "KYNES_SERVICE_URL"
+          ],
+          "flags": [
+            "--service-url"
+          ],
+          "kind": "option",
+          "name": "service-url",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "url"
+          }
+        },
+        {
+          "description": "Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS",
+          "env-vars": [
+            "KYNES_CREDENTIALS"
+          ],
+          "flags": [
+            "--credentials"
+          ],
+          "kind": "option",
+          "name": "credentials",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Print help (see a summary with '-h')",
+          "flags": [
+            "--help",
+            "-h"
+          ],
+          "kind": "flag",
+          "name": "help",
+          "repeatable": false,
+          "required": false
+        }
+      ],
+      "output": {
+        "exit-codes": [
+          {
+            "code": 0,
+            "meaning": "The request is stored; with --wait, the voucher was collected and its file, terms and limits are in the output."
+          },
+          {
+            "code": 1,
+            "meaning": "The service refused the request, an operator denied it, the voucher expired or was cancelled, or the service no longer knows the request. Standard error says which."
+          },
+          {
+            "code": 2,
+            "meaning": "The command line, requester identity, configuration, state directory or client credentials could not be used, or offline mode is in effect."
+          },
+          {
+            "code": 3,
+            "meaning": "The service could not be reached or did not give a usable answer. Once the request id is printed, kynes collect resumes."
+          },
+          {
+            "code": 5,
+            "meaning": "With --wait: --timeout ended the command before the voucher was collected; kynes collect resumes."
+          }
+        ],
+        "modes": [
+          {
+            "machine-readable": false,
+            "name": "text"
+          },
+          {
+            "machine-readable": true,
+            "name": "json"
+          }
+        ]
+      },
+      "summary": "Propose a voucher for an operator to review, and with --wait collect it on the approved terms"
+    },
+    {
+      "examples": [
         "kynes collect 0123456789abcdef0123456789abcdef --wait --timeout 10m",
         "kynes collect 0123456789abcdef0123456789abcdef --json"
       ],
@@ -1126,11 +1442,11 @@
         "exit-codes": [
           {
             "code": 0,
-            "meaning": "The approved result was collected. For a token, its file is named in the output."
+            "meaning": "The result was collected; for a token or voucher its file is named in the output."
           },
           {
             "code": 1,
-            "meaning": "There is no result to collect: an operator denied the request or cancelled its voucher, the service stopped while it was signing the token, the token has expired or been revoked, or the service refused or does not know the request. Standard error says which."
+            "meaning": "There is no result to collect: an operator denied the request or cancelled its voucher, the service stopped while it was signing the token, the token has expired or been revoked, the voucher has expired, or the service refused or does not know the request. Standard error says which."
           },
           {
             "code": 2,
@@ -1166,7 +1482,7 @@
           }
         }
       ],
-      "summary": "Collect what was approved for a request submitted from this machine"
+      "summary": "Collect the result of a request submitted from this machine, as often as needed while it is available"
     },
     {
       "examples": [

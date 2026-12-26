@@ -94,6 +94,21 @@ pub(super) fn print_template(entry: &Value) {
     let name = entry["name"].as_str().expect("the template name was checked");
     show!("{name} (revision {})", entry["revision"]);
     show!("  --template {name}");
+    print_terms(entry);
+    let valid_for = entry["limits"]["valid-for-seconds"].as_u64();
+    let max_tokens = entry["limits"]["max-tokens"].as_u64();
+    if valid_for.is_some() || max_tokens.is_some() {
+        show!("  Voucher limits (ignored for token requests)");
+        if let Some(seconds) = valid_for {
+            show!("    --valid-for {}", duration(seconds));
+        }
+        if let Some(tokens) = max_tokens {
+            show!("    --max-tokens {tokens}");
+        }
+    }
+}
+
+pub(super) fn print_terms(entry: &Value) {
     show!("  --label={}", shell_word(entry["label"].as_str().expect("the label was checked")));
     if let Some(delegable) = entry["operator-choice"]["delegable"].as_bool() {
         show!("  {}", if delegable { "--operator-choice-delegable" } else { "--operator-choice" });
@@ -113,21 +128,10 @@ pub(super) fn print_template(entry: &Value) {
         Some(seconds) => show!("  --ttl {}", duration(seconds)),
         None => show!("  Tokens never expire."),
     }
-    let valid_for = entry["limits"]["valid-for-seconds"].as_u64();
-    let max_tokens = entry["limits"]["max-tokens"].as_u64();
-    if valid_for.is_some() || max_tokens.is_some() {
-        show!("  Voucher limits (ignored for token requests)");
-        if let Some(seconds) = valid_for {
-            show!("    --valid-for {}", duration(seconds));
-        }
-        if let Some(tokens) = max_tokens {
-            show!("    --max-tokens {tokens}");
-        }
-    }
 }
 
 /// The longest exact unit a duration flag accepts.
-fn duration(seconds: u64) -> String {
+pub(super) fn duration(seconds: u64) -> String {
     for (unit, suffix) in [(86_400, "d"), (3600, "h"), (60, "m")] {
         if seconds.is_multiple_of(unit) {
             return format!("{}{suffix}", seconds / unit);

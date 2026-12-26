@@ -28,8 +28,9 @@ use super::answers::{Pickup, Receipt, ServiceError, Status};
 use super::config::RecordedServiceModes;
 use super::holder::{self, Stop, usage};
 use super::output::{say, show};
-use super::voucher;
+use super::{templates, voucher};
 use crate::config::secret::SecretString;
+use crate::server::terms::VOUCHER_PREFIX;
 
 /// How long a service that does not answer is tried again.
 const TRY_AGAIN_FOR: Duration = Duration::from_secs(5 * 60);
@@ -125,6 +126,10 @@ struct Outcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     token_file: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    voucher_file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    voucher: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     template: Option<Value>,
 }
 
@@ -146,8 +151,35 @@ const SUBMISSION: &str = "submission.json";
 const RECEIPT: &str = "receipt.json";
 /// The collected token.
 const TOKEN: &str = "token";
-/// Written for template requests. Older directories without one are token requests.
+const ORIGINAL_VOUCHER: &str = "voucher-original";
+const VOUCHER: &str = "voucher";
+/// A directory created for a template proposal has this kind even before a receipt is stored.
 const REQUEST_KIND: &str = "kind";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum RequestKind {
+    #[default]
+    Token,
+    Voucher,
+    Template,
+}
+
+impl RequestKind {
+    fn matches_pickup(self, answer: &Pickup) -> bool {
+        match answer.status {
+            Status::Approved => match self {
+                Self::Token => answer.token.is_some(),
+                Self::Voucher => answer.voucher.is_some(),
+                Self::Template => answer.token.is_none() && answer.voucher.is_none(),
+            },
+            Status::Interrupted | Status::Revoked => self == Self::Token,
+            Status::Expired => self != Self::Template,
+            Status::Cancelled => self == Self::Voucher,
+            Status::Pending | Status::Denied => true,
+        }
+    }
+}
 
 impl Saved {
     /// The directory for `id`: `requests/<id>` under `$XDG_STATE_HOME/kynes`,
@@ -164,13 +196,28 @@ impl Saved {
     /// Creates the directory with the submission that is about to be sent. The
     /// secret comes last, so that what a stopped command leaves half made is
     /// not taken for a request that was sent.
-    fn create(&self, pickup_secret: &SecretString, service: &Url, body: &str, kind: &str) -> Result<(), Stop> {
-        let written = private_directory(self.dir.parent().unwrap_or(&self.dir), true)
+    fn create(
+        &self,
+        pickup_secret: &SecretString,
+        service: &Url,
+        body: &str,
+        kind: RequestKind,
+        voucher: Option<&SecretString>,
+    ) -> Result<(), Stop> {
+        private_directory(self.dir.parent().unwrap_or(&self.dir), true)
             .and_then(|()| private_directory(&self.dir, false))
-            .and_then(|()| self.write(SUBMISSION, body))
-            .and_then(|()| self.write(SERVICE_URL, service.as_str()))
-            .and_then(|()| if kind == "template" { self.write(REQUEST_KIND, kind) } else { Ok(()) })
-            .and_then(|()| self.write(PICKUP_SECRET, pickup_secret.expose()));
+            .map_err(|error| self.unusable(&error))?;
+        let written = (|| {
+            self.write(SUBMISSION, body)?;
+            self.write(SERVICE_URL, service.as_str())?;
+            if kind == RequestKind::Template {
+                self.write(REQUEST_KIND, "template")?;
+            }
+            if let Some(voucher) = voucher {
+                self.write(ORIGINAL_VOUCHER, voucher.expose())?;
+            }
+            self.write(PICKUP_SECRET, pickup_secret.expose())
+        })();
         written.map_err(|error| {
             self.remove();
             self.unusable(&error)
@@ -199,7 +246,7 @@ impl Saved {
         }
     }
 
-    /// The body of a submission that may not have reached the service. It can hold a voucher presented for a token.
+    /// The body of a submission that may not have reached the service. It holds the voucher that the request presents.
     fn submission(&self) -> Result<Option<String>, Stop> {
         match fs::read_to_string(self.dir.join(SUBMISSION)) {
             Ok(body) => Ok(Some(body)),
@@ -212,8 +259,8 @@ impl Saved {
     /// the body. While there is no receipt the body stays, because sending it
     /// again is the only other way to the review URL. What the body alone said
     /// about the request is kept with the answer.
-    fn submitted(&self, receipt: Receipt, presents_voucher: bool) {
-        match self.write(RECEIPT, &json!(Submitted { receipt, presents_voucher }).to_string()) {
+    fn submitted(&self, receipt: Receipt, presents_voucher: bool, kind: RequestKind) {
+        match self.write(RECEIPT, &json!(Submitted { receipt, presents_voucher, kind }).to_string()) {
             Ok(()) => warn_unless_removed(&self.dir.join(SUBMISSION), |path| fs::remove_file(path)),
             Err(error) => say!("warning: cannot keep the service's answer in {}: {error}", self.dir.display()),
         }
@@ -228,6 +275,16 @@ impl Saved {
     fn keep_token(&self, token: &str) -> Result<PathBuf, Stop> {
         self.write(TOKEN, &format!("{token}\n")).map_err(|error| self.unusable(&error))?;
         Ok(self.dir.join(TOKEN))
+    }
+
+    fn keep_voucher(&self) -> Result<PathBuf, Stop> {
+        let text = fs::read_to_string(self.dir.join(ORIGINAL_VOUCHER))
+            .map_err(|error| self.unusable(&format_args!("the original voucher could not be read: {error}")))?;
+        if voucher::secret_of(&text).is_none() {
+            return Err(self.unusable(&"the original voucher is invalid"));
+        }
+        self.write(VOUCHER, &format!("{text}\n")).map_err(|error| self.unusable(&error))?;
+        Ok(self.dir.join(VOUCHER))
     }
 
     /// Removes the directory of a request that has no result to collect.
@@ -269,6 +326,8 @@ struct Submitted {
     /// when it has none.
     #[serde(default)]
     presents_voucher: bool,
+    #[serde(default)]
+    kind: RequestKind,
 }
 
 /// Creates a directory that only its owner can use, with those above it when
@@ -331,7 +390,7 @@ struct Follow {
 /// `wait` says. The time that `--timeout` gives starts before `content` does.
 /// Returns the exit code.
 pub(super) async fn submit(
-    kind: &str,
+    kind: RequestKind,
     content: impl Future<Output = Result<Map<String, Value>, Stop>>,
     agent: &AgentArgs,
     wait: &WaitArgs,
@@ -354,7 +413,7 @@ pub(super) async fn submit(
 
 /// Prepares the submission within the command's deadline, using one authenticated service.
 pub(super) async fn submit_prepared(
-    kind: &str,
+    kind: RequestKind,
     agent: &AgentArgs,
     wait: &WaitArgs,
     json: bool,
@@ -476,65 +535,110 @@ impl Follow {
         }
     }
 
-    async fn submit(&self, kind: &str, mut content: Map<String, Value>, service: AgentService) -> Result<u8, Stop> {
-        let template = kind == "template";
+    async fn submit(&self, kind: RequestKind, mut content: Map<String, Value>, service: AgentService) -> Result<u8, Stop> {
         let (pickup_secret, pickup_hash, id) = new_pickup_secret()?;
+        let original = if kind == RequestKind::Voucher {
+            let mut bytes = [0u8; 32];
+            ring::rand::SystemRandom::new().fill(&mut bytes).map_err(|_| usage("the system's random number generator failed"))?;
+            let text = format!("{VOUCHER_PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes));
+            let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+            let hash: String = digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+            content.insert("voucher-hash".to_owned(), json!(hash));
+            Some(SecretString::new(text))
+        } else {
+            None
+        };
         content.insert("kind".to_owned(), json!(kind));
         content.insert("pickup-hash".to_owned(), json!(pickup_hash));
         let body = Value::Object(content).to_string();
         let saved = Saved::locate(id)?;
-        saved.create(&pickup_secret, service.url(), &body, kind)?;
+        saved.create(&pickup_secret, service.url(), &body, kind, original.as_ref())?;
         // From here on the request can be resumed, so the id is printed before anything is sent.
         say!("Request {id}: `kynes collect {id}` collects the result, and resumes this command if it stops.", id = saved.id);
         self.resumable.replace(Some(saved.id.clone()));
-        let service = self.about(service, &pickup_secret, Some(&body));
+        let service = self.about(service, &pickup_secret, Some(&body), original.as_ref().map(SecretString::expose));
 
-        let outcome = self.send(&service, &saved, body, template).await?;
-        if let Some(why) = self.why_no_token(outcome.status) {
-            return Ok(self.no_token(&saved, &outcome, why, template));
+        let outcome = self.send(&service, &saved, body, kind).await?;
+        if let Some(why) = self.why_no_result(outcome.status, kind) {
+            return Ok(self.no_result(&saved, &outcome, why));
         }
         if self.wait || self.presents_voucher.get() {
-            return self.pick_up(&service, &saved, &pickup_secret, outcome, template).await;
+            return self.pick_up(&service, &saved, &pickup_secret, outcome, kind).await;
         }
-        self.print(if template { "Template proposal submitted." } else { "Token request submitted." }, &outcome);
+        let title = match kind {
+            RequestKind::Token => "Token request submitted.",
+            RequestKind::Voucher => "Voucher request submitted.",
+            RequestKind::Template => "Template proposal submitted.",
+        };
+        self.print(title, &outcome);
         Ok(0)
     }
 
     async fn collect(&self, args: &CollectArgs) -> Result<u8, Stop> {
         let saved = Saved::locate(args.id.clone())?;
         let (pickup_secret, url) = saved.read()?;
-        let template = saved.is_template()?;
         self.resumable.replace(Some(args.id.clone()));
         let service = AgentService::open(&args.agent, Some(&url)).await?;
         let submission = saved.submission()?;
-        let service = self.about(service, &pickup_secret, submission.as_deref());
-        let mut outcome =
-            Outcome { id: args.id.clone(), status: Status::Pending, created_at: None, review_url: None, token_file: None, template: None };
-        if let Some(Submitted { receipt, presents_voucher }) = saved.receipt() {
+        let mut outcome = Outcome {
+            id: args.id.clone(),
+            status: Status::Pending,
+            created_at: None,
+            review_url: None,
+            token_file: None,
+            voucher_file: None,
+            voucher: None,
+            template: None,
+        };
+        let receipt = saved.receipt();
+        let from_submission = submission
+            .as_deref()
+            .and_then(|body| serde_json::from_str::<Value>(body).ok())
+            .and_then(|body| serde_json::from_value(body["kind"].clone()).ok());
+        let kind = if saved.is_template()? {
+            RequestKind::Template
+        } else {
+            from_submission.or_else(|| receipt.as_ref().map(|saved| saved.kind)).unwrap_or_default()
+        };
+        let original = if kind == RequestKind::Voucher { fs::read_to_string(saved.dir.join(ORIGINAL_VOUCHER)).ok() } else { None };
+        let service = self.about(service, &pickup_secret, submission.as_deref(), original.as_deref());
+
+        if let Some(Submitted { receipt, presents_voucher, .. }) = receipt {
             outcome.review_url = Some(receipt.review_url);
             self.presents_voucher.set(presents_voucher || self.presents_voucher.get());
         }
         if let Some(body) = submission {
-            outcome = self.send(&service, &saved, body, template).await?;
-            if let Some(why) = self.why_no_token(outcome.status) {
-                return Ok(self.no_token(&saved, &outcome, why, template));
+            outcome = self.send(&service, &saved, body, kind).await?;
+            if let Some(why) = self.why_no_result(outcome.status, kind) {
+                return Ok(self.no_result(&saved, &outcome, why));
             }
         }
-        self.pick_up(&service, &saved, &pickup_secret, outcome, template).await
+        self.pick_up(&service, &saved, &pickup_secret, outcome, kind).await
     }
 
-    /// `service`, called about the request with this pickup secret, whose
-    /// `submission` may hold a voucher.
-    fn about(&self, service: AgentService, pickup_secret: &SecretString, submission: Option<&str>) -> AgentService {
+    /// Protects the pickup secret and the voucher the request presents or will collect from service output.
+    fn about(&self, service: AgentService, pickup_secret: &SecretString, submission: Option<&str>, original: Option<&str>) -> AgentService {
         let submission: Value = submission.and_then(|body| serde_json::from_str(body).ok()).unwrap_or_default();
-        let voucher = submission["voucher"].as_str().and_then(voucher::secret_of);
-        self.presents_voucher.set(voucher.is_some());
-        service.about([pickup_secret.clone()].into_iter().chain(voucher.map(|secret| SecretString::new(secret.to_owned()))).collect())
+        let presentation = submission["voucher"].as_str().and_then(voucher::secret_of);
+        self.presents_voucher.set(presentation.is_some());
+        let vouchers = [presentation, original.and_then(voucher::secret_of)].into_iter().flatten();
+        service.about([pickup_secret.clone()].into_iter().chain(vouchers.map(|secret| SecretString::new(secret.to_owned()))).collect())
     }
 
     /// Why there is no token and never will be when the request stands so, or
     /// `None` when there is one or may be one later.
-    fn why_no_token(&self, status: Status) -> Option<&'static str> {
+    fn why_no_result(&self, status: Status, kind: RequestKind) -> Option<&'static str> {
+        if kind == RequestKind::Template && status == Status::Denied {
+            return Some("an operator denied the template proposal");
+        }
+        if kind == RequestKind::Voucher {
+            return match status {
+                Status::Denied => Some("an operator denied the request, so there is no voucher"),
+                Status::Expired => Some("the voucher has expired: submit a new request if it is still needed"),
+                Status::Cancelled => Some("the operator cancelled the voucher"),
+                _ => None,
+            };
+        }
         match status {
             Status::Denied if self.presents_voucher.get() => {
                 Some("the operator cancelled the voucher while the token was being signed, so there is no token")
@@ -549,9 +653,9 @@ impl Follow {
 
     /// Sends the saved submission until the service answers whether it is
     /// stored. The same body never makes a second request.
-    async fn send(&self, service: &AgentService, saved: &Saved, body: String, template: bool) -> Result<Outcome, Stop> {
+    async fn send(&self, service: &AgentService, saved: &Saved, body: String, kind: RequestKind) -> Result<Outcome, Stop> {
         let attempt = async |_| match service.call::<Receipt>(&saved.id, body.clone(), Duration::ZERO).await? {
-            Answer::Done(receipt) if template && receipt.status == Status::Interrupted => {
+            Answer::Done(receipt) if kind != RequestKind::Token && receipt.status == Status::Interrupted => {
                 Ok(Answer::None("the service answered, but not as Kynes does for this kind of request".to_owned()))
             }
             answer => Ok(answer),
@@ -563,9 +667,11 @@ impl Follow {
                 created_at: Some(receipt.created_at.clone()),
                 review_url: Some(receipt.review_url.clone()),
                 token_file: None,
+                voucher_file: None,
+                voucher: None,
                 template: None,
             };
-            saved.submitted(receipt, self.presents_voucher.get());
+            saved.submitted(receipt, self.presents_voucher.get(), kind);
             outcome
         });
         match answer.await? {
@@ -578,8 +684,12 @@ impl Follow {
             }
             Err(ServiceError { code, message, field }) => {
                 let about = field.filter(|field| !field.is_empty()).unwrap_or(code);
-                let subject = if template { "template proposal" } else { "token request" };
-                say!("error: {subject} rejected ({about}): {message}");
+                let what = match kind {
+                    RequestKind::Token => "token request",
+                    RequestKind::Voucher => "voucher request",
+                    RequestKind::Template => "template proposal",
+                };
+                say!("error: {what} rejected ({about}): {message}");
                 // Only now, so that a command that is stopped before it has said so can be run again and say it.
                 saved.remove();
                 Err(Stop(1))
@@ -595,19 +705,20 @@ impl Follow {
         saved: &Saved,
         pickup_secret: &SecretString,
         known: Outcome,
-        template: bool,
+        kind: RequestKind,
     ) -> Result<u8, Stop> {
         let mut hold = Duration::ZERO;
         loop {
             let asked = Instant::now();
             let mut token = None;
-            let mut approved_template = None;
+            let mut voucher = None;
+            let mut template = None;
             let attempt = async |again: bool| {
                 // The first time, and after no answer, it is not held open, so that it says at once whether the service answers.
                 let hold = if again { Duration::ZERO } else { hold };
                 let body = json!({ "pickup-secret": pickup_secret.expose(), "wait-seconds": hold.as_secs() }).to_string();
                 match service.call::<Pickup>(&saved.id, body, hold).await? {
-                    Answer::Done(pickup) if !pickup.matches_kind(template) => {
+                    Answer::Done(answer) if !kind.matches_pickup(&answer) => {
                         Ok(Answer::None("the service answered, but not as Kynes does for this kind of request".to_owned()))
                     }
                     answer => Ok(answer),
@@ -615,7 +726,8 @@ impl Follow {
             };
             let answer = self.answered(attempt, |pickup| {
                 token = pickup.token;
-                approved_template = pickup.template;
+                voucher = pickup.voucher;
+                template = pickup.template;
                 Outcome { status: pickup.status, ..known.clone() }
             });
             let outcome = answer.await?.map_err(|ServiceError { code, message, .. }| {
@@ -631,13 +743,18 @@ impl Follow {
                 self.print("Token collected.", &outcome);
                 return Ok(0);
             }
-            if outcome.status == Status::Approved && template {
-                let outcome = Outcome { template: Some(approved_template.unwrap_or(Value::Null)), ..outcome };
+            if let Some(voucher) = voucher {
+                let outcome = Outcome { voucher_file: Some(saved.keep_voucher()?), voucher: Some(voucher), ..outcome };
+                self.print("Voucher collected.", &outcome);
+                return Ok(0);
+            }
+            if kind == RequestKind::Template && outcome.status == Status::Approved {
+                let outcome = Outcome { template: Some(template.unwrap_or(Value::Null)), ..outcome };
                 self.print("Template proposal approved.", &outcome);
                 return Ok(0);
             }
-            if let Some(why) = self.why_no_token(outcome.status) {
-                return Ok(self.no_token(saved, &outcome, why, template));
+            if let Some(why) = self.why_no_result(outcome.status, kind) {
+                return Ok(self.no_result(saved, &outcome, why));
             }
             self.say_undecided(&outcome);
             if !self.wait {
@@ -710,9 +827,8 @@ impl Follow {
 
     /// Ends the command for a request that yields no token, for the reason
     /// `why`.
-    fn no_token(&self, saved: &Saved, outcome: &Outcome, why: &str, template: bool) -> u8 {
+    fn no_result(&self, saved: &Saved, outcome: &Outcome, why: &str) -> u8 {
         self.print_json(outcome);
-        let why = if outcome.status == Status::Denied && template { "an operator denied the template proposal" } else { why };
         say!("error: {why}");
         // Only now, so that a command that is stopped before it has said so can be run again and say it.
         saved.remove();
@@ -732,6 +848,23 @@ impl Follow {
         }
         if let Some(token_file) = &outcome.token_file {
             show!("Token file: {}", token_file.display());
+        }
+        if let (Some(path), Some(voucher)) = (&outcome.voucher_file, &outcome.voucher) {
+            show!("Voucher file: {}", path.display());
+            show!("Approved by {}", voucher["operator"].as_str().expect("the operator was checked"));
+            templates::print_terms(voucher);
+            let limits = &voucher["limits"];
+            match limits["max-tokens"].as_i64() {
+                Some(max) => show!("  Tokens used: {} of {max}", voucher["tokens-used"]),
+                None => show!("  Tokens used: {} (no count limit)", voucher["tokens-used"]),
+            }
+            if let Some(duration) = limits["valid-for-seconds"].as_u64() {
+                show!("  Voucher valid for {} from approval", templates::duration(duration));
+            }
+            match limits["expires-at"].as_str() {
+                Some(until) => show!("  Voucher expires: {until}"),
+                None => show!("  Voucher has no time limit."),
+            }
         }
         if let Some(template) = &outcome.template {
             if template.is_null() {
@@ -770,7 +903,16 @@ mod tests {
     }
 
     fn pending(_: ()) -> Outcome {
-        Outcome { id: id(), status: Status::Pending, created_at: None, review_url: None, token_file: None, template: None }
+        Outcome {
+            id: id(),
+            status: Status::Pending,
+            created_at: None,
+            review_url: None,
+            token_file: None,
+            voucher_file: None,
+            voucher: None,
+            template: None,
+        }
     }
 
     /// Follows a service that takes `each` for each attempt and answers none

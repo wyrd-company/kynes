@@ -64,7 +64,7 @@ Requests from agents, with the credentials of the client they run in.
 
 Submit a request for an operator to review, or for a voucher to approve.
 
-Stores what an agent asks an operator to approve as pending, with the name of the client it came from. The `kind` says what it is, and a field that does not belong to that kind is refused. Token requests ask for a token. Template requests propose a new template or a revision of a team template identified by id. A missing, deleted or personal revision target answers 422 for `revises`. A body larger than 64 KiB answers 400 `bad-request`, and more than 100 grants or 100 directives answer 422 `invalid-request`. The response holds the request's id, status, creation time and review URL, and nothing of its content. A token request may name a template instead of giving a label. Submission validates only what the agent supplied. A missing template answers 422 for `template`; a stored request keeps its source revision and the contribution of each field for the operator to review.
+Stores what an agent asks an operator to approve as pending, with the name of the client it came from. The `kind` says what it is, and a field that does not belong to that kind is refused. Template requests propose a new template or a revision of a team template identified by id. A missing, deleted or personal revision target answers 422 for `revises`. A body larger than 64 KiB answers 400 `bad-request`, and more than 100 grants or 100 directives answer 422 `invalid-request`. The response holds the request's id, status, creation time and review URL, and nothing of its content. A token or voucher request may name a template instead of giving a label. A voucher request supplies the voucher hash and the identity it claims, and may supply no limits for the operator to set. Submission validates only what the agent supplied. A missing template answers 422 for `template`; a stored request keeps its source revision and the contribution of each field for the operator to review.
 
 The request's id is the first 32 characters of its `pickup-hash`. A submission whose id is stored already is recognised before its content is checked. The same body, byte for byte, answers 200 with the request as it is now, so a client that got no answer sends it again. While the token is being signed, that answer waits until the attempt has ended. A token that was signed and could not be stored is stored first, and answers 503 `token-not-stored` when that fails again. Any other body answers 409 `pickup-hash-in-use`.
 
@@ -79,7 +79,7 @@ Needs a client's credentials.
 | `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
 | `401` | `client-unauthorized`: the credentials are missing, name no client, or hold the wrong secret. |
 | `403` | The voucher cannot be used. `voucher-unknown`: no voucher has this text. Otherwise the first of these that applies: `voucher-cancelled`, `voucher-used-up`, `voucher-expired`. |
-| `409` | `pickup-hash-in-use`: the hash was used with a different body. `template-changed`: the proposal's `replaces` is no longer current. `template-name-in-use`: the proposed team template name is already in use. |
+| `409` | `pickup-hash-in-use`: the hash was used with a different body. `template-changed`: the proposal's `replaces` is no longer current. `template-name-in-use`: the proposed team template name is already in use. `voucher-hash-in-use`: another request or voucher has this voucher hash. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request or, when a voucher is presented, no token could be signed with its operator's key. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request, presenting a voucher or submitting a request again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
@@ -88,7 +88,7 @@ Needs a client's credentials.
 
 Collect the result of a request with its pickup secret.
 
-Returns the request's status and, when approved, the live token or the approved team template revision. An approval into a personal template gives only the status. Collecting changes nothing. A template result can be collected even after later revisions or deletion. While the request is undecided, the response is held for up to `wait-seconds`. It comes at once when the request is decided, and early, as `pending`, when the service stops. A pickup that waited checks the client's credentials again before it answers. Whoever has the pickup secret can collect, from any configured client.
+Returns the request's status and, when approved, the live token, the approved voucher terms and limits, or the approved team template revision. An approval into a personal template gives only the status. Collecting changes nothing. A voucher remains collectable until it expires or is cancelled. A template result can be collected even after later revisions or deletion. While the request is undecided, the response is held for up to `wait-seconds`. It comes at once when the request is decided, and early, as `pending`, when the service stops. A pickup that waited checks the client's credentials again before it answers. Whoever has the pickup secret can collect, from any configured client.
 
 Needs a client's credentials.
 
@@ -278,9 +278,9 @@ Needs a session.
 
 ### `POST /api/requests/{id}/approve`
 
-Approve a pending request and create its token or template revision.
+Approve a pending request and create its token, voucher or template revision.
 
-Accepts the operator's reviewed (and optionally edited) token request, atomically claims the pending request so repeat or concurrent approvals cannot issue duplicate tokens, signs the token with the operator's private key, and returns both the decided request and the signed token. When the token was signed and could not be stored it answers 503 `token-not-stored`. The same approval sent again by the same operator then stores that token and signs nothing, even when the approved expiry has passed since. A template approval creates a new template or a revision of a template the operator can change. The decision and revision are stored together. A missing target or a conflict leaves the request pending.
+Accepts the operator's reviewed (and optionally edited) token request, atomically claims the pending request so repeat or concurrent approvals cannot issue duplicate tokens, signs the token with the operator's private key, and returns both the decided request and the signed token. When the token was signed and could not be stored it answers 503 `token-not-stored`. The same approval sent again by the same operator then stores that token and signs nothing, even when the approved expiry has passed since. A template approval creates a new template or a revision of a template the operator can change. The decision and revision are stored together. A missing target or a conflict leaves the request pending. Approving a voucher request creates the voucher and records the decision in one transaction. Its time limit counts from approval.
 
 Needs a session.
 
@@ -291,7 +291,7 @@ Needs a session.
 
 | Status | Response |
 |---|---|
-| `201` | The request was approved and the token or template revision was stored. |
+| `201` | The request was approved and the token, voucher or template revision was stored. |
 | `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
 | `401` | `signed-out`: there is no valid session. |
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
@@ -599,7 +599,7 @@ Needs a session.
 | `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
 | `401` | `signed-out`: there is no valid session. |
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
-| `409` | `no-keypair`: the operator has no keypair yet. |
+| `409` | `no-keypair`: the operator has no keypair yet. `voucher-hash-in-use`: another voucher or request already has the generated hash. |
 | `412` | `operator-changed`: the `Kynes-Operator` header is missing, has multiple values, or differs from the session's operator. The service makes no change. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
