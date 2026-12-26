@@ -110,8 +110,9 @@ The service accepts requests only from the clients it is configured with. A clie
    In files, write it beside the service's other secrets, readable by you alone, then to the client's machine for the user its agents run as, and then give the service's copy to the user the container runs as. Replace `agents@build-server.example.com` with that user and machine:
 
    ```sh
+   rm -f secrets/kynes-client-build-server
    (umask 077 && openssl rand -base64 48 > secrets/kynes-client-build-server)
-   ssh agents@build-server.example.com 'umask 077 && mkdir -p ~/.config/kynes && cat > ~/.config/kynes/client-secret' < secrets/kynes-client-build-server
+   ssh agents@build-server.example.com 'umask 077 && mkdir -p ~/.config/kynes && rm -f ~/.config/kynes/client-secret && cat > ~/.config/kynes/client-secret' < secrets/kynes-client-build-server
    sudo chown 65532:65532 secrets/kynes-client-build-server
    ```
 
