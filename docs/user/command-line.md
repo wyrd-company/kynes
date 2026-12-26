@@ -289,6 +289,7 @@ Check the configuration: each file, environment variable and flag on its own, th
 |---|---|---|---|
 | `--mode` | one of `client`, `server` | Whose configuration: the command-line client's or the service's. Required. |  |
 | `--config`, `-c` | path | Read this file in place of the default locations. Also `KYNES_CONFIG`. | `KYNES_CONFIG` |
+| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also `KYNES_CREDENTIALS`. | `KYNES_CREDENTIALS` |
 | `--json` |  | Print the result as one JSON object. |  |
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
@@ -360,6 +361,7 @@ Print the merged configuration and where each value came from. Never prints a se
 |---|---|---|---|
 | `--mode` | one of `client`, `server` | Whose configuration: the command-line client's or the service's. Required. |  |
 | `--config`, `-c` | path | Read this file in place of the default locations. Also `KYNES_CONFIG`. | `KYNES_CONFIG` |
+| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also `KYNES_CREDENTIALS`. | `KYNES_CREDENTIALS` |
 | `--json` |  | Print the result as one JSON object. |  |
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |

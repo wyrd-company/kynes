@@ -8,7 +8,11 @@ use std::path::{Path, PathBuf};
 
 use kynes::config::secret::SecretSource;
 use kynes::config::vault::{VaultAddress, VaultAuth, VaultConnection};
-use kynes::config::{GivenFlag, Inputs, Kind, Mode, Problems, ServerConfig, Source, load, load_client, load_server};
+use kynes::config::{
+    Credentials, GivenFlag, Inputs, Kind, Mode, Problems, ServerConfig, Source, credentials, inspect, load, load_client, load_credentials,
+    load_server,
+};
+use reqwest::Url;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -68,6 +72,17 @@ impl Fixture {
     fn client_problems(&self) -> Vec<String> {
         match load_client(&self.inputs) {
             Ok(_) => panic!("expected the client configuration to be refused"),
+            Err(problems) => problems.0.iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    fn credentials(&self) -> Credentials {
+        load_credentials(&self.inputs).unwrap_or_else(|problems| panic!("{problems}"))
+    }
+
+    fn credentials_problems(&self) -> Vec<String> {
+        match load_credentials(&self.inputs) {
+            Ok(_) => panic!("expected the credentials to be refused"),
             Err(problems) => problems.0.iter().map(ToString::to_string).collect(),
         }
     }
@@ -269,6 +284,187 @@ async fn a_client_s_secret_has_at_least_32_characters_when_it_is_read() {
     assert_eq!(secret.resolve_client_secret().await.unwrap().expose(), "é".repeat(32), "the next read sees the changed file");
 }
 
+// The client's credentials.
+
+/// The client's name at `url`, and the file its secret is read from.
+fn credential(credentials: &Credentials, url: &str) -> Option<(String, PathBuf)> {
+    let credential = credentials.for_service(&Url::parse(url).unwrap())?;
+    let SecretSource::File(path) = &credential.secret.source else { panic!("expected a file source") };
+    Some((credential.name.clone(), path.clone()))
+}
+
+#[test]
+fn credentials_are_found_as_the_client_s_file_is_and_one_named_file_replaces_them() {
+    let mut fixture = Fixture::new();
+    let entry = |name: &str| format!("https://kynes.example.com: {{ name: {name}, secret: {{ file: secret }} }}\n");
+    let url = "https://kynes.example.com";
+    assert!(fixture.credentials().for_service(&Url::parse(url).unwrap()).is_none(), "both files are optional");
+    fixture.write("etc/credentials.yml", &entry("system"));
+    assert_eq!(credential(&fixture.credentials(), url), Some(("system".to_owned(), fixture.path("etc/secret"))));
+    fixture.write("home/.config/kynes/credentials.yml", &entry("user"));
+    assert_eq!(credential(&fixture.credentials(), url), Some(("user".to_owned(), fixture.path("home/.config/kynes/secret"))));
+
+    fixture.env("KYNES_CREDENTIALS", "named.yml");
+    assert_problem(&fixture.credentials_problems(), &["work/named.yml", "cannot be read"]);
+    fixture.write("work/named.yml", &entry("variable"));
+    assert_eq!(credential(&fixture.credentials(), url).unwrap().0, "variable");
+    fixture.inputs.credentials_path = Some(PathBuf::from("flag.yml"));
+    assert_problem(&fixture.credentials_problems(), &["work/flag.yml", "cannot be read"]);
+    fixture.write("work/flag.yml", &entry("flag"));
+    assert_eq!(credential(&fixture.credentials(), url).unwrap().0, "flag");
+}
+
+#[test]
+fn credentials_for_one_service_are_not_used_for_another() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "etc/credentials.yml",
+        "https://Kynes.Example.com/team/: { name: here, secret: { file: secret } }\n\
+         http://127.0.0.1:8080: { name: local, secret: { file: secret } }\n",
+    );
+    let credentials = fixture.credentials();
+    let name = |url: &str| credential(&credentials, url).map(|(name, _)| name);
+    for same in ["https://kynes.example.com/team", "https://KYNES.example.com:443/team/", "https://someone:else@kynes.example.com/team?q#f"]
+    {
+        assert_eq!(name(same).as_deref(), Some("here"), "{same}");
+    }
+    for other in [
+        "http://kynes.example.com/team",
+        "https://kynes.example.com:8443/team",
+        "https://kynes.example.com",
+        "https://kynes.example.com/other",
+        "https://kynes.example.com/team/more",
+        "https://kynes.example.com.evil.example/team",
+        "https://evil.example/team",
+        "http://127.0.0.1:8081",
+        "http://localhost:8080",
+    ] {
+        assert_eq!(name(other), None, "{other}");
+    }
+    assert_eq!(name("http://127.0.0.1:8080/").as_deref(), Some("local"));
+}
+
+#[test]
+fn the_user_s_entry_for_a_service_replaces_the_system_s_whole_however_its_url_is_written() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "etc/credentials.yml",
+        "https://kynes.example.com/: { name: system, secret: { vault: { address: 'unix:///run/bao.sock', path: a, key: b, auth: { mode: none } } } }\n\
+         https://other.example.com: { name: other, secret: { file: other } }\n",
+    );
+    fixture.write("home/.config/kynes/credentials.yml", "https://KYNES.example.com: { name: user, secret: { file: secret } }\n");
+    let credentials = fixture.credentials();
+    assert_eq!(credential(&credentials, "https://kynes.example.com").unwrap().0, "user");
+    assert_eq!(credential(&credentials, "https://other.example.com").unwrap().0, "other", "an entry for another service stays");
+
+    // An entry is complete in its own file: nothing is taken from the lower one's.
+    fixture.write("home/.config/kynes/credentials.yml", "https://kynes.example.com/: { name: user }\n");
+    assert_problem(
+        &fixture.credentials_problems(),
+        &["<name> (from file", "home/.config/kynes/credentials.yml", "\"secret\" is a required property"],
+    );
+}
+
+#[test]
+fn two_entries_in_one_file_for_one_service_are_refused() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "etc/credentials.yml",
+        "https://kynes.example.com: { name: a, secret: { file: a } }\nhttps://kynes.example.com:443/: { name: b, secret: { file: b } }\n",
+    );
+    assert_problem(&fixture.credentials_problems(), &["<name> (from file", "second entry for https://kynes.example.com:443"]);
+}
+
+#[test]
+fn an_openbao_secret_in_the_credentials_file_states_its_own_address_and_authentication() {
+    let mut fixture = Fixture::new();
+    let entry = |vault: &str| format!("https://kynes.example.com: {{ name: here, secret: {{ vault: {{ path: a, key: b{vault} }} }} }}\n");
+    fixture.write("etc/credentials.yml", &entry(", address: 'unix://run/bao.sock', auth: { mode: none }"));
+    // The variables for the service's own OpenBao do not reach it.
+    fixture.env("BAO_ADDR", "https://bao.example.com").env("BAO_TOKEN", "a-token");
+    let credentials = fixture.credentials();
+    let credential = credentials.for_service(&Url::parse("https://kynes.example.com").unwrap()).unwrap();
+    let SecretSource::Vault(read) = &credential.secret.source else { panic!("expected an OpenBao source") };
+    assert_eq!(read.connection.address, VaultAddress::Unix(fixture.path("etc/run/bao.sock")));
+    assert!(matches!(read.connection.auth, VaultAuth::None));
+
+    fixture.write("etc/credentials.yml", &entry(", address: 'unix:///run/bao.sock'"));
+    assert_problem(&fixture.credentials_problems(), &["<name>.secret.vault (from file", "\"auth\" is a required property"]);
+    fixture.write("etc/credentials.yml", &entry(", auth: { mode: none }"));
+    assert_problem(&fixture.credentials_problems(), &["<name>.secret.vault (from file", "\"address\" is a required property"]);
+}
+
+#[test]
+fn a_token_that_is_out_of_place_in_a_credentials_file_is_not_repeated() {
+    let fixture = Fixture::new();
+    let url = "https://kynes.example.com";
+    for text in [
+        format!("{STRAY}: {{ name: a, secret: {{ file: a }} }}\n"),
+        format!("https://user:{STRAY}@kynes.example.com:99999: {{ name: a, secret: {{ file: a }} }}\n"),
+        format!("https://user:{STRAY}@kynes.example.com: {{ name: a }}\n"),
+        format!("https://kynes.example.com/?{STRAY}: {{ name: a, secret: {{ file: a }} }}\n{url}: {{ name: a, secret: {{ file: a }} }}\n"),
+        format!("{url}: {STRAY}\n"),
+        format!("{url}: {{ name: '{STRAY}!', secret: {{ file: a }} }}\n"),
+        format!("{url}: {{ name: a, secret: {STRAY} }}\n"),
+        format!("{url}: {{ name: a, secret: {{ {STRAY}: a }} }}\n"),
+        format!("{url}: {{ name: a, secret: {{ value: {STRAY}, file: a }} }}\n"),
+        format!("{url}: {{ name: a, {STRAY}: b, secret: {{ file: a }} }}\n"),
+        format!("{url}: {{ name: a, secret: {{ value:{STRAY} }} }}\n"),
+        format!("{url}: {{ {STRAY}, {STRAY} }}\n"),
+    ] {
+        fixture.write("etc/credentials.yml", &text);
+        let problems = fixture.credentials_problems();
+        assert!(!problems.iter().any(|problem| problem.contains("hunter2")), "{text}\n{problems:?}");
+    }
+}
+
+#[test]
+fn inspecting_the_client_includes_its_credentials_redacted_and_reads_no_secret() {
+    let fixture = Fixture::new();
+    fixture.write("etc/client.yml", "service-url: https://kynes.example.com\n");
+    let marker = fixture.path("helper-ran");
+    fixture.write(
+        "etc/credentials.yml",
+        &format!(
+            "https://user:hunter2@kynes.example.com: {{ name: here, secret: {{ value: hunter2-secret }} }}\n\
+             https://other.example.com: {{ name: there, secret: {{ command: [touch, '{}'] }} }}\n",
+            marker.display()
+        ),
+    );
+    let inspection = inspect(Mode::Client, &fixture.inputs).unwrap_or_else(|problems| panic!("{problems}"));
+    assert_eq!(inspection.files, [fixture.path("etc/client.yml"), fixture.path("etc/credentials.yml")]);
+    let entry = &inspection.configuration["credentials"]["https://<redacted>@kynes.example.com/"];
+    assert_eq!(*entry, json!({ "name": "here", "secret": { "value": "<redacted>" } }), "{}", inspection.configuration);
+    let source = &inspection.sources["credentials.https://<redacted>@kynes.example.com/.secret.value"];
+    assert_eq!(*source, Source::File(fixture.path("etc/credentials.yml")));
+    assert!(!format!("{inspection:?}").contains("hunter2"), "{inspection:?}");
+    assert!(!format!("{:?}", fixture.credentials()).contains("hunter2-secret"));
+    assert!(!marker.exists());
+
+    // The problems of both files are reported together, and the client's settings alone do not need the other file.
+    fixture.write("etc/client.yml", "service_url: x\n");
+    fixture.write("etc/credentials.yml", "https://kynes.example.com: {}\n");
+    let problems: Vec<String> = inspect(Mode::Client, &fixture.inputs).unwrap_err().0.iter().map(ToString::to_string).collect();
+    assert_problem(&problems, &["client.yml", "does not exist here"]);
+    assert_problem(&problems, &["\"secret\" is a required property"]);
+    fixture.write("etc/client.yml", "service-url: https://kynes.example.com\n");
+    assert!(load_client(&fixture.inputs).is_ok(), "only a command that sends the secret reads the credentials");
+}
+
+#[test]
+fn the_credentials_schema_defines_secrets_as_the_server_s_does() {
+    let definitions = |text: &str| serde_json::from_str::<Value>(text).unwrap()["$defs"].take();
+    let (server, client) = (definitions(Mode::Server.schema()), definitions(credentials::schema()));
+    for (name, definition) in client.as_object().unwrap() {
+        if name == "vault-source" {
+            assert_eq!(definition["properties"], server[name]["properties"], "{name}");
+            assert_eq!(definition["required"], json!(["address", "path", "key", "auth"]), "there is no top-level `vault` to give the rest");
+        } else {
+            assert_eq!(*definition, server[name], "{name}");
+        }
+    }
+}
+
 // Sources, naming and precedence.
 
 #[test]
@@ -277,6 +473,7 @@ fn derived_names_are_unique_and_never_take_a_reserved_name() {
     // `verify`, `attenuate` and `config` for other purposes.
     let reserved_flags = [
         "config",
+        "credentials",
         "help",
         "version",
         "json",
@@ -299,6 +496,7 @@ fn derived_names_are_unique_and_never_take_a_reserved_name() {
         for setting in mode.settings() {
             assert!(envs.insert(setting.env.clone()), "{} is derived twice", setting.env);
             assert_ne!(setting.env, "KYNES_CONFIG");
+            assert_ne!(setting.env, "KYNES_CREDENTIALS");
             assert_ne!(setting.env, "KYNES_TOKEN");
             assert_eq!(setting.env, format!("KYNES_{}", setting.path.join("_").replace('-', "_").to_uppercase()));
             if let Some(flag) = &setting.flag {

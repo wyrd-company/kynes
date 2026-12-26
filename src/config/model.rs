@@ -10,6 +10,7 @@ use std::time::Duration;
 use reqwest::Url;
 use serde_json::Value;
 
+use super::credentials::Credential;
 use super::layer::{Source, sources_under};
 use super::merge::{Merged, lookup, vault_path};
 use super::schema::Schema;
@@ -74,6 +75,25 @@ pub(super) fn build(schema: &Schema, mode: Mode, merged: &Merged, inputs: &Input
         Mode::Client => builder.client().map(Config::Client),
         Mode::Server => builder.server().map(|config| Config::Server(Box::new(config))),
     }
+}
+
+/// The client's credentials from the merged credentials files: `services`
+/// holds each service and the URL its entry is written under.
+pub(super) fn credentials(
+    schema: &Schema,
+    merged: &Merged,
+    inputs: &Inputs,
+    problems: &mut Vec<Problem>,
+    services: BTreeMap<String, String>,
+) -> BTreeMap<String, Credential> {
+    let mut builder = Builder { schema, merged, inputs, problems };
+    services
+        .into_iter()
+        .filter_map(|(service, url)| {
+            let at = [url];
+            Some((service, Credential { name: builder.string(&join(&at, "name"))?, secret: builder.secret(&join(&at, "secret"))? }))
+        })
+        .collect()
 }
 
 fn path(text: &str) -> Vec<String> {

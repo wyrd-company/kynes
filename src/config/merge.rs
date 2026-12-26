@@ -83,6 +83,15 @@ impl Merged {
         }
     }
 
+    /// Removes the top-level entry `name`, and what is known about it.
+    pub fn remove(&mut self, name: &str) {
+        if let Some(object) = self.value.as_object_mut() {
+            object.remove(name);
+        }
+        self.origins.retain(|at, _| at[0] != name);
+        self.bindings.retain(|at, _| at[0] != name);
+    }
+
     /// Fills in the schema's defaults where no layer set a value.
     pub fn apply_defaults(&mut self, schema: &Schema) {
         for (path, default) in schema.defaults() {

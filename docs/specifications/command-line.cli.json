@@ -1583,6 +1583,22 @@
               }
             },
             {
+              "description": "Read this file of the client's credentials in place of the default locations. Also `KYNES_CREDENTIALS`",
+              "env-vars": [
+                "KYNES_CREDENTIALS"
+              ],
+              "flags": [
+                "--credentials"
+              ],
+              "kind": "option",
+              "name": "credentials",
+              "repeatable": false,
+              "required": false,
+              "value": {
+                "type": "path"
+              }
+            },
+            {
               "description": "Print the result as one JSON object",
               "flags": [
                 "--json"
@@ -2329,6 +2345,22 @@
               ],
               "kind": "option",
               "name": "config",
+              "repeatable": false,
+              "required": false,
+              "value": {
+                "type": "path"
+              }
+            },
+            {
+              "description": "Read this file of the client's credentials in place of the default locations. Also `KYNES_CREDENTIALS`",
+              "env-vars": [
+                "KYNES_CREDENTIALS"
+              ],
+              "flags": [
+                "--credentials"
+              ],
+              "kind": "option",
+              "name": "credentials",
               "repeatable": false,
               "required": false,
               "value": {
