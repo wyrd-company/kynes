@@ -1,0 +1,671 @@
+//! What the request commands and `kynes collect` share: a directory for each
+//! request with the secret that collects its result, sending a submission
+//! again, waiting for the decision, and collecting.
+//!
+//! The rules are in `docs/specifications/command-line.yml`, from `--wait` to
+//! "Exit codes". Each step leaves the directory so that `kynes collect` can go
+//! on from there, because the command can be stopped at any point.
+
+use std::cell::RefCell;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use clap::Args;
+use reqwest::Url;
+use ring::rand::SecureRandom;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use tokio::time::{Instant, sleep, timeout_at};
+
+use super::agent::{AgentArgs, AgentService, Answer, ServiceError};
+use super::config::RecordedServiceModes;
+use super::holder::{self, Stop, usage};
+use crate::config::secret::SecretString;
+
+/// How long a service that does not answer is tried again.
+const TRY_AGAIN_FOR: Duration = Duration::from_secs(5 * 60);
+
+/// The pause before the first of those attempts. It doubles after each one.
+const SHORTEST_PAUSE: Duration = Duration::from_secs(1);
+const LONGEST_PAUSE: Duration = Duration::from_secs(15);
+
+/// How long the service is asked to hold a pickup open for a decision, which
+/// is the longest it does.
+const HOLD: Duration = Duration::from_secs(30);
+
+/// Whether a command waits for the decision, and for how long.
+#[derive(Debug, Args)]
+pub struct WaitArgs {
+    /// Wait until the request is decided, then collect the token.
+    #[arg(long)]
+    pub wait: bool,
+    /// Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait.
+    #[arg(long, value_name = "DURATION", value_parser = parse_timeout, requires = "wait")]
+    pub timeout: Option<Duration>,
+}
+
+fn parse_timeout(text: &str) -> Result<Duration, String> {
+    holder::parse_duration(text, "a duration")
+}
+
+#[derive(Debug, Args)]
+pub struct CollectArgs {
+    /// The request's id, as `kynes request` printed it.
+    #[arg(value_name = "REQUEST_ID")]
+    pub id: RequestId,
+    #[command(flatten)]
+    pub wait: WaitArgs,
+    /// Print the outcome as one JSON object.
+    #[arg(long)]
+    pub json: bool,
+    #[command(flatten)]
+    pub agent: AgentArgs<RecordedServiceModes>,
+}
+
+/// A request's id: the first 32 characters of the SHA-256 of its pickup
+/// secret, in lower-case hexadecimal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct RequestId(String);
+
+impl RequestId {
+    const LENGTH: usize = 32;
+}
+
+impl FromStr for RequestId {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<RequestId, String> {
+        if text.len() == RequestId::LENGTH && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
+            Ok(RequestId(text.to_owned()))
+        } else {
+            Err(format!("a request id is {} lower-case hexadecimal digits, as `kynes request` prints it", RequestId::LENGTH))
+        }
+    }
+}
+
+impl TryFrom<String> for RequestId {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<RequestId, String> {
+        text.parse()
+    }
+}
+
+impl std::fmt::Display for RequestId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Where a request stands, as the service says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Status {
+    Pending,
+    Approved,
+    Denied,
+    Interrupted,
+    Expired,
+    Revoked,
+}
+
+impl Status {
+    /// Why there is no token and never will be, or `None` when there is one or
+    /// may be one later.
+    fn why_no_token(self) -> Option<&'static str> {
+        match self {
+            Status::Pending | Status::Approved => None,
+            Status::Denied => Some("an operator denied the request, so there is no token"),
+            Status::Interrupted => Some("the service stopped while it was signing the token, so there is none: submit a new request"),
+            Status::Expired => Some("the token has expired: submit a new request if it is still needed"),
+            Status::Revoked => Some("the operator revoked the token"),
+        }
+    }
+}
+
+/// What the service answers to a submission it has stored.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct Receipt {
+    id: RequestId,
+    status: Status,
+    created_at: String,
+    review_url: String,
+}
+
+/// What the service answers to a pickup.
+#[derive(Deserialize)]
+struct Pickup {
+    status: Status,
+    token: Option<String>,
+}
+
+/// What a command knows about its request, as `--json` prints it. The creation
+/// time and the review URL are a request command's to print. `collect` learns
+/// them only when it has to send the submission again.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "kebab-case")]
+struct Outcome {
+    id: RequestId,
+    status: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token_file: Option<PathBuf>,
+}
+
+// The state directory.
+
+/// The directory of one request, which holds all that `kynes collect` needs.
+struct Saved {
+    id: RequestId,
+    dir: PathBuf,
+}
+
+/// The text whose hash the request was submitted with.
+const PICKUP_SECRET: &str = "pickup-secret";
+/// The URL of the service it was sent to.
+const SERVICE_URL: &str = "service-url";
+/// The submission's body, until the service says whether it is stored.
+const SUBMISSION: &str = "submission.json";
+/// The collected token.
+const TOKEN: &str = "token";
+
+impl Saved {
+    /// The directory for `id`: `requests/<id>` under `$XDG_STATE_HOME/kynes`,
+    /// or under `~/.local/state/kynes` when that is unset, empty or relative.
+    fn locate(id: RequestId) -> Result<Saved, Stop> {
+        let variable = |name| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+        let state = variable("XDG_STATE_HOME")
+            .filter(|path| path.is_absolute())
+            .or_else(|| variable("HOME").map(|home| home.join(".local/state")))
+            .ok_or_else(|| usage("there is no place to keep the request's pickup secret: set HOME or XDG_STATE_HOME"))?;
+        Ok(Saved { dir: state.join("kynes/requests").join(&id.0), id })
+    }
+
+    /// Creates the directory with the submission that is about to be sent.
+    fn create(&self, pickup_secret: &SecretString, service: &Url, body: &str) -> Result<(), Stop> {
+        let written = private_directory(self.dir.parent().unwrap_or(&self.dir), true)
+            .and_then(|()| private_directory(&self.dir, false))
+            .and_then(|()| self.write(PICKUP_SECRET, pickup_secret.expose()))
+            .and_then(|()| self.write(SERVICE_URL, service.as_str()))
+            .and_then(|()| self.write(SUBMISSION, body));
+        written.map_err(|error| {
+            self.remove();
+            self.unusable(&error)
+        })
+    }
+
+    /// The pickup secret, and the URL of the service the request was sent to.
+    fn read(&self) -> Result<(SecretString, Url), Stop> {
+        if !self.dir.is_dir() {
+            return Err(usage(format_args!(
+                "there is no request {} in {}: it was sent from another machine or user, or it ended without a result, which removes it",
+                self.id,
+                self.dir.parent().unwrap_or(&self.dir).display()
+            )));
+        }
+        let read = |name: &str| fs::read_to_string(self.dir.join(name)).map_err(|error| self.unusable(&format_args!("{name}: {error}")));
+        let url = read(SERVICE_URL)?.parse().map_err(|error| self.unusable(&format_args!("{SERVICE_URL}: {error}")))?;
+        Ok((SecretString::new(read(PICKUP_SECRET)?), url))
+    }
+
+    /// The body of a submission that may not have reached the service.
+    fn submission(&self) -> Result<Option<String>, Stop> {
+        match fs::read_to_string(self.dir.join(SUBMISSION)) {
+            Ok(body) => Ok(Some(body)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(self.unusable(&format_args!("{SUBMISSION}: {error}"))),
+        }
+    }
+
+    /// Deletes the body, once the service has stored the request.
+    fn submitted(&self) {
+        warn_unless_removed(&self.dir.join(SUBMISSION), |path| fs::remove_file(path));
+    }
+
+    /// Writes the token to its file, and returns the file's path.
+    fn keep_token(&self, token: &str) -> Result<PathBuf, Stop> {
+        self.write(TOKEN, &format!("{token}\n")).map_err(|error| self.unusable(&error))?;
+        Ok(self.dir.join(TOKEN))
+    }
+
+    /// Removes the directory of a request that has no result to collect.
+    fn remove(&self) {
+        warn_unless_removed(&self.dir, |path| fs::remove_dir_all(path));
+    }
+
+    /// Writes a file whole or not at all, so that whoever reads it never finds
+    /// half a token.
+    fn write(&self, name: &str, text: &str) -> io::Result<()> {
+        let staged = self.dir.join(format!(".{name}.{}", std::process::id()));
+        let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&staged)?;
+        file.write_all(text.as_bytes())?;
+        fs::rename(&staged, self.dir.join(name))
+    }
+
+    fn unusable(&self, error: &dyn std::fmt::Display) -> Stop {
+        usage(format_args!("the state directory {} of the request cannot be used: {error}", self.dir.display()))
+    }
+}
+
+/// Creates a directory that only its owner can use, with those above it when
+/// `with_parents` says so.
+fn private_directory(path: &Path, with_parents: bool) -> io::Result<()> {
+    DirBuilder::new().recursive(with_parents).mode(0o700).create(path)
+}
+
+/// Another command for the same request may have removed it already.
+fn warn_unless_removed(path: &Path, remove: impl Fn(&Path) -> io::Result<()>) {
+    if let Err(error) = remove(path)
+        && !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+    {
+        eprintln!("warning: cannot remove {}: {error}", path.display());
+    }
+}
+
+/// A new pickup secret, 32 random bytes in URL-safe base64 without padding,
+/// with its SHA-256 and the id that makes.
+fn new_pickup_secret() -> Result<(SecretString, String, RequestId), Stop> {
+    let mut bytes = [0u8; 32];
+    ring::rand::SystemRandom::new().fill(&mut bytes).map_err(|_| usage("the system's random number generator failed"))?;
+    let secret = URL_SAFE_NO_PAD.encode(bytes);
+    let digest = ring::digest::digest(&ring::digest::SHA256, secret.as_bytes());
+    let hash: String = digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+    let id = RequestId(hash[..RequestId::LENGTH].to_owned());
+    Ok((SecretString::new(secret), hash, id))
+}
+
+// Following a request.
+
+/// The last attempt to reach the service that completed, by which alone
+/// `--timeout` chooses the exit code.
+#[derive(Default)]
+enum Last {
+    #[default]
+    NoAttempt,
+    NotAnswered(String),
+    Answered(Outcome),
+}
+
+/// One command that follows one request to its end.
+struct Follow {
+    /// Whether it is `kynes collect`, and not the command that submits.
+    collects: bool,
+    wait: bool,
+    json: bool,
+    ends_at: Option<Instant>,
+    /// The request, once `kynes collect` can resume it.
+    resumable: RefCell<Option<RequestId>>,
+    last: RefCell<Last>,
+}
+
+/// Submits a request of `kind` with `content`, and follows it as `wait` says.
+/// Returns the exit code.
+pub(super) async fn submit(kind: &str, content: Map<String, Value>, agent: &AgentArgs, wait: &WaitArgs, json: bool) -> u8 {
+    match Follow::new(false, wait, json) {
+        Ok(follow) => follow.to_the_end(follow.submit(kind, content, agent)).await,
+        Err(Stop(code)) => code,
+    }
+}
+
+/// `kynes collect`.
+pub async fn collect(args: CollectArgs) -> u8 {
+    match Follow::new(true, &args.wait, args.json) {
+        Ok(follow) => follow.to_the_end(follow.collect(&args)).await,
+        Err(Stop(code)) => code,
+    }
+}
+
+impl Follow {
+    fn new(collects: bool, wait: &WaitArgs, json: bool) -> Result<Follow, Stop> {
+        let ends_at = match wait.timeout {
+            Some(timeout) => {
+                Some(Instant::now().checked_add(timeout).ok_or_else(|| usage("the duration given with --timeout is too long"))?)
+            }
+            None => None,
+        };
+        Ok(Follow { collects, wait: wait.wait, json, ends_at, resumable: RefCell::default(), last: RefCell::default() })
+    }
+
+    /// Runs `work` until it ends or `--timeout` ends it, wherever it is.
+    async fn to_the_end(&self, work: impl Future<Output = Result<u8, Stop>>) -> u8 {
+        let ended = match self.ends_at {
+            Some(at) => timeout_at(at, work).await.unwrap_or_else(|_| Ok(self.timed_out())),
+            None => work.await,
+        };
+        match ended {
+            Ok(code) | Err(Stop(code)) => code,
+        }
+    }
+
+    fn timed_out(&self) -> u8 {
+        let ended = "the time given with --timeout ended";
+        if self.resumable.borrow().is_none() {
+            eprintln!("error: {ended} before anything was sent, and nothing is stored: run the command again");
+            return 3;
+        }
+        let code = match &*self.last.borrow() {
+            Last::Answered(outcome) => {
+                self.print_json(outcome);
+                let standing = if outcome.status == Status::Approved { "is approved and not collected yet" } else { "is not decided yet" };
+                eprintln!("error: {ended}, and the request {standing}");
+                5
+            }
+            Last::NotAnswered(reason) => {
+                eprintln!("error: {ended}, and the last attempt failed: {reason}");
+                3
+            }
+            Last::NoAttempt => {
+                eprintln!("error: {ended} before the service answered");
+                3
+            }
+        };
+        self.say_how_to_resume();
+        code
+    }
+
+    fn say_how_to_resume(&self) {
+        if let Some(id) = &*self.resumable.borrow() {
+            eprintln!("`kynes collect {id} --wait` goes on from here.");
+        }
+    }
+
+    async fn submit(&self, kind: &str, mut content: Map<String, Value>, agent: &AgentArgs) -> Result<u8, Stop> {
+        let service = AgentService::open(agent, None).await?;
+        let (pickup_secret, pickup_hash, id) = new_pickup_secret()?;
+        content.insert("kind".to_owned(), json!(kind));
+        content.insert("pickup-hash".to_owned(), json!(pickup_hash));
+        let body = Value::Object(content).to_string();
+        let saved = Saved::locate(id)?;
+        saved.create(&pickup_secret, service.url(), &body)?;
+        // From here on the request can be resumed, so the id is printed before anything is sent.
+        eprintln!("Request {id}: `kynes collect {id}` collects the result, and resumes this command if it stops.", id = saved.id);
+        self.resumable.replace(Some(saved.id.clone()));
+        let service = service.about(pickup_secret.clone());
+
+        let outcome = self.send(&service, &saved, body).await?;
+        if let Some(why) = outcome.status.why_no_token() {
+            return Ok(self.no_token(&saved, &outcome, why));
+        }
+        if self.wait {
+            return self.pick_up(&service, &saved, &pickup_secret, outcome).await;
+        }
+        self.print("Token request submitted.", &outcome);
+        Ok(0)
+    }
+
+    async fn collect(&self, args: &CollectArgs) -> Result<u8, Stop> {
+        let saved = Saved::locate(args.id.clone())?;
+        let (pickup_secret, url) = saved.read()?;
+        self.resumable.replace(Some(args.id.clone()));
+        let service = AgentService::open(&args.agent, Some(&url)).await?.about(pickup_secret.clone());
+        let mut outcome = Outcome { id: args.id.clone(), status: Status::Pending, created_at: None, review_url: None, token_file: None };
+        if let Some(body) = saved.submission()? {
+            outcome = self.send(&service, &saved, body).await?;
+            if let Some(why) = outcome.status.why_no_token() {
+                return Ok(self.no_token(&saved, &outcome, why));
+            }
+        }
+        self.pick_up(&service, &saved, &pickup_secret, outcome).await
+    }
+
+    /// Sends the saved submission until the service answers whether it is
+    /// stored. The same body never makes a second request.
+    async fn send(&self, service: &AgentService, saved: &Saved, body: String) -> Result<Outcome, Stop> {
+        let attempt = async |_| service.post("requests", body.clone(), Duration::ZERO, |receipt: &Receipt| receipt.id == saved.id).await;
+        let answer = self.answered(attempt, |receipt| Outcome {
+            id: receipt.id,
+            status: receipt.status,
+            created_at: Some(receipt.created_at),
+            review_url: Some(receipt.review_url),
+            token_file: None,
+        });
+        match answer.await? {
+            Ok(outcome) => {
+                saved.submitted();
+                // The command that only submits prints it as its result.
+                if outcome.status == Status::Pending
+                    && (self.wait || self.collects)
+                    && let Some(review_url) = &outcome.review_url
+                {
+                    eprintln!("The request is stored. An operator reviews it at {review_url}");
+                }
+                Ok(outcome)
+            }
+            Err(ServiceError { code, message, field }) => {
+                let about = field.filter(|field| !field.is_empty()).unwrap_or(code);
+                eprintln!("error: token request rejected ({about}): {message}");
+                saved.remove();
+                Err(Stop(1))
+            }
+        }
+    }
+
+    /// Collects the result of `known`, once or, when the command waits, as
+    /// soon as the request is decided.
+    async fn pick_up(&self, service: &AgentService, saved: &Saved, pickup_secret: &SecretString, known: Outcome) -> Result<u8, Stop> {
+        let path = format!("requests/{}/pickup", saved.id);
+        let mut hold = Duration::ZERO;
+        loop {
+            let asked = Instant::now();
+            let mut token = None;
+            let attempt = async |again: bool| {
+                // The first time, and after no answer, it is not held open, so that it says at once whether the service answers.
+                let hold = if again { Duration::ZERO } else { hold };
+                let body = json!({ "pickup-secret": pickup_secret.expose(), "wait-seconds": hold.as_secs() }).to_string();
+                service.post(&path, body, hold, |pickup: &Pickup| (pickup.status == Status::Approved) == pickup.token.is_some()).await
+            };
+            let answer = self.answered(attempt, |pickup| {
+                token = pickup.token;
+                Outcome { status: pickup.status, ..known.clone() }
+            });
+            let outcome = answer.await?.map_err(|ServiceError { message, .. }| {
+                eprintln!("error: the service at {} does not hand over the result of the request {}: {message}", service.url(), saved.id);
+                eprintln!(
+                    "It may be another service, or its database was replaced. The request's directory {} is kept: try again when that is \
+                     settled, or submit a new request.",
+                    saved.dir.display()
+                );
+                Stop(1)
+            })?;
+            if let Some(token) = token {
+                let outcome = Outcome { token_file: Some(saved.keep_token(&token)?), ..outcome };
+                self.print("Token collected.", &outcome);
+                return Ok(0);
+            }
+            if let Some(why) = outcome.status.why_no_token() {
+                return Ok(self.no_token(saved, &outcome, why));
+            }
+            if !self.wait {
+                self.print_json(&outcome);
+                eprintln!("The request {} is not decided yet.", saved.id);
+                self.say_how_to_resume();
+                return Ok(5);
+            }
+            if hold > Duration::ZERO && asked.elapsed() < SHORTEST_PAUSE {
+                // It did not hold the request, as a service that is stopping does not.
+                sleep(SHORTEST_PAUSE).await;
+            }
+            hold = HOLD;
+        }
+    }
+
+    /// Makes an attempt until the service answers, and returns the outcome
+    /// that `known` makes of the answer, or the service's refusal. When the
+    /// command waits or submits, a service that does not answer is tried again
+    /// for up to [`TRY_AGAIN_FOR`]. `attempt` is told whether the last one was
+    /// not answered.
+    async fn answered<T>(
+        &self,
+        mut attempt: impl AsyncFnMut(bool) -> Result<Answer<T>, Stop>,
+        known: impl FnOnce(T) -> Outcome,
+    ) -> Result<Result<Outcome, ServiceError>, Stop> {
+        let mut unanswered_since = None;
+        let mut pause = SHORTEST_PAUSE;
+        loop {
+            let reason = match attempt(unanswered_since.is_some()).await.inspect_err(|_| self.say_how_to_resume())? {
+                Answer::Done(done) => {
+                    let outcome = known(done);
+                    self.last.replace(Last::Answered(outcome.clone()));
+                    return Ok(Ok(outcome));
+                }
+                Answer::Refused(refusal) => return Ok(Err(refusal)),
+                Answer::None(reason) => reason,
+            };
+            let left = TRY_AGAIN_FOR.saturating_sub(unanswered_since.get_or_insert_with(Instant::now).elapsed());
+            if (self.collects && !self.wait) || left.is_zero() {
+                eprintln!("error: {reason}");
+                self.say_how_to_resume();
+                return Err(Stop(3));
+            }
+            if pause == SHORTEST_PAUSE * 2 {
+                // Not after the first one: a proxy that ends a long wait is no news.
+                eprintln!("{reason}. Trying again for up to {} minutes.", TRY_AGAIN_FOR.as_secs() / 60);
+            }
+            self.last.replace(Last::NotAnswered(reason));
+            sleep(pause.min(left)).await;
+            pause = (pause * 2).min(LONGEST_PAUSE);
+        }
+    }
+
+    /// Ends the command for a request that yields no token, for the reason
+    /// `why`.
+    fn no_token(&self, saved: &Saved, outcome: &Outcome, why: &str) -> u8 {
+        saved.remove();
+        self.print_json(outcome);
+        eprintln!("error: {why}");
+        1
+    }
+
+    /// Prints what the command came to, after `title`, or as JSON.
+    fn print(&self, title: &str, outcome: &Outcome) {
+        if self.json {
+            return self.print_json(outcome);
+        }
+        println!("{title}");
+        println!("Id:         {}", outcome.id);
+        println!("Status:     {}", json!(outcome.status).as_str().unwrap_or_default());
+        if let Some(review_url) = outcome.review_url.as_ref().filter(|_| !self.collects) {
+            println!("Review URL: {review_url}");
+        }
+        if let Some(token_file) = &outcome.token_file {
+            println!("Token file: {}", token_file.display());
+        }
+    }
+
+    /// Prints `outcome` when `--json` asks for it.
+    fn print_json(&self, outcome: &Outcome) {
+        if self.json {
+            let mut outcome = outcome.clone();
+            if self.collects {
+                (outcome.created_at, outcome.review_url) = (None, None);
+            }
+            println!("{}", serde_json::to_string(&outcome).expect("an outcome serializes"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn follow(collects: bool, wait: bool, timeout: Option<Duration>) -> Follow {
+        let follow = Follow::new(collects, &WaitArgs { wait, timeout }, false).unwrap_or_else(|Stop(code)| panic!("{code}"));
+        follow.resumable.replace(Some(id()));
+        follow
+    }
+
+    fn id() -> RequestId {
+        "0123456789abcdef0123456789abcdef".parse().unwrap()
+    }
+
+    fn pending(_: ()) -> Outcome {
+        Outcome { id: id(), status: Status::Pending, created_at: None, review_url: None, token_file: None }
+    }
+
+    /// Follows a service that takes `each` for each attempt and answers none
+    /// before `answers_at`. Returns the exit code, or `None` when it was
+    /// answered, with when each attempt began.
+    async fn try_again(follow: &Follow, each: Duration, answers_at: Duration) -> (Option<u8>, Vec<Duration>) {
+        let start = Instant::now();
+        let mut began = Vec::new();
+        let attempt = async |_| {
+            began.push(start.elapsed());
+            sleep(each).await;
+            Ok(if start.elapsed() >= answers_at { Answer::Done(()) } else { Answer::None("nobody answered".to_owned()) })
+        };
+        let ended = follow.answered(attempt, pending).await.err().map(|Stop(code)| code);
+        (ended, began)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_service_that_does_not_answer_is_tried_again_for_five_minutes_and_no_longer() {
+        let (never, at_once) = (Duration::MAX, Duration::ZERO);
+        for follow in [follow(false, false, None), follow(false, true, None), follow(true, true, None)] {
+            let start = Instant::now();
+            let (code, began) = try_again(&follow, at_once, never).await;
+            assert_eq!((code, start.elapsed()), (Some(3), Duration::from_secs(300)));
+            assert_eq!(began.first(), Some(&Duration::ZERO));
+            assert_eq!(began.last(), Some(&Duration::from_secs(300)), "the last attempt is at the end of the five minutes");
+            let pauses: Vec<u64> = began.windows(2).map(|pair| (pair[1] - pair[0]).as_secs()).collect();
+            assert_eq!(pauses[..5], [1, 2, 4, 8, 15]);
+            assert!(pauses[5..].iter().all(|pause| (1..=15).contains(pause)), "{pauses:?}");
+
+            // One that answers just in time is in time, and each wait for an answer has five minutes of its own.
+            for _ in 0..2 {
+                let (code, _) = try_again(&follow, at_once, Duration::from_secs(299)).await;
+                assert_eq!(code, None);
+            }
+        }
+        // They count from the first attempt that was not answered, however long that took to fail.
+        let start = Instant::now();
+        let (code, _) = try_again(&follow(false, false, None), Duration::from_secs(10), never).await;
+        assert_eq!(code, Some(3));
+        assert!((310..=320).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn collect_without_wait_makes_one_attempt() {
+        let (code, began) = try_again(&follow(true, false, None), Duration::ZERO, Duration::MAX).await;
+        assert_eq!((code, began), (Some(3), vec![Duration::ZERO]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timeout_longer_than_the_attempts_leaves_the_exit_code_to_them() {
+        let minutes = |count: u64| Some(Duration::from_secs(count * 60));
+        for (timeout, ended_after) in [(minutes(6), 300), (minutes(4), 240)] {
+            let follow = follow(false, true, timeout);
+            let start = Instant::now();
+            let attempts = try_again(&follow, Duration::ZERO, Duration::MAX);
+            let code = follow.to_the_end(async { Ok(attempts.await.0.unwrap()) }).await;
+            assert_eq!((code, start.elapsed().as_secs()), (3, ended_after));
+        }
+    }
+
+    #[test]
+    fn an_id_is_the_start_of_the_hash_of_a_new_secret() {
+        let (Ok((secret, hash, id)), Ok((other, ..))) = (new_pickup_secret(), new_pickup_secret()) else { panic!("no secret was made") };
+        assert_eq!(URL_SAFE_NO_PAD.decode(secret.expose()).unwrap().len(), 32);
+        assert_ne!(secret.expose(), other.expose());
+        assert_eq!((hash.len(), id.to_string()), (64, hash[..32].to_owned()));
+        for bad in [
+            "",
+            "0123456789abcdef0123456789abcde",
+            "0123456789ABCDEF0123456789ABCDEF",
+            "../../../../../../etc/passwd/x/yz",
+            "kynes.alice.x",
+        ] {
+            assert!(bad.parse::<RequestId>().is_err(), "{bad:?}");
+        }
+    }
+}

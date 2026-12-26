@@ -3,8 +3,8 @@
 //!
 //! The rules are those of "The client's credentials" in
 //! `docs/specifications/command-line.yml`. Everything that stops a command
-//! with exit code 2 is checked before the secret is read, and the secret is
-//! read before anything is sent.
+//! with exit code 2 before it sends anything is checked before the secret is
+//! read, and the secret is read before anything is sent.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
@@ -15,40 +15,49 @@ use base64::engine::general_purpose::STANDARD_NO_PAD;
 use clap::Args;
 use reqwest::{StatusCode, Url};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use super::config::{ClientModes, FlagModes};
 use super::holder::{self, ClientArgs, Stop, usage};
 use crate::config::load_credentials;
 use crate::config::secret::{REDACTED, SecretString};
+use crate::config::vault::error_chain;
 
-/// How long one request to the service may take.
+/// How long one request to the service may take, beside the time the service
+/// is asked to hold it open.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The client's configuration and credentials, for a command that calls the
 /// service's agent endpoints.
 #[derive(Debug, Args)]
-pub struct AgentArgs {
+pub struct AgentArgs<M: FlagModes = ClientModes> {
     #[command(flatten)]
-    pub client: ClientArgs,
+    pub client: ClientArgs<M>,
     /// Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS.
     #[arg(long, value_name = "PATH")]
     pub credentials: Option<PathBuf>,
 }
 
-/// What the service answered about the request itself. A command may print
-/// any of it: [`AgentService::post`] keeps the client's secret out of both.
-pub(super) enum Answer {
-    /// It did what was asked. The body is exactly what it sent.
-    Done(StatusCode, Value),
+/// What one request to the service came to. A command may print any of it:
+/// [`AgentService::post`] keeps the client's secrets out of it.
+pub(super) enum Answer<T> {
+    /// It did what was asked. This is exactly what it sent.
+    Done(T),
     /// It refused.
-    Refused(StatusCode, ServiceError),
+    Refused(ServiceError),
+    /// It did not answer, for the reason given: nothing came, or a server
+    /// error, a redirect, or something Kynes does not send. A proxy in front
+    /// of a service that is restarting may answer 404 or a page of its own,
+    /// which says nothing about the request.
+    None(String),
 }
 
-/// The body of an answer that is an error.
-#[derive(Default, Deserialize)]
+/// The body of an answer of Kynes that is an error.
+#[derive(Deserialize)]
 pub(super) struct ServiceError {
-    pub code: Option<String>,
-    pub message: Option<String>,
+    pub code: String,
+    pub message: String,
     pub field: Option<String>,
 }
 
@@ -58,19 +67,23 @@ pub(super) struct AgentService {
     base: Url,
     name: String,
     secret: SecretString,
+    /// The pickup secret of the request it is called about, which is not
+    /// printed either.
+    pickup_secret: Option<SecretString>,
 }
 
 impl AgentService {
     /// Finds the service and this client's credentials for it, and reads the
-    /// secret. Sends nothing.
-    pub async fn open(args: &AgentArgs) -> Result<AgentService, Stop> {
+    /// secret. Sends nothing. The service is the configured one, unless it is
+    /// `recorded`.
+    pub async fn open<M: FlagModes>(args: &AgentArgs<M>, recorded: Option<&Url>) -> Result<AgentService, Stop> {
         let mut inputs = holder::inputs(&args.client)?;
         inputs.credentials_path = args.credentials.clone();
         let config = holder::load_config(&inputs)?;
         if config.offline {
             return Err(usage("this command calls the service, which offline mode rules out: drop --offline or set offline: false"));
         }
-        let Some(base) = config.service_url else {
+        let Some(base) = recorded.cloned().or(config.service_url) else {
             return Err(usage("service-url is not set: set it in client.yml, KYNES_SERVICE_URL or --service-url"));
         };
         let shown = without_userinfo(&base);
@@ -111,37 +124,56 @@ impl AgentService {
             eprintln!("error: cannot build the HTTP client: {}", error.without_url());
             Stop(3)
         })?;
-        Ok(AgentService { http, base, name: credential.name.clone(), secret })
+        // A user name and password in the URL would be sent as credentials of their own, beside the client's.
+        Ok(AgentService { http, base: shown, name: credential.name.clone(), secret, pickup_secret: None })
     }
 
-    /// Sends `body` to the agent endpoint at `path`, and returns an answer that
-    /// is about the request itself. Refused credentials, a server error, a
-    /// redirect and no answer stop the command.
+    /// The service's URL, without a user name, password, query or fragment.
+    pub fn url(&self) -> &Url {
+        &self.base
+    }
+
+    /// The same service, called about the request that has this pickup secret.
+    pub fn about(self, pickup_secret: SecretString) -> AgentService {
+        AgentService { pickup_secret: Some(pickup_secret), ..self }
+    }
+
+    /// Sends `body` to the agent endpoint at `path`, which may hold the request
+    /// open for as long as `hold`, and returns its answer. A successful one
+    /// that `whole` does not accept is none that Kynes gives. Refused
+    /// credentials stop the command.
     ///
-    /// The service may repeat the client's secret. In an error it is replaced.
-    /// A successful answer is never changed, because a changed id, URL or token
-    /// is wrong and does not look it: one that holds the secret stops the
+    /// The service may repeat a secret. In an error it is replaced. A
+    /// successful answer is never changed, because a changed id, URL or token
+    /// is wrong and does not look it: one that holds a secret stops the
     /// command, and nothing of it is shown.
-    pub async fn post(&self, path: &str, body: String) -> Result<Answer, Stop> {
-        // A user name and password in the URL would be sent as credentials of their own, beside the client's.
-        let mut url = without_userinfo(&self.base);
+    pub async fn post<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: String,
+        hold: Duration,
+        whole: impl Fn(&T) -> bool,
+    ) -> Result<Answer<T>, Stop> {
+        let mut url = self.base.clone();
         let prefix = url.path().trim_end_matches('/').to_owned();
         url.set_path(&format!("{prefix}/api/agent/{path}"));
         let shown = url.clone();
-        let unreachable = |what: &str, error: reqwest::Error| {
-            eprintln!("error: {what} {shown}: {}", error.without_url());
-            Stop(3)
-        };
-        let response = self
+        let unreachable =
+            |what: &str, error: reqwest::Error| Ok(Answer::None(format!("{what} {shown}: {}", error_chain(&error.without_url()))));
+        let sent = self
             .http
             .post(url)
+            .timeout(TIMEOUT + hold)
             .basic_auth(&self.name, Some(self.secret.expose()))
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
             .body(body)
             .send()
-            .await
-            .map_err(|error| unreachable("could not reach the service at", error))?;
+            .await;
+        let response = match sent {
+            Ok(response) => response,
+            Err(error) => return unreachable("could not reach the service at", error),
+        };
         let status = response.status();
         if status == StatusCode::UNAUTHORIZED {
             return Err(usage(format_args!(
@@ -151,44 +183,55 @@ impl AgentService {
             )));
         }
         if status.is_redirection() {
-            eprintln!("error: the service at {shown} answered {status}, and a redirect is not followed: set service-url to where it leads");
-            return Err(Stop(3));
+            let reason = "and a redirect is not followed: set service-url to where it leads";
+            return Ok(Answer::None(format!("the service at {shown} answered {status}, {reason}")));
         }
-        let body = response.bytes().await.map_err(|error| unreachable("could not read the answer from", error))?;
+        let body = match response.bytes().await {
+            Ok(body) => body,
+            Err(error) => return unreachable("could not read the answer from", error),
+        };
+        let not_kynes =
+            || Ok(Answer::None(format!("{shown} answered {status}, but not as Kynes does: check that service-url leads to Kynes")));
         if status.is_success() {
             let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
             if self.is_in(&body) {
                 eprintln!(
-                    "error: the request may have been stored, but the service's answer holds this client's secret, so it cannot be shown: \
-                     ask the operator whether the request is there before you send it again"
+                    "error: the answer of the service at {shown} holds a secret of this client, so nothing of it can be shown: tell whoever \
+                     runs the service"
                 );
                 return Err(Stop(3));
             }
-            return Ok(Answer::Done(status, body));
+            return match serde_json::from_value(body) {
+                Ok(done) if whole(&done) => Ok(Answer::Done(done)),
+                _ => not_kynes(),
+            };
         }
-        let ServiceError { code, message, field } = serde_json::from_slice(&body).unwrap_or_default();
-        let [code, message, field] = [code, message, field].map(|text| text.map(|text| self.redacted(&text)));
-        if status.is_client_error() {
-            return Ok(Answer::Refused(status, ServiceError { code, message, field }));
+        let error = serde_json::from_slice(&body).ok().map(|ServiceError { code, message, field }| ServiceError {
+            code: self.redacted(&code),
+            message: self.redacted(&message),
+            field: field.map(|field| self.redacted(&field)),
+        });
+        if status.is_server_error() {
+            let message = error.map(|error| format!(": {}", error.message)).unwrap_or_default();
+            return Ok(Answer::None(format!("the service at {shown} answered {status}{message}")));
         }
-        eprintln!("error: the service at {shown} answered {status}{}", message.map(|message| format!(": {message}")).unwrap_or_default());
-        Err(Stop(3))
+        error.map_or_else(not_kynes, |error| Ok(Answer::Refused(error)))
     }
 
-    /// The client's secret in the forms the service receives: as it is, and
-    /// within the Basic credentials.
-    fn secrets(&self) -> [String; 2] {
+    /// The secrets the service receives, in the forms it does: the client's as
+    /// it is and within the Basic credentials, and the pickup secret.
+    fn secrets(&self) -> Vec<String> {
         let secret = self.secret.expose();
-        [secret.to_owned(), STANDARD_NO_PAD.encode(format!("{}:{secret}", self.name))]
+        let pickup_secret = self.pickup_secret.iter().map(|secret| secret.expose().to_owned());
+        [secret.to_owned(), STANDARD_NO_PAD.encode(format!("{}:{secret}", self.name))].into_iter().chain(pickup_secret).collect()
     }
 
-    /// `text` with the client's secret replaced wherever it holds it.
+    /// `text` with each secret replaced wherever it holds it.
     fn redacted(&self, text: &str) -> String {
         self.secrets().iter().fold(text.to_owned(), |text, secret| text.replace(secret, REDACTED))
     }
 
-    /// Whether any text in `value`, or any name in it, holds the client's
-    /// secret.
+    /// Whether any text in `value`, or any name in it, holds a secret.
     fn is_in(&self, value: &Value) -> bool {
         let holds = |text: &str| self.secrets().iter().any(|secret| text.contains(secret));
         match value {

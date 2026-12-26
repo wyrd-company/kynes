@@ -14,11 +14,17 @@ use crate::config::{self, GivenFlag, Inputs, Inspection, Kind, Mode, Problem, Pr
 /// Which modes' settings a [`SettingFlags`] offers.
 pub trait FlagModes {
     const MODES: &'static [Mode];
+    /// The flags the command does not take, because it knows the setting's value.
+    const WITHOUT: &'static [&'static str] = &[];
 }
 
 /// The client's settings: for `verify` and `attenuate`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ClientModes;
+
+/// The client's settings without the service's URL: for `collect`, which calls the service its request was sent to.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RecordedServiceModes;
 
 /// The service's settings: for `serve`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -30,6 +36,11 @@ pub struct AllModes;
 
 impl FlagModes for ClientModes {
     const MODES: &'static [Mode] = &[Mode::Client];
+}
+
+impl FlagModes for RecordedServiceModes {
+    const MODES: &'static [Mode] = &[Mode::Client];
+    const WITHOUT: &'static [&'static str] = &["service-url"];
 }
 
 impl FlagModes for ServerModes {
@@ -69,7 +80,7 @@ impl<M: FlagModes> FromArgMatches for SettingFlags<M> {
     fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
         for mode in M::MODES {
             for setting in mode.settings() {
-                let Some(flag) = &setting.flag else { continue };
+                let Some(flag) = setting.flag.as_ref().filter(|flag| !M::WITHOUT.contains(&flag.as_str())) else { continue };
                 let negated = format!("no-{flag}");
                 let value = match setting.kind {
                     Kind::Bool if from_command_line(matches, flag) && matches.get_flag(flag) => Some("true".to_owned()),
@@ -92,7 +103,7 @@ impl<M: FlagModes> Args for SettingFlags<M> {
         let mut command = command.next_help_heading("Settings (see `--help`)");
         for mode in M::MODES {
             for setting in mode.settings() {
-                let Some(flag) = &setting.flag else { continue };
+                let Some(flag) = setting.flag.as_ref().filter(|flag| !M::WITHOUT.contains(&flag.as_str())) else { continue };
                 let help = setting.description.clone().unwrap_or_default();
                 let help =
                     format!("{} [{}: {}]", help.split(". ").next().unwrap_or_default().trim_end_matches('.'), mode.name(), setting.env);

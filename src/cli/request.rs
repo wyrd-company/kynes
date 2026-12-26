@@ -5,14 +5,13 @@ use std::time::Duration;
 
 use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
-use reqwest::StatusCode;
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use super::agent::{AgentArgs, AgentService, Answer, ServiceError};
+use super::agent::AgentArgs;
 use super::holder::{self, Stop, usage};
+use super::pickup::{self, WaitArgs};
 use crate::identity::{self, Identity};
 use crate::token::{Grant, LABEL_MAX, OPERATOR_GRANT};
 
@@ -45,7 +44,9 @@ pub struct RequestArgs {
     /// Request an expiry at this RFC 3339 timestamp, such as 2026-12-25T08:00:00Z.
     #[arg(long, value_name = "TIME", value_parser = parse_rfc3339, conflicts_with = "ttl")]
     pub expires_at: Option<OffsetDateTime>,
-    /// Print the submitted request as one JSON object.
+    #[command(flatten)]
+    pub wait: WaitArgs,
+    /// Print the outcome as one JSON object.
     #[arg(long)]
     pub json: bool,
     #[command(flatten)]
@@ -54,24 +55,6 @@ pub struct RequestArgs {
 
 fn parse_rfc3339(text: &str) -> Result<OffsetDateTime, String> {
     OffsetDateTime::parse(text, &Rfc3339).map_err(|_| format!("{text:?} is not an RFC 3339 timestamp such as 2026-12-25T08:00:00Z"))
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-struct SubmittedResponse {
-    id: String,
-    status: String,
-    created_at: String,
-    review_url: String,
-}
-
-/// The hash of a new pickup secret, which is not kept yet.
-fn pickup_hash() -> Result<String, Stop> {
-    use ring::rand::SecureRandom;
-    let mut secret = [0u8; 32];
-    ring::rand::SystemRandom::new().fill(&mut secret).map_err(|_| usage("the system's random number generator failed"))?;
-    let digest = ring::digest::digest(&ring::digest::SHA256, &secret);
-    Ok(digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// `kynes request`.
@@ -151,47 +134,14 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
         None
     };
 
-    let payload = json!({
-        "kind": "token",
-        "pickup-hash": pickup_hash()?,
-        "label": args.label,
-        "subject": {
-            "kind": subject.kind().as_str(),
-            "id": subject.id(),
-        },
-        "operator-choice": operator_choice,
-        "grants": grants,
-        "directives": args.directive,
-        "expires-at": expires_at,
-    });
-
-    let service = AgentService::open(&args.agent).await?;
-    let submitted: SubmittedResponse = match service.post("requests", payload.to_string()).await? {
-        Answer::Done(StatusCode::CREATED, body) => serde_json::from_value(body).map_err(|error| {
-            eprintln!("error: the service returned an unreadable response: {error}");
-            Stop(3)
-        })?,
-        Answer::Done(status, _) => {
-            eprintln!("error: the service answered {status}");
-            return Ok(3);
-        }
-        Answer::Refused(status, ServiceError { code, message, field }) => {
-            let message = message.as_deref().unwrap_or("the service refused the token request");
-            match (field.as_deref(), code.as_deref()) {
-                (Some(field), _) if !field.is_empty() => eprintln!("error: token request rejected ({field}): {message}"),
-                (_, Some(code)) => eprintln!("error: token request rejected ({code}): {message}"),
-                _ => eprintln!("error: token request rejected ({status}): {message}"),
-            }
-            return Ok(1);
-        }
-    };
-    if args.json {
-        println!("{}", serde_json::to_string(&submitted).expect("a submitted response serializes"));
-    } else {
-        println!("Token request submitted.");
-        println!("Id:         {}", submitted.id);
-        println!("Status:     {}", submitted.status);
-        println!("Review URL: {}", submitted.review_url);
-    }
-    Ok(0)
+    let content = [
+        ("label", json!(args.label)),
+        ("subject", json!({ "kind": subject.kind().as_str(), "id": subject.id() })),
+        ("operator-choice", json!(operator_choice)),
+        ("grants", json!(grants)),
+        ("directives", json!(args.directive)),
+        ("expires-at", json!(expires_at)),
+    ];
+    let content = content.map(|(name, value)| (name.to_owned(), value)).into_iter().collect();
+    Ok(pickup::submit("token", content, &args.agent, &args.wait, args.json).await)
 }

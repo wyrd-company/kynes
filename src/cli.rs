@@ -10,6 +10,7 @@ pub mod agent;
 pub mod config;
 pub mod health;
 pub mod holder;
+pub mod pickup;
 mod render;
 pub mod request;
 pub mod serve;
@@ -35,9 +36,12 @@ pub enum Command {
     /// Pass a token on: append a delegation to a recipient and print the new token alone.
     #[command(after_long_help = help_tail(&["attenuate"]))]
     Attenuate(holder::AttenuateArgs),
-    /// Submit a token request to the Kynes service for an operator to review.
+    /// Submit a token request to the Kynes service for an operator to review, and with --wait collect the token.
     #[command(after_long_help = help_tail(&["request"]))]
     Request(request::RequestArgs),
+    /// Collect the token of a request that was submitted from this machine, as often as needed while it is live.
+    #[command(after_long_help = help_tail(&["collect"]))]
+    Collect(pickup::CollectArgs),
     /// Print the holder identities detected from the environment, one per line.
     #[command(after_long_help = help_tail(&["whoami"]))]
     Whoami(WhoamiArgs),
@@ -101,13 +105,39 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
     (
         &["request"],
         &[
-            (0, "The token request was submitted; its id and review URL are on standard output."),
-            (1, "The service refused the token request; the field and reason are on standard error."),
+            (0, "The request is stored; with --wait, the token was collected and its file is named in the output."),
+            (
+                1,
+                "The service refused the request, an operator denied it, or the service stopped while it was signing the token; with --wait also when the token has already expired or been revoked. Standard error says which.",
+            ),
             (
                 2,
-                "The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, or the client's credentials are missing, cannot be read or were refused.",
+                "The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the state directory cannot be used, or the client's credentials are missing, cannot be read or were refused. When they were refused, kynes collect resumes.",
             ),
-            (3, "The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown."),
+            (
+                3,
+                "The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown. Once the request id is printed, kynes collect resumes.",
+            ),
+            (5, "With --wait: --timeout ended the command before the token was collected; kynes collect resumes."),
+        ],
+    ),
+    (
+        &["collect"],
+        &[
+            (0, "The token was collected; its file is named in the output."),
+            (
+                1,
+                "There is no token to collect: an operator denied the request, the service stopped while it was signing the token, the token has expired or been revoked, or the service refused or does not know the request. Standard error says which.",
+            ),
+            (
+                2,
+                "The command line or the configuration is wrong, offline mode is in effect, the state directory does not hold the request or cannot be used, or the client's credentials are missing, cannot be read or were refused.",
+            ),
+            (
+                3,
+                "The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown; run the command again.",
+            ),
+            (5, "The request is not decided yet, or --timeout ended the command before the token was collected; run the command again."),
         ],
     ),
     (&["whoami"], &[(0, "The identities were printed; there may be none."), (2, "The command line is wrong.")]),
@@ -151,7 +181,12 @@ pub const EXAMPLES: &[(CommandPath, &[&str])] = &[
         &[
             "kynes request --label \"Kynes 0.2.0 release\" --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h",
             "kynes request --label \"Review PR\" --as t3-thread:4f1c --grant merge=wyrd-company/kynes --json",
+            "kynes request --label \"Review PR\" --grant merge=wyrd-company/kynes --ttl 2h --wait --timeout 10m",
         ],
+    ),
+    (
+        &["collect"],
+        &["kynes collect 0123456789abcdef0123456789abcdef --wait --timeout 10m", "kynes collect 0123456789abcdef0123456789abcdef --json"],
     ),
     (&["whoami"], &["kynes whoami"]),
     (&["skill"], &["kynes skill > SKILL.md"]),

@@ -90,7 +90,10 @@ fn command(command: &clap::Command, path: &mut Vec<String>) -> Value {
     object.insert("mode".into(), json!("non-interactive"));
     let positionals: Vec<Value> = command
         .get_positionals()
-        .map(|arg| json!({ "name": arg.get_id().as_str(), "required": arg.is_required_set(), "value": value_type(arg) }))
+        .map(|arg| {
+            let description = text(arg.get_long_help().or(arg.get_help())).unwrap_or_default();
+            json!({ "name": arg.get_id().as_str(), "description": description, "required": arg.is_required_set(), "value": value_type(arg) })
+        })
         .collect();
     if !positionals.is_empty() {
         object.insert("positional-arguments".into(), json!(positionals));

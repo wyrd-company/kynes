@@ -159,6 +159,13 @@ fn command_section(page: &mut String, command: &Value, path: &mut Vec<String>) {
     path.push(command["name"].as_str().unwrap().to_owned());
     let name = path.join(" ");
     write!(page, "\n## {}\n\n{}\n", code(&name), prose(command["summary"].as_str().unwrap())).unwrap();
+    if let Some(arguments) = command["positional-arguments"].as_array() {
+        page.push_str("\n### Arguments\n\n| Argument | Description |\n|---|---|\n");
+        for argument in arguments {
+            let name = argument["name"].as_str().unwrap().replace('-', "_").to_uppercase();
+            writeln!(page, "| {} | {}. |", code(&format!("<{name}>")), cell(&prose(argument["description"].as_str().unwrap()))).unwrap();
+        }
+    }
     let options: Vec<&Value> = command["options"].as_array().unwrap().iter().filter(|option| option["name"] != "help").collect();
     if !options.is_empty() {
         page.push_str("\n### Options\n\n| Flag | Value | Description | Environment |\n|---|---|---|---|\n");

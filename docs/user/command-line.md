@@ -101,7 +101,7 @@ new_token=$(KYNES_TOKEN="$token" kynes attenuate --to t3-thread:9a2e --keep merg
 
 ## `kynes request`
 
-Submit a token request to the Kynes service for an operator to review.
+Submit a token request to the Kynes service for an operator to review, and with --wait collect the token.
 
 ### Options
 
@@ -116,7 +116,9 @@ Submit a token request to the Kynes service for an operator to review.
 | `--directive` | string | Suggest a directive that binds every holder. May repeat. |  |
 | `--ttl` | duration | Request an expiry this long from now, such as 90m, 2h or 1d. Not with `--expires-at`. |  |
 | `--expires-at` | string | Request an expiry at this RFC 3339 timestamp, such as 2026-12-25T08:00:00Z. Not with `--ttl`. |  |
-| `--json` |  | Print the submitted request as one JSON object. |  |
+| `--wait` |  | Wait until the request is decided, then collect the token. |  |
+| `--timeout` | duration | Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait. |  |
+| `--json` |  | Print the outcome as one JSON object. |  |
 | `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
@@ -131,16 +133,61 @@ Text by default; json with `--json`.
 
 | Code | Meaning |
 |---|---|
-| `0` | The token request was submitted; its id and review URL are on standard output. |
-| `1` | The service refused the token request; the field and reason are on standard error. |
-| `2` | The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, or the client's credentials are missing, cannot be read or were refused. |
-| `3` | The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown. |
+| `0` | The request is stored; with --wait, the token was collected and its file is named in the output. |
+| `1` | The service refused the request, an operator denied it, or the service stopped while it was signing the token; with --wait also when the token has already expired or been revoked. Standard error says which. |
+| `2` | The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the state directory cannot be used, or the client's credentials are missing, cannot be read or were refused. When they were refused, kynes collect resumes. |
+| `3` | The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown. Once the request id is printed, kynes collect resumes. |
+| `5` | With --wait: --timeout ended the command before the token was collected; kynes collect resumes. |
 
 ### Examples
 
 ```sh
 kynes request --label "Kynes 0.2.0 release" --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h
 kynes request --label "Review PR" --as t3-thread:4f1c --grant merge=wyrd-company/kynes --json
+kynes request --label "Review PR" --grant merge=wyrd-company/kynes --ttl 2h --wait --timeout 10m
+```
+
+## `kynes collect`
+
+Collect the token of a request that was submitted from this machine, as often as needed while it is live.
+
+### Arguments
+
+| Argument | Description |
+|---|---|
+| `<ID>` | The request's id, as `kynes request` printed it.. |
+
+### Options
+
+| Flag | Value | Description | Environment |
+|---|---|---|---|
+| `--wait` |  | Wait until the request is decided, then collect the token. |  |
+| `--timeout` | duration | Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait. |  |
+| `--json` |  | Print the outcome as one JSON object. |  |
+| `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
+| `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
+| `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
+| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS. | `KYNES_CREDENTIALS` |
+
+### Output
+
+Text by default; json with `--json`.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | The token was collected; its file is named in the output. |
+| `1` | There is no token to collect: an operator denied the request, the service stopped while it was signing the token, the token has expired or been revoked, or the service refused or does not know the request. Standard error says which. |
+| `2` | The command line or the configuration is wrong, offline mode is in effect, the state directory does not hold the request or cannot be used, or the client's credentials are missing, cannot be read or were refused. |
+| `3` | The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown; run the command again. |
+| `5` | The request is not decided yet, or --timeout ended the command before the token was collected; run the command again. |
+
+### Examples
+
+```sh
+kynes collect 0123456789abcdef0123456789abcdef --wait --timeout 10m
+kynes collect 0123456789abcdef0123456789abcdef --json
 ```
 
 ## `kynes whoami`
