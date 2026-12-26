@@ -409,11 +409,16 @@ test("a competing decision displays the conflict without a save error toast", as
       `/api/requests/${id}/${decision}`,
       decision === "approve" ? { ...CONTENT, name, scope: "team" } : {},
     );
-    await reviewer.page.getByRole("button", { name: "Approve and create" }).click();
-    await expect(reviewer.page.getByText("This request was already decided")).toBeVisible();
-    await expect(reviewer.page.getByText("This request has already been decided.")).toBeVisible();
-    await expect(reviewer.page.locator('[data-sonner-toast][data-type="error"]')).toHaveCount(0);
-    if (decision === "approve") await call(decider.page, "DELETE", `/api/templates/${result.template.id}`);
+    try {
+      await reviewer.page.getByRole("button", { name: "Approve and create" }).click();
+      const notice = reviewer.page.getByRole("alert");
+      await expect(notice).toHaveText("This request has already been decided.");
+      await expect(notice).toBeFocused();
+      await expect(reviewer.page.getByRole("button", { name: "Approve and create" })).toHaveCount(0);
+      await expect(reviewer.page.locator('[data-sonner-toast][data-type="error"]')).toHaveCount(0);
+    } finally {
+      if (decision === "approve") await call(decider.page, "DELETE", `/api/templates/${result.template.id}`);
+    }
   }
   await reviewer.context.close();
   await decider.context.close();
