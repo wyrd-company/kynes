@@ -114,7 +114,7 @@ The file stays yours to read with `--token-file` for as long as you work under t
 
 `kynes request --wait` does all of it in one command, for a script or a command that you run in the background: it writes the review URL to standard error once the request is stored, and ends with the path of the token file.
 
-List team templates with `kynes templates` or inspect one with `kynes templates release --json`. Give one `--grant <name>=<value>` for each value shown as `(blank)` or `null` in JSON. A grant with no matching row is added. `--label` and `--ttl` replace the template's label and lifetime.
+List team templates with `kynes templates` or inspect one with `kynes templates release --json`. Give one `--grant <name>=<value>` for each value shown as `(blank)` or `null` in JSON. Filling a blank keeps the template's delegability setting. A grant with no matching row is added. `--label` and `--ttl` replace the template's label and lifetime.
 
 To fill the release template's repository blank, run the following command **in the background** and pass the review URL from standard error to the operator while it waits. On approval it prints the token file path. Verify that file as in step 4.
 
