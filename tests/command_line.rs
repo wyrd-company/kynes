@@ -1187,14 +1187,56 @@ fn a_service_that_repeats_the_secret_cannot_make_the_command_print_it() {
         let stderr = request_as(&client, &[], code);
         assert!(stderr.contains(shown), "{status}: {stderr}");
     }
+}
 
-    // An answer that says the request was stored, readable or not.
-    let stored = |id: Value| json!({ "id": id, "status": echo, "created-at": echo, "review-url": format!("{}/{echo}", service.url) });
-    for args in [&[][..], &["--json"]] {
-        service.route("/api/agent/requests", 201, stored(json!(echo)));
-        request_as(&client, args, 0);
-        service.route("/api/agent/requests", 201, stored(json!([echo])));
-        request_as(&client, args, 3);
+/// The answer to a stored request, with the text of `field` replaced.
+fn receipt(field: &str, text: &str) -> Value {
+    let mut receipt = json!({
+        "id": REQUEST_ID,
+        "status": "pending",
+        "created-at": "2026-12-23T08:00:00Z",
+        "review-url": format!("https://kynes.example.com/requests/{REQUEST_ID}"),
+    });
+    receipt[field] = json!(text);
+    receipt
+}
+
+#[test]
+fn a_successful_answer_is_printed_exactly_or_not_at_all() {
+    let service = StandIn::start();
+    let client = Client::new(&service.url).credentials(&service.url, &literal());
+    let request = |args: &[&str]| {
+        let output = client.command(&[&["request", "--as", "other:x", "--label", "demo"], args].concat()).output().unwrap();
+        (output.status.code().unwrap(), text(&output.stdout), text(&output.stderr))
+    };
+
+    // An ordinary answer is printed as it came, even with the client's name and a text that looks redacted in it.
+    let url = "https://kynes.example.com/my-workspace/<redacted>/requests/0123456789abcdef0123456789abcdef";
+    service.route("/api/agent/requests", 201, receipt("review-url", url));
+    let printed = format!("Token request submitted.\nId:         {REQUEST_ID}\nStatus:     pending\nReview URL: {url}\n");
+    assert_eq!(request(&[]), (0, printed, String::new()));
+    let printed =
+        format!("{{\"id\":\"{REQUEST_ID}\",\"status\":\"pending\",\"created-at\":\"2026-12-23T08:00:00Z\",\"review-url\":\"{url}\"}}\n");
+    assert_eq!(request(&["--json"]), (0, printed, String::new()));
+
+    // One that holds the secret in any text is neither changed nor shown, and does not count as a success.
+    let refusal = "error: the request may have been stored, but the service's answer holds this client's secret, so it cannot be shown: \
+                   ask the operator whether the request is there before you send it again\n";
+    let basic = client_authorization();
+    for secret in [CLIENT_SECRET, basic.strip_prefix("Basic ").unwrap()] {
+        let mut answers: Vec<String> = ["id", "status", "created-at"].iter().map(|field| receipt(field, secret).to_string()).collect();
+        answers.push(receipt("review-url", &format!("https://kynes.example.com/requests/{secret}")).to_string());
+        // In a text the command does not read, in a name, inside a list, and where JSON escapes a part of it.
+        answers.push(receipt("note", secret).to_string());
+        answers.push(receipt(secret, "x").to_string());
+        answers.push(json!({ "id": [{ "nested": secret }] }).to_string());
+        answers.push(receipt("id", secret).to_string().replace(secret, &secret.replace('e', "\\u0065")));
+        for answer in answers {
+            service.routes.lock().unwrap().insert("/api/agent/requests".to_owned(), (201, answer.clone()));
+            for args in [&[][..], &["--json"]] {
+                assert_eq!(request(args), (3, String::new(), refusal.to_owned()), "{answer}");
+            }
+        }
     }
 }
 

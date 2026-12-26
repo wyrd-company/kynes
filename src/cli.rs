@@ -107,7 +107,7 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
                 2,
                 "The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, or the client's credentials are missing, cannot be read or were refused.",
             ),
-            (3, "The service could not be reached, or it answered with a server error or a redirect."),
+            (3, "The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown."),
         ],
     ),
     (&["whoami"], &[(0, "The identities were printed; there may be none."), (2, "The command line is wrong.")]),

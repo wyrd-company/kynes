@@ -11,7 +11,7 @@ use serde_json::json;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use super::agent::{AgentArgs, AgentService, ServiceError};
+use super::agent::{AgentArgs, AgentService, Answer, ServiceError};
 use super::holder::{self, Stop, usage};
 use crate::identity::{self, Identity};
 use crate::token::{Grant, LABEL_MAX, OPERATOR_GRANT};
@@ -156,35 +156,32 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
     });
 
     let service = AgentService::open(&args.agent).await?;
-    let (status, body) = service.post("requests", payload.to_string()).await?;
-
-    if status == StatusCode::CREATED {
-        let submitted: SubmittedResponse = serde_json::from_value(body).map_err(|error| {
+    let submitted: SubmittedResponse = match service.post("requests", payload.to_string()).await? {
+        Answer::Done(StatusCode::CREATED, body) => serde_json::from_value(body).map_err(|error| {
             eprintln!("error: the service returned an unreadable response: {error}");
             Stop(3)
-        })?;
-        if args.json {
-            println!("{}", serde_json::to_string(&submitted).expect("a submitted response serializes"));
-        } else {
-            println!("Token request submitted.");
-            println!("Id:         {}", submitted.id);
-            println!("Status:     {}", submitted.status);
-            println!("Review URL: {}", submitted.review_url);
+        })?,
+        Answer::Done(status, _) => {
+            eprintln!("error: the service answered {status}");
+            return Ok(3);
         }
-        return Ok(0);
-    }
-
-    if status.is_client_error() {
-        let ServiceError { code, message, field } = serde_json::from_value(body).unwrap_or_default();
-        let message = message.as_deref().unwrap_or("the service refused the token request");
-        match (field.as_deref(), code.as_deref()) {
-            (Some(field), _) if !field.is_empty() => eprintln!("error: token request rejected ({field}): {message}"),
-            (_, Some(code)) => eprintln!("error: token request rejected ({code}): {message}"),
-            _ => eprintln!("error: token request rejected ({status}): {message}"),
+        Answer::Refused(status, ServiceError { code, message, field }) => {
+            let message = message.as_deref().unwrap_or("the service refused the token request");
+            match (field.as_deref(), code.as_deref()) {
+                (Some(field), _) if !field.is_empty() => eprintln!("error: token request rejected ({field}): {message}"),
+                (_, Some(code)) => eprintln!("error: token request rejected ({code}): {message}"),
+                _ => eprintln!("error: token request rejected ({status}): {message}"),
+            }
+            return Ok(1);
         }
-        return Ok(1);
+    };
+    if args.json {
+        println!("{}", serde_json::to_string(&submitted).expect("a submitted response serializes"));
+    } else {
+        println!("Token request submitted.");
+        println!("Id:         {}", submitted.id);
+        println!("Status:     {}", submitted.status);
+        println!("Review URL: {}", submitted.review_url);
     }
-
-    eprintln!("error: the service answered {status}");
-    Ok(3)
+    Ok(0)
 }

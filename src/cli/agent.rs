@@ -35,6 +35,15 @@ pub struct AgentArgs {
     pub credentials: Option<PathBuf>,
 }
 
+/// What the service answered about the request itself. A command may print
+/// any of it: [`AgentService::post`] keeps the client's secret out of both.
+pub(super) enum Answer {
+    /// It did what was asked. The body is exactly what it sent.
+    Done(StatusCode, Value),
+    /// It refused.
+    Refused(StatusCode, ServiceError),
+}
+
 /// The body of an answer that is an error.
 #[derive(Default, Deserialize)]
 pub(super) struct ServiceError {
@@ -105,10 +114,15 @@ impl AgentService {
         Ok(AgentService { http, base, name: credential.name.clone(), secret })
     }
 
-    /// Sends `body` to the agent endpoint at `path`, and returns the status
-    /// and JSON body of an answer that is about the request itself. Refused
-    /// credentials, a server error, a redirect and no answer stop the command.
-    pub async fn post(&self, path: &str, body: String) -> Result<(StatusCode, Value), Stop> {
+    /// Sends `body` to the agent endpoint at `path`, and returns an answer that
+    /// is about the request itself. Refused credentials, a server error, a
+    /// redirect and no answer stop the command.
+    ///
+    /// The service may repeat the client's secret. In an error it is replaced.
+    /// A successful answer is never changed, because a changed id, URL or token
+    /// is wrong and does not look it: one that holds the secret stops the
+    /// command, and nothing of it is shown.
+    pub async fn post(&self, path: &str, body: String) -> Result<Answer, Stop> {
         // A user name and password in the URL would be sent as credentials of their own, beside the client's.
         let mut url = without_userinfo(&self.base);
         let prefix = url.path().trim_end_matches('/').to_owned();
@@ -141,28 +155,47 @@ impl AgentService {
             return Err(Stop(3));
         }
         let body = response.bytes().await.map_err(|error| unreachable("could not read the answer from", error))?;
-        // The commands print what the service says, so nothing of an answer is used before the secret is taken out of it.
-        let mut body = serde_json::from_slice(&body).unwrap_or(Value::Null);
-        self.redact(&mut body);
-        if status.is_server_error() {
-            let said = serde_json::from_value::<ServiceError>(body).ok().and_then(|error| error.message).unwrap_or_default();
-            eprintln!("error: the service at {shown} answered {status}{}{said}", if said.is_empty() { "" } else { ": " });
-            return Err(Stop(3));
+        if status.is_success() {
+            let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            if self.is_in(&body) {
+                eprintln!(
+                    "error: the request may have been stored, but the service's answer holds this client's secret, so it cannot be shown: \
+                     ask the operator whether the request is there before you send it again"
+                );
+                return Err(Stop(3));
+            }
+            return Ok(Answer::Done(status, body));
         }
-        Ok((status, body))
+        let ServiceError { code, message, field } = serde_json::from_slice(&body).unwrap_or_default();
+        let [code, message, field] = [code, message, field].map(|text| text.map(|text| self.redacted(&text)));
+        if status.is_client_error() {
+            return Ok(Answer::Refused(status, ServiceError { code, message, field }));
+        }
+        eprintln!("error: the service at {shown} answered {status}{}", message.map(|message| format!(": {message}")).unwrap_or_default());
+        Err(Stop(3))
     }
 
-    /// Replaces the client's secret, as it is and as it is sent, wherever a
-    /// text in `value` holds it.
-    fn redact(&self, value: &mut Value) {
+    /// The client's secret in the forms the service receives: as it is, and
+    /// within the Basic credentials.
+    fn secrets(&self) -> [String; 2] {
+        let secret = self.secret.expose();
+        [secret.to_owned(), STANDARD_NO_PAD.encode(format!("{}:{secret}", self.name))]
+    }
+
+    /// `text` with the client's secret replaced wherever it holds it.
+    fn redacted(&self, text: &str) -> String {
+        self.secrets().iter().fold(text.to_owned(), |text, secret| text.replace(secret, REDACTED))
+    }
+
+    /// Whether any text in `value`, or any name in it, holds the client's
+    /// secret.
+    fn is_in(&self, value: &Value) -> bool {
+        let holds = |text: &str| self.secrets().iter().any(|secret| text.contains(secret));
         match value {
-            Value::String(text) => {
-                let sent = STANDARD_NO_PAD.encode(format!("{}:{}", self.name, self.secret.expose()));
-                *text = text.replace(self.secret.expose(), REDACTED).replace(&sent, REDACTED);
-            }
-            Value::Array(items) => items.iter_mut().for_each(|item| self.redact(item)),
-            Value::Object(fields) => fields.values_mut().for_each(|field| self.redact(field)),
-            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+            Value::String(text) => holds(text),
+            Value::Array(items) => items.iter().any(|item| self.is_in(item)),
+            Value::Object(fields) => fields.iter().any(|(name, field)| holds(name) || self.is_in(field)),
+            Value::Null | Value::Bool(_) | Value::Number(_) => false,
         }
     }
 }
