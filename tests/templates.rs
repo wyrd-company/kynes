@@ -776,3 +776,63 @@ async fn a_template_proposal_cannot_present_a_voucher_or_leave_half_an_approval(
     assert_refused(&without_pickup, NOT_FOUND, "not-found");
     assert!(!harness.database_text().contains(&pickup.secret));
 }
+
+#[tokio::test]
+async fn concurrent_decisions_check_pending_inside_the_template_approval_transaction() {
+    use kynes::server::store::DenyOutcome;
+    use kynes::server::store::templates::{RevisionRecord, TemplateApproval, TemplateDestination, TemplateRecord};
+
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    let bob = harness.sign_in("bob").await;
+    let store = harness.service.store();
+    let at = harness.now().unix_timestamp();
+
+    // Both HTTP handlers can have read the same pending request before either calls
+    // the store. Exercise that boundary using disjoint names, so neither a revision
+    // conflict nor a unique name can mask a second successful decision.
+    let pickup = harness.submit_to_collect(&with(&proposal(&release()), "name", json!("racing"))).await;
+    let id = pickup.id();
+    let destination = |id_byte: &str, name: &str, author: &str, request_id: &str| {
+        TemplateDestination::New(TemplateRecord {
+            id: id_byte.repeat(32),
+            owner: None,
+            name: name.to_owned(),
+            current: RevisionRecord {
+                number: 1,
+                content: release().to_string(),
+                author: author.to_owned(),
+                created: at,
+                request_id: Some(request_id.to_owned()),
+            },
+        })
+    };
+    let (first, second) = tokio::join!(
+        store.approve_template(&id, "alice", at, destination("a", "first", "alice", &id)),
+        store.approve_template(&id, "bob", at, destination("b", "second", "bob", &id)),
+    );
+    let (winner, loser) = match (first.unwrap(), second.unwrap()) {
+        (TemplateApproval::Approved { template, .. }, TemplateApproval::AlreadyDecided { .. }) => (template.name, "second"),
+        (TemplateApproval::AlreadyDecided { .. }, TemplateApproval::Approved { template, .. }) => (template.name, "first"),
+        _ => panic!("exactly one concurrent approval must create a template"),
+    };
+    assert_eq!(harness.listed(&alice).await, [winner.as_str()]);
+    assert_ne!(winner, loser);
+    assert_eq!(harness.collect(&pickup, 0).await.body["template"]["name"], winner);
+
+    let pickup = harness.submit_to_collect(&with(&proposal(&release()), "name", json!("approve-or-deny"))).await;
+    let id = pickup.id();
+    let (denial, approval) =
+        tokio::join!(store.deny_request(&id, "alice", at), store.approve_template(&id, "bob", at, destination("c", "third", "bob", &id)),);
+    let collected = harness.collect(&pickup, 0).await.body;
+    match (denial.unwrap(), approval.unwrap()) {
+        (DenyOutcome::Denied(_), TemplateApproval::AlreadyDecided { .. }) => {
+            assert_eq!(collected, json!({ "status": "denied" }));
+            assert!(!harness.listed(&bob).await.contains(&"third".to_owned()));
+        }
+        (DenyOutcome::AlreadyDecided { .. }, TemplateApproval::Approved { .. }) => {
+            assert_eq!(collected["template"]["name"], "third");
+        }
+        _ => panic!("exactly one of approval and denial must decide the request"),
+    }
+}
