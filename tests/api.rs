@@ -1849,6 +1849,28 @@ async fn a_request_whose_signing_failed_is_pending_again_for_everyone_who_waits(
     assert_eq!(harness.approve(&pickup, &alice, &proposed).await.status, StatusCode::CREATED);
 }
 
+/// Nothing was signed, but the claim cannot be undone while the database refuses to: the request is closed until the next start, never signed in the meantime, and interrupted then.
+#[tokio::test]
+async fn a_claim_that_cannot_be_undone_is_interrupted_at_the_next_start() {
+    let custody = Arc::new(FailOnceCustody { inner: Memory::new(), fail_next: AtomicBool::new(true), sign_calls: AtomicUsize::new(0) });
+    let harness = Harness::with_custody(tempfile::tempdir().unwrap(), custody.clone());
+    let alice = harness.operator_with_keypair("alice").await;
+    let proposed = release_night("2026-12-17T08:00:00Z");
+    let pickup = harness.submit_to_collect(&proposed).await;
+    let database = harness.state_dir.path().join(FILE_NAME);
+    let refuse =
+        "CREATE TRIGGER fail_undo BEFORE UPDATE ON requests WHEN NEW.status = 'pending' BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+    rusqlite::Connection::open(&database).unwrap().execute_batch(refuse).unwrap();
+    assert_eq!(harness.approve(&pickup, &alice, &proposed).await.code(), "custody-unavailable");
+    assert_eq!(harness.collect(&pickup, 0).await.body, json!({ "status": "pending" }));
+    assert_eq!(harness.approve(&pickup, &alice, &proposed).await.code(), "request-already-decided");
+    rusqlite::Connection::open(&database).unwrap().execute_batch("DROP TRIGGER fail_undo;").unwrap();
+
+    let harness = Harness::with_custody(harness.stop(), custody.clone());
+    assert_eq!(harness.collect(&pickup, 0).await.body, json!({ "status": "interrupted" }));
+    assert_eq!(custody.sign_calls.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn a_token_not_stored_when_the_service_stops_leaves_its_request_interrupted() {
     let custody = Arc::new(FailOnceCustody { inner: Memory::new(), fail_next: AtomicBool::new(false), sign_calls: AtomicUsize::new(0) });
