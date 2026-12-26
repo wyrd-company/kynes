@@ -132,7 +132,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      code:
+                        const: pickup-hash-in-use
         "415":
           $ref: "#/components/responses/NotJson"
         "422":
@@ -182,7 +186,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      code:
+                        const: not-found
         "415":
           $ref: "#/components/responses/NotJson"
         "422":
@@ -689,13 +697,21 @@ components:
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  code:
+                    const: bad-request
     SignedOut:
       description: "`signed-out`: there is no valid session."
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  code:
+                    const: signed-out
     ClientUnauthorized:
       description: "`client-unauthorized`: the credentials are missing, name no client, or hold the wrong secret."
       headers:
@@ -706,31 +722,51 @@ components:
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  code:
+                    const: client-unauthorized
     CrossOrigin:
       description: "`cross-origin`: the `Origin` header is missing or is not the service's own origin."
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  code:
+                    const: cross-origin
     NotFound:
       description: "`not-found`: there is no such operator, token or request, or it is another operator's."
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  code:
+                    const: not-found
     NotJson:
       description: "`not-json`: the `Content-Type` is not `application/json`."
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  code:
+                    const: not-json
     Invalid:
       description: "`invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `expires-at`, and `message` says why."
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  code:
+                    const: invalid-request
     Unavailable:
       description: "`custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes."
       content:

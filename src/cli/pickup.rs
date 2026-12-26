@@ -23,7 +23,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 
-use super::agent::{AgentArgs, AgentService, Answer, Refusals, ServiceError};
+use super::agent::{AgentArgs, AgentService, Answer};
+use super::answers::{Pickup, Receipt, ServiceError, Status};
 use super::config::RecordedServiceModes;
 use super::holder::{self, Stop, usage};
 use crate::config::secret::SecretString;
@@ -42,15 +43,6 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(15);
 /// How long the service is asked to hold a pickup open for a decision, which
 /// is the longest it does.
 const HOLD: Duration = Duration::from_secs(30);
-
-/// With what the service refuses a submission. Nothing else ends a request,
-/// because its directory is removed then.
-pub const SUBMISSION_REFUSALS: Refusals = &[(400, "bad-request"), (409, "pickup-hash-in-use"), (415, "not-json"), (422, "invalid-request")];
-
-/// With what the service refuses a pickup.
-pub const PICKUP_REFUSALS: Refusals = &[(400, "bad-request"), (404, NOT_FOUND), (415, "not-json"), (422, "invalid-request")];
-
-const NOT_FOUND: &str = "not-found";
 
 /// Whether a command waits for the decision, and for how long.
 #[derive(Debug, Args)]
@@ -115,49 +107,6 @@ impl std::fmt::Display for RequestId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
-}
-
-/// Where a request stands, as the service says it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum Status {
-    Pending,
-    Approved,
-    Denied,
-    Interrupted,
-    Expired,
-    Revoked,
-}
-
-impl Status {
-    /// Why there is no token and never will be, or `None` when there is one or
-    /// may be one later.
-    fn why_no_token(self) -> Option<&'static str> {
-        match self {
-            Status::Pending | Status::Approved => None,
-            Status::Denied => Some("an operator denied the request, so there is no token"),
-            Status::Interrupted => Some("the service stopped while it was signing the token, so there is none: submit a new request"),
-            Status::Expired => Some("the token has expired: submit a new request if it is still needed"),
-            Status::Revoked => Some("the operator revoked the token"),
-        }
-    }
-}
-
-/// What the service answers to a submission it has stored.
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-struct Receipt {
-    id: RequestId,
-    status: Status,
-    created_at: String,
-    review_url: String,
-}
-
-/// What the service answers to a pickup.
-#[derive(Deserialize)]
-struct Pickup {
-    status: Status,
-    token: Option<String>,
 }
 
 /// What a command knows about its request, as `--json` prints it. The creation
@@ -481,8 +430,7 @@ impl Follow {
     /// Sends the saved submission until the service answers whether it is
     /// stored. The same body never makes a second request.
     async fn send(&self, service: &AgentService, saved: &Saved, body: String) -> Result<Outcome, Stop> {
-        let whole = |receipt: &Receipt| receipt.id == saved.id;
-        let attempt = async |_| service.post("requests", body.clone(), Duration::ZERO, whole, SUBMISSION_REFUSALS).await;
+        let attempt = async |_| service.call::<Receipt>(&saved.id, body.clone(), Duration::ZERO).await;
         let answer = self.answered(attempt, |receipt: Receipt| {
             saved.submitted(&receipt);
             Outcome {
@@ -514,7 +462,6 @@ impl Follow {
     /// Collects the result of `known`, once or, when the command waits, as
     /// soon as the request is decided.
     async fn pick_up(&self, service: &AgentService, saved: &Saved, pickup_secret: &SecretString, known: Outcome) -> Result<u8, Stop> {
-        let path = format!("requests/{}/pickup", saved.id);
         let mut hold = Duration::ZERO;
         loop {
             let asked = Instant::now();
@@ -523,15 +470,7 @@ impl Follow {
                 // The first time, and after no answer, it is not held open, so that it says at once whether the service answers.
                 let hold = if again { Duration::ZERO } else { hold };
                 let body = json!({ "pickup-secret": pickup_secret.expose(), "wait-seconds": hold.as_secs() }).to_string();
-                service
-                    .post(
-                        &path,
-                        body,
-                        hold,
-                        |pickup: &Pickup| (pickup.status == Status::Approved) == pickup.token.is_some(),
-                        PICKUP_REFUSALS,
-                    )
-                    .await
+                service.call::<Pickup>(&saved.id, body, hold).await
             };
             let answer = self.answered(attempt, |pickup| {
                 token = pickup.token;
@@ -539,7 +478,7 @@ impl Follow {
             });
             let outcome = answer.await?.map_err(|ServiceError { code, message, .. }| {
                 eprintln!("error: the service at {} does not hand over the result of the request {}: {message}", service.url(), saved.id);
-                if code == NOT_FOUND {
+                if code == "not-found" {
                     eprintln!("It does not hold this request. It may be another service, or its database was replaced.");
                 }
                 eprintln!(

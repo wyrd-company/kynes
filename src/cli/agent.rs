@@ -14,12 +14,12 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use clap::Args;
 use reqwest::{StatusCode, Url};
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use super::answers::{self, Defined, ServiceError};
 use super::config::{ClientModes, FlagModes};
 use super::holder::{self, ClientArgs, Stop, usage};
+use super::pickup::RequestId;
 use crate::config::load_credentials;
 use crate::config::secret::{REDACTED, SecretString};
 use crate::config::vault::error_chain;
@@ -40,28 +40,17 @@ pub struct AgentArgs<M: FlagModes = ClientModes> {
 }
 
 /// What one request to the service came to. A command may print any of it:
-/// [`AgentService::post`] keeps the client's secrets out of it.
+/// [`AgentService::call`] keeps the client's secrets out of it.
 pub(super) enum Answer<T> {
     /// It did what was asked. This is exactly what it sent.
     Done(T),
-    /// It refused, with a status and a code that Kynes gives here.
+    /// It refused.
     Refused(ServiceError),
     /// It did not answer, for the reason given: nothing came, or a server
-    /// error, a redirect, or something Kynes does not send. A proxy in front
-    /// of a service that is restarting may answer 404 or an error of its own,
-    /// which says nothing about the request.
+    /// error, a redirect, or something that Kynes does not answer there. A
+    /// proxy in front of a service that is restarting may answer 404 or an
+    /// error of its own, which says nothing about the request.
     None(String),
-}
-
-/// The statuses and codes with which an endpoint of Kynes refuses a request.
-pub type Refusals = &'static [(u16, &'static str)];
-
-/// The body of an answer of Kynes that is an error.
-#[derive(Deserialize)]
-pub(super) struct ServiceError {
-    pub code: String,
-    pub message: String,
-    pub field: Option<String>,
 }
 
 /// The service's agent endpoints, and what this client calls them with.
@@ -141,27 +130,19 @@ impl AgentService {
         AgentService { pickup_secret: Some(pickup_secret), ..self }
     }
 
-    /// Sends `body` to the agent endpoint at `path`, which may hold the request
-    /// open for as long as `hold`, and returns its answer. A successful one
-    /// that `whole` does not accept is none that Kynes gives, and neither is a
-    /// refusal whose status and code are not in `refusals`. Refused credentials
+    /// Sends `body` to the endpoint that answers `T` about the request `id`,
+    /// which may hold it open for as long as `hold`, and returns the answer.
+    /// Only what the endpoint is defined to answer is one. Refused credentials
     /// stop the command.
     ///
     /// The service may repeat a secret. In an error it is replaced. A
     /// successful answer is never changed, because a changed id, URL or token
     /// is wrong and does not look it: one that holds a secret stops the
     /// command, and nothing of it is shown.
-    pub async fn post<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        body: String,
-        hold: Duration,
-        whole: impl Fn(&T) -> bool,
-        refusals: Refusals,
-    ) -> Result<Answer<T>, Stop> {
+    pub async fn call<T: Defined>(&self, id: &RequestId, body: String, hold: Duration) -> Result<Answer<T>, Stop> {
         let mut url = self.base.clone();
         let prefix = url.path().trim_end_matches('/').to_owned();
-        url.set_path(&format!("{prefix}/api/agent/{path}"));
+        url.set_path(&format!("{prefix}{}", T::ENDPOINT.1.replace("{id}", &id.to_string())));
         let shown = url.clone();
         let unreachable =
             |what: &str, error: reqwest::Error| Ok(Answer::None(format!("{what} {shown}: {}", error_chain(&error.without_url()))));
@@ -195,38 +176,29 @@ impl AgentService {
             Ok(body) => body,
             Err(error) => return unreachable("could not read the answer from", error),
         };
-        let not_kynes = |said: Option<String>| {
-            let said = said.map(|said| format!(". It said: {said}")).unwrap_or_default();
-            Ok(Answer::None(format!("{shown} answered {status}, but not as Kynes does: check that service-url leads to Kynes{said}")))
-        };
-        if status.is_success() {
-            let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            if self.is_in(&body) {
-                eprintln!(
-                    "error: the answer of the service at {shown} holds a secret of this client, so nothing of it can be shown: tell whoever \
-                     runs the service"
-                );
-                return Err(Stop(3));
-            }
-            return match serde_json::from_value(body) {
-                Ok(done) if whole(&done) => Ok(Answer::Done(done)),
-                _ => not_kynes(None),
-            };
+        let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        if status.is_success() && self.is_in(&body) {
+            eprintln!(
+                "error: the answer of the service at {shown} holds a secret of this client, so nothing of it can be shown: tell whoever \
+                 runs the service"
+            );
+            return Err(Stop(3));
         }
-        let error = serde_json::from_slice(&body).ok().map(|ServiceError { code, message, field }| ServiceError {
-            // Compared below, and shown only when it is one of Kynes's.
-            code,
-            message: self.redacted(&message),
-            field: field.map(|field| self.redacted(&field)),
-        });
+        let said = body["message"].as_str().map(|message| self.redacted(message));
         if status.is_server_error() {
-            let message = error.map(|error| format!(": {}", error.message)).unwrap_or_default();
-            return Ok(Answer::None(format!("the service at {shown} answered {status}{message}")));
+            let said = said.map(|said| format!(": {said}")).unwrap_or_default();
+            return Ok(Answer::None(format!("the service at {shown} answered {status}{said}")));
         }
-        match error {
-            Some(error) if refusals.contains(&(status.as_u16(), error.code.as_str())) => Ok(Answer::Refused(error)),
-            other => not_kynes(other.map(|error| error.message)),
-        }
+        Ok(match answers::read::<T>(id, status.as_u16(), body) {
+            Some(Ok(done)) => Answer::Done(done),
+            Some(Err(ServiceError { code, message, field })) => {
+                Answer::Refused(ServiceError { code, message: self.redacted(&message), field: field.map(|field| self.redacted(&field)) })
+            }
+            None => {
+                let said = said.map(|said| format!(". It said: {said}")).unwrap_or_default();
+                Answer::None(format!("{shown} answered {status}, but not as Kynes does: check that service-url leads to Kynes{said}"))
+            }
+        })
     }
 
     /// The secrets the service receives, in the forms it does: the client's as
