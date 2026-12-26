@@ -1013,11 +1013,14 @@ fn no_documented_command_gives_openbao_a_secret_as_an_argument() {
 fn the_documented_commands_that_create_a_secret_show_it_to_nobody() {
     use std::os::unix::fs::PermissionsExt;
     const SECRET: &str = "fixture-secret-of-at-least-thirty-two-characters";
-    // Each records its arguments. `openssl` makes the secret, `bao` keeps its standard input, and `ssh` runs its command as another machine
+    // Each records its arguments. `openssl` makes the secret, `bao` keeps its standard input or prints an AppRole's secret id, and `ssh` runs its command as another machine
     // would, with a home of its own.
     let programs = [
         ("openssl", format!("printf '%s\\n' '{SECRET}'")),
-        ("bao", "cat > \"$KEPT/$(ls \"$KEPT\" | wc -l)\"".to_owned()),
+        (
+            "bao",
+            format!("case \"$*\" in *=-) cat > \"$KEPT/$(ls \"$KEPT\" | wc -l)\" ;; *-field=secret_id*) printf '%s\\n' '{SECRET}' ;; esac"),
+        ),
         ("ssh", "HOME=\"$AGENT_HOME\" sh -c \"$2\"".to_owned()),
         ("sudo", "exit 0".to_owned()),
     ];
@@ -1025,7 +1028,7 @@ fn the_documented_commands_that_create_a_secret_show_it_to_nobody() {
     for page in pages() {
         let commands: Vec<String> = code_blocks(&page.body, "sh")
             .into_iter()
-            .filter(|block| ["openssl rand", "client-secret", "kynes-client-"].iter().any(|text| block.contains(text)))
+            .filter(|block| ["openssl rand", "client-secret", "kynes-client-", "secret-id"].iter().any(|text| block.contains(text)))
             .collect();
         if commands.is_empty() {
             continue;
@@ -1074,8 +1077,8 @@ fn the_documented_commands_that_create_a_secret_show_it_to_nobody() {
         }
         run.push((name, copies));
     }
-    // The cookie key and a client's secret in OpenBao; a client's secret in a file on each side.
-    assert_eq!(run, [("keep-keys-in-openbao".to_owned(), 2), ("run-the-service".to_owned(), 2)]);
+    // The cookie key and a client's secret in OpenBao, and the secret id that reads them; a client's secret in a file on each side.
+    assert_eq!(run, [("keep-keys-in-openbao".to_owned(), 3), ("run-the-service".to_owned(), 2)]);
 }
 
 #[test]

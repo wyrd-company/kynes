@@ -97,7 +97,8 @@ The service signs in to OpenBao again for each signature, for each request with 
 bao auth enable approle
 bao write auth/approle/role/kynes token_policies=kynes token_ttl=1m token_max_ttl=5m
 bao read -field=role_id auth/approle/role/kynes/role-id
-bao write -f -field=secret_id auth/approle/role/kynes/secret-id > kynes-openbao-secret-id
+(umask 077 && bao write -f -field=secret_id auth/approle/role/kynes/secret-id > kynes-openbao-secret-id)
+sudo chown 65532:65532 kynes-openbao-secret-id
 ```
 
 ```yaml
@@ -110,7 +111,7 @@ vault:
       file: /run/secrets/kynes-openbao-secret-id
 ```
 
-Replace `<role-id>` with the role id the third command printed, and mount the secret id file into the container at the path the configuration names.
+Replace `<role-id>` with the role id the third command printed, and mount the secret id file into the container at the path the configuration names. Whoever reads that file can read every secret the policy allows, so only the user the container runs as, 65532, can read it.
 
 **An OpenBao agent socket**, when an agent beside the service authenticates for it and adds its token to each request:
 
