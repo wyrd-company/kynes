@@ -183,7 +183,7 @@ export class ApiError extends Error {
   }
 }
 
-/** Status 0: the request did not reach the service. */
+/** Status 0: the browser received no response. */
 export const UNREACHABLE = 0;
 
 /**
@@ -210,9 +210,15 @@ export function checkBeforeEachChange(check: () => Promise<string | null>, chang
   operatorChanged = changed;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+interface RequestOptions {
+  signal?: AbortSignal;
+  /** Runs after the session check, immediately before the browser sends the request. */
+  onSend?: () => void;
+}
+
+async function request<T>(method: string, path: string, body?: unknown, options?: RequestOptions): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
-  const init: RequestInit = { method, credentials: "same-origin", headers };
+  const init: RequestInit = { method, credentials: "same-origin", headers, signal: options?.signal };
   if (method !== "GET") {
     // Signing out has to work whoever is signed in.
     const operator = path.startsWith("/api/") ? await beforeChange() : null;
@@ -223,6 +229,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
   let response: Response;
   try {
+    options?.signal?.throwIfAborted();
+    options?.onSend?.();
     response = await fetch(path, init);
   } catch {
     throw new ApiError(UNREACHABLE, "unreachable", "Kynes could not be reached.");
@@ -249,6 +257,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 export const api = {
   me: () => request<Me>("GET", "/api/me"),
+  checkSession: (signal: AbortSignal) => request<Me>("GET", "/api/me", undefined, { signal }),
   createKeypair: () => request<Operator>("POST", "/api/key"),
   tokens: (state: "live" | "all") =>
     request<{ tokens: TokenEntry[] }>("GET", `/api/tokens?state=${state}`).then((answer) => answer.tokens),
@@ -276,11 +285,18 @@ export const api = {
     request<Template>("POST", `/api/templates/${encodeURIComponent(id)}/revisions`, { replaces, ...terms }),
   vouchers: (state: "live" | "all") =>
     request<{ vouchers: VoucherEntry[] }>("GET", `/api/vouchers?state=${state}`).then((answer) => answer.vouchers),
-  voucher: (id: string) => request<VoucherEntry>("GET", `/api/vouchers/${encodeURIComponent(id)}`),
+  voucher: (id: string, signal?: AbortSignal) =>
+    request<VoucherEntry>("GET", `/api/vouchers/${encodeURIComponent(id)}`, undefined, { signal }),
   previewVoucher: (body: VoucherTerms) => request<{ datalog: string }>("POST", "/api/vouchers/preview", body),
-  createVoucher: (body: VoucherTerms) => request<CreatedVoucher>("POST", "/api/vouchers", body),
-  cancelVoucher: (id: string, revokeTokens: boolean) =>
-    request<VoucherEntry>("POST", `/api/vouchers/${encodeURIComponent(id)}/cancel`, { "revoke-tokens": revokeTokens }),
+  createVoucher: (body: VoucherTerms, options: RequestOptions) =>
+    request<CreatedVoucher>("POST", "/api/vouchers", body, options),
+  cancelVoucher: (id: string, revokeTokens: boolean, options: RequestOptions) =>
+    request<VoucherEntry>(
+      "POST",
+      `/api/vouchers/${encodeURIComponent(id)}/cancel`,
+      { "revoke-tokens": revokeTokens },
+      options,
+    ),
   grantNames: () => request<{ names: string[] }>("GET", "/api/grant-names").then((answer) => answer.names),
   setGrantNames: (names: string[]) =>
     request<{ names: string[] }>("PUT", "/api/grant-names", { names }).then((answer) => answer.names),

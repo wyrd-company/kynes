@@ -1,9 +1,10 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CircleAlertIcon, EyeIcon } from "lucide-react";
-import { type FocusEvent, type FormEvent, useEffect, useRef, useState } from "react";
+import { type FocusEvent, type FormEvent, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { BackLink } from "@/components/back-link";
+import { toast } from "sonner";
+import { BackLink, FormBackButton } from "@/components/back-link";
 import { CopyButton } from "@/components/copy-button";
 import { Field } from "@/components/field";
 import { LoadedNow } from "@/components/loaded-now";
@@ -19,11 +20,13 @@ import { Input } from "@/components/ui/input";
 import { VisibleText } from "@/components/visible-text";
 import { VoucherLimitsSummary } from "@/components/voucher-contents";
 import { ApiError, api, type CreatedVoucher, describeError, type Template, type VoucherTerms } from "@/lib/api";
-import { meQuery, templateQuery, useMe } from "@/lib/queries";
+import { meQuery, templateQuery, useMe, vouchersQuery } from "@/lib/queries";
 import { sessionEnded } from "@/lib/session";
 import { useStillHere } from "@/lib/still-here";
 import { lifetimeText, type TemplateForm } from "@/lib/template-form";
+import { formatDateTime } from "@/lib/time";
 import {
+  matchesVoucher,
   toVoucher,
   type VoucherForm,
   voucherErrorKey,
@@ -65,12 +68,14 @@ function NewVoucher({ template }: { template?: Template }) {
   const [picked, setPicked] = useState(() => (template ? { template, before: voucherForm(), filled: form } : null));
   const [pickerError, setPickerError] = useState<string>();
   const [preview, setPreview] = useState<Preview | null>(null);
+  const labelControl = useRef<HTMLInputElement>(null);
   const previewHeading = useRef<HTMLHeadingElement>(null);
   const [pending, setPending] = useState<"preview" | "create" | null>(null);
   const inFlight = useRef(false);
   const [createError, setCreateError] = useState<string>();
   const [refused, setRefused] = useState(false);
-  const [uncertain, setUncertain] = useState(false);
+  const [uncertain, setUncertain] = useState<VoucherTerms>();
+  const outcome = useRef<HTMLDivElement>(null);
   const [created, setCreated] = useState<CreatedVoucher | null>(null);
   const [lostText, setLostText] = useState(false);
   const documentVisit = useRef(0);
@@ -93,6 +98,10 @@ function NewVoucher({ template }: { template?: Template }) {
     "maxTokens",
     "form",
   ];
+
+  useEffect(() => {
+    if (uncertain || createError) outcome.current?.focus();
+  }, [uncertain, createError]);
 
   useEffect(() => {
     if (preview) previewHeading.current?.focus();
@@ -128,7 +137,7 @@ function NewVoucher({ template }: { template?: Template }) {
 
   async function previewVoucher(event: FormEvent) {
     event.preventDefault();
-    if (inFlight.current || uncertain) return;
+    if (inFlight.current) return;
     if (show(voucherErrors(form, new Date()), order)) return;
     const terms = toVoucher(form);
     inFlight.current = true;
@@ -155,17 +164,38 @@ function NewVoucher({ template }: { template?: Template }) {
     creating.current = true;
     const visit = documentVisit.current;
     setPending("create");
-    let changeAnswered = false;
+    setCreateError(undefined);
+    let sent = false;
     try {
-      const result = await api.createVoucher(current.terms);
-      changeAnswered = true;
+      const result = await api.createVoucher(current.terms, {
+        onSend: () => {
+          sent = true;
+        },
+      });
       void queryClient.invalidateQueries({ queryKey: ["vouchers"] });
-      if (!here.current || visit !== documentVisit.current) return;
-      // An answer can come back after another tab has replaced the session.
-      const active = await queryClient.fetchQuery({ ...meQuery, staleTime: 0, retry: false });
-      if (!here.current || visit !== documentVisit.current || active.operator !== operator) return;
+      if (visit !== documentVisit.current) return;
+      // Only an identified replacement operator can take away a successful answer.
+      // This short read is outside the session query's error handler.
+      const active = await api.checkSession(AbortSignal.timeout(2_000)).catch(() => undefined);
+      if (visit !== documentVisit.current) return;
+      if (typeof active?.operator === "string" && active.operator !== operator) {
+        queryClient.setQueryData(meQuery.queryKey, active);
+        return;
+      }
+      if (queryClient.getQueryData(meQuery.queryKey)?.operator !== operator) return;
       if (!result?.voucher?.id || !/^kynes-voucher\.[A-Za-z0-9_-]{43}$/.test(result.text)) {
-        setUncertain(true);
+        if (here.current) setUncertain(current.terms);
+        return;
+      }
+      if (!here.current) {
+        toast.warning("The voucher you left is live and its text is gone.", {
+          duration: Infinity,
+          description: (
+            <Link className="underline" to="/vouchers/$id" params={{ id: result.voucher.id }}>
+              View voucher
+            </Link>
+          ),
+        });
         return;
       }
       revealed.current = true;
@@ -173,12 +203,15 @@ function NewVoucher({ template }: { template?: Template }) {
     } catch (error) {
       if (!here.current || visit !== documentVisit.current) return;
       if (error instanceof ApiError && error.signedOut) return sessionEnded();
-      if (changeAnswered || !(error instanceof ApiError) || error.status === 0 || error.status >= 500) {
-        setUncertain(true);
+      if (!sent) {
+        setCreateError(
+          "Kynes could not check your session. The request was never sent and no voucher was created. Check your connection and try again.",
+        );
+      } else if (!(error instanceof ApiError) || error.status === 0 || error.status >= 500) {
+        setUncertain(current.terms);
       } else {
         setRefused(true);
-        setCreateError(describeError(error));
-        if (error.field) show({ [voucherErrorKey(error.field, form)]: describeError(error) }, order);
+        setCreateError(`${describeError(error)} Preview again before creating the voucher.`);
       }
     } finally {
       inFlight.current = false;
@@ -195,7 +228,8 @@ function NewVoucher({ template }: { template?: Template }) {
         <PageHeading title="Voucher text is gone" />
         <Section>
           <p className="max-w-prose">
-            You left the creation page. Find the voucher in the list and cancel it if you need a replacement.
+            You left the creation page. A voucher that was created stays live. Find it in the list and cancel it if you
+            need a replacement.
           </p>
           <Button asChild className="mt-4">
             <Link to="/vouchers" search={{ all: true }}>
@@ -208,9 +242,7 @@ function NewVoucher({ template }: { template?: Template }) {
   if (editingTemplate)
     return (
       <>
-        <Button variant="ghost" className="mb-4" onClick={() => setEditingTemplate(false)}>
-          Back to new voucher
-        </Button>
+        <FormBackButton onClick={() => setEditingTemplate(false)}>Back to new voucher</FormBackButton>
         <PageHeading title="Save as template" />
         <NewTemplateEditor
           initialForm={templateDraft.current}
@@ -228,8 +260,33 @@ function NewVoucher({ template }: { template?: Template }) {
     <>
       <BackLink to="/vouchers">Back to vouchers</BackLink>
       <PageHeading title="New voucher" />
+      {me.data && !me.data["has-keypair"] && (
+        <Alert variant="info" className="mb-6">
+          <AlertTitle>Create a keypair to issue vouchers</AlertTitle>
+          <AlertDescription className="max-w-prose">
+            <p>
+              You can fill in and preview this voucher now.{" "}
+              <Link to="/key" target="_blank" rel="noopener" className="underline underline-offset-4">
+                Create your keypair (opens in a new tab)
+              </Link>
+              , then come back to this form to create the voucher.
+            </p>
+          </AlertDescription>
+        </Alert>
+      )}
+      {uncertain && (
+        <UncertainCreation
+          focus={outcome}
+          terms={uncertain}
+          onContinue={() => {
+            setUncertain(undefined);
+            setPreview(null);
+            labelControl.current?.focus();
+          }}
+        />
+      )}
       <form noValidate onSubmit={previewVoucher}>
-        <fieldset disabled={pending !== null || uncertain} className="flex min-w-0 flex-col gap-6">
+        <fieldset disabled={pending !== null} className="flex min-w-0 flex-col gap-6">
           <TemplatePicker
             filledIn={picked}
             unchanged={picked?.filled === form}
@@ -237,7 +294,7 @@ function NewVoucher({ template }: { template?: Template }) {
             error={pickerError}
             onError={setPickerError}
             hint="It fills in the terms and any voucher limits from the current revision. You can change all of them."
-            disabled={pending !== null || uncertain}
+            disabled={pending !== null}
             onPick={(next) => {
               if (inFlight.current) return;
               const filled = voucherForm(next);
@@ -260,7 +317,10 @@ function NewVoucher({ template }: { template?: Template }) {
                 {(control) => (
                   <Input
                     {...control}
-                    ref={register("label")}
+                    ref={(element) => {
+                      register("label")(element);
+                      labelControl.current = element;
+                    }}
                     value={form.label}
                     autoComplete="off"
                     onChange={(event) => update({ label: event.target.value }, "label")}
@@ -272,6 +332,10 @@ function NewVoucher({ template }: { template?: Template }) {
             </div>
           </Section>
           <Section title="What each token grants">
+            <p className="mb-4 max-w-prose">
+              A holder can pass a delegable grant on when it delegates a token. Directives are rules in prose that bind
+              every holder.
+            </p>
             <OperatorChoice
               operator={operator}
               form={form}
@@ -405,21 +469,13 @@ function NewVoucher({ template }: { template?: Template }) {
               <VisibleText text={current.datalog.replace(/\n$/, "")} multiline />
             </pre>
             <p className="max-w-prose">
-              The voucher text is shown only after creation. Copy it before leaving this page.
+              Kynes shows the voucher text once. Stay here until you copy it. If you use a navigation link while
+              creation is under way, the voucher may be live and its text may be gone.
             </p>
-            {!me.data?.["has-keypair"] && (
-              <p>
-                Create{" "}
-                <Link to="/key" className="text-primary underline">
-                  your keypair
-                </Link>{" "}
-                before creating a voucher.
-              </p>
-            )}
             <div>
               <Button
                 onClick={() => void create()}
-                disabled={pending !== null || refused || uncertain || !me.data?.["has-keypair"]}
+                disabled={pending !== null || refused || Boolean(uncertain) || !me.data?.["has-keypair"]}
               >
                 <SteadyLabel
                   labels={["Create voucher", "Creating…"]}
@@ -427,31 +483,75 @@ function NewVoucher({ template }: { template?: Template }) {
                 />
               </Button>
             </div>
-            <div aria-live="polite" className="min-h-6">
-              {uncertain ? (
-                <div role="alert" className="grid justify-items-start gap-2">
-                  <p>
-                    Kynes did not return the voucher text. It may have created the voucher. Check your vouchers and
-                    cancel it if it is there before making another.
-                  </p>
-                  <Button asChild variant="outline">
-                    <Link to="/vouchers" search={{ all: true }}>
-                      See all vouchers
-                    </Link>
-                  </Button>
-                </div>
-              ) : (
-                createError && (
-                  <p role="alert" className="text-destructive">
-                    Voucher creation was refused. {createError} Preview again before creating it.
-                  </p>
-                )
-              )}
-            </div>
+            {createError && (
+              <Alert ref={outcome} variant="destructive" tabIndex={-1} className="max-w-prose">
+                <AlertTitle>Voucher creation did not complete</AlertTitle>
+                <AlertDescription>
+                  <p>{createError}</p>
+                </AlertDescription>
+              </Alert>
+            )}
           </div>
         </section>
       )}
     </>
+  );
+}
+
+function UncertainCreation({
+  focus,
+  terms,
+  onContinue,
+}: {
+  focus: RefObject<HTMLDivElement | null>;
+  terms: VoucherTerms;
+  onContinue: () => void;
+}) {
+  const vouchers = useQuery({ ...vouchersQuery("all"), staleTime: 0 });
+  const matches = vouchers.data?.filter((entry) => matchesVoucher(entry, terms)) ?? [];
+  return (
+    <Alert ref={focus} variant="warning" tabIndex={-1} className="mb-6 max-w-prose">
+      <CircleAlertIcon aria-hidden />
+      <AlertTitle>A voucher may have been created</AlertTitle>
+      <AlertDescription className="text-base">
+        <p>
+          Kynes did not return the voucher text. Check these possible matches before creating another. Open a match to
+          cancel it if you need a replacement.
+        </p>
+        {vouchers.isPending ? (
+          <p role="status">Looking up vouchers with these terms and limits…</p>
+        ) : vouchers.isError ? (
+          <p>The voucher list could not be read. {describeError(vouchers.error)}</p>
+        ) : matches.length ? (
+          <ul className="my-2 list-disc space-y-1 pl-5">
+            {matches.map((entry) => (
+              <li key={entry.id} className="wrap-anywhere">
+                <Link className="underline underline-offset-4" to="/vouchers/$id" params={{ id: entry.id }}>
+                  <VisibleText text={entry.label} />
+                </Link>
+                {" · "}
+                Created {formatDateTime(entry["created-at"])}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p>No voucher with these terms and limits was found.</p>
+        )}
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Button variant="outline" onClick={() => void vouchers.refetch()} disabled={vouchers.isFetching}>
+            Check again
+          </Button>
+          <Button asChild variant="outline">
+            <Link to="/vouchers" search={{ all: true }}>
+              See all vouchers
+            </Link>
+          </Button>
+          <Button variant="outline" onClick={onContinue}>
+            Return to form
+          </Button>
+        </div>
+      </AlertDescription>
+    </Alert>
   );
 }
 
@@ -463,10 +563,14 @@ function Created({ created }: { created: CreatedVoucher }) {
         <Alert variant="warning">
           <CircleAlertIcon aria-hidden />
           <AlertTitle>Copy the voucher before leaving</AlertTitle>
-          <AlertDescription>
+          <AlertDescription className="max-w-prose text-base">
             <p>
               Whoever has this text can use the voucher from any configured client. Share it only in a private handoff,
-              then clear it from your clipboard. Closing, reloading or going back removes the text from Kynes.
+              then clear it from your clipboard.
+            </p>
+            <p>
+              Leaving in any way removes the text, including View voucher, the navigation links, closing, reloading and
+              going back. The voucher stays live within its limits, and Kynes cannot show the text again.
             </p>
           </AlertDescription>
         </Alert>

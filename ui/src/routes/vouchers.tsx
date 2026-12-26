@@ -11,6 +11,7 @@ import { VisibleText } from "@/components/visible-text";
 import { VoucherStateBadge, voucherTime, voucherUses } from "@/components/voucher-contents";
 import { describeError } from "@/lib/api";
 import { vouchersQuery } from "@/lib/queries";
+import { formatDateTime } from "@/lib/time";
 
 export function VouchersView({ all, setAll }: { all: boolean; setAll: (next: boolean) => void }) {
   const vouchers = useQuery({ ...vouchersQuery(all ? "all" : "live"), refetchInterval: 15_000 });
@@ -65,8 +66,11 @@ export function VouchersView({ all, setAll }: { all: boolean; setAll: (next: boo
                 params={{ id: entry.id }}
                 className="hover:bg-accent focus-visible:outline-ring grid items-start gap-3 p-4 wrap-anywhere outline-offset-[-2px] focus-visible:outline-2 sm:grid-cols-[minmax(0,1fr)_12rem_15rem]"
               >
-                <span className="font-semibold">
-                  <VisibleText text={entry.label} />
+                <span>
+                  <span className="text-primary block font-semibold underline underline-offset-4">
+                    <VisibleText text={entry.label} />
+                  </span>
+                  <span className="block text-sm">Created {formatDateTime(entry["created-at"])}</span>
                 </span>
                 <span className="tabular-nums">{voucherUses(entry)}</span>
                 <span className="flex flex-wrap items-center gap-x-3 gap-y-1">

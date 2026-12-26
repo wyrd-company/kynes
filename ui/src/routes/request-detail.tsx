@@ -347,6 +347,7 @@ function DecidedRequest({
     enabled: entry.status === "approved" && Boolean(tokenId),
   });
   const decidedBy = entry["decided-by"] ?? operator;
+  const voucherId = entry["presented-voucher-id"];
 
   return (
     <>
@@ -371,8 +372,25 @@ function DecidedRequest({
                 <RequestClient client={entry.client} />
               </p>
               <p>
-                Submitted {formatDateTime(entry["created-at"])}. {decisionWord(entry.status)}
-                {entry["decided-by"] ? ` by ${entry["decided-by"]}` : ""}
+                Submitted {formatDateTime(entry["created-at"])}.{" "}
+                {voucherId ? (
+                  <>
+                    {entry.status === "denied" ? "Cancelling your " : "Your "}
+                    <Link
+                      to="/vouchers/$id"
+                      params={{ id: voucherId }}
+                      className="text-primary underline underline-offset-4"
+                    >
+                      voucher
+                    </Link>
+                    {entry.status === "denied" ? " denied this request" : " approved this request"}
+                  </>
+                ) : (
+                  <>
+                    {decisionWord(entry.status)}
+                    {entry["decided-by"] ? ` by ${entry["decided-by"]}` : ""}
+                  </>
+                )}
                 {entry["decided-at"] ? ` on ${formatDateTime(entry["decided-at"])}` : ""}.
               </p>
             </>
