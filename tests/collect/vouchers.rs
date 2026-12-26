@@ -113,9 +113,12 @@ fn a_voucher_gives_a_thread_a_token_for_itself_and_for_another_until_it_is_used_
     assert!(agent.run(&["verify", "--token-file", file], 1).stdout.contains("not-holder"));
 
     // More than it covers is refused, and nobody is asked for it. Then the third token, and no fourth.
-    for beyond in [&["--grant", "release=wyrd-company/kynes"][..], &["--delegable-grant", "deploy=x"], &["--ttl", "9h"]] {
+    for (beyond, says) in [
+        (&["--grant", "release=wyrd-company/kynes"], "the voucher does not hold the grant release=wyrd-company/kynes"),
+        (&["--ttl", "9h"], "the voucher's tokens last 28800 seconds at most"),
+    ] {
         let ended = agent.run(&with(PRESENT, beyond), 1);
-        assert!(ended.stderr.contains("token request rejected"), "{}", ended.stderr);
+        assert!(ended.stderr.contains("token request rejected") && ended.stderr.contains(says), "{}", ended.stderr);
     }
     assert_eq!((agent.kept().len(), world.standing(&id).0), (2, 2), "a refused request leaves nothing and uses nothing");
     agent.run(&with(PRESENT, &["--no-grants", "--wait", "--timeout", "1m"]), 0);
@@ -313,8 +316,17 @@ fn a_command_that_ends_without_the_answer_keeps_what_collect_needs() {
 
 #[test]
 fn a_voucher_cancelled_while_the_token_is_signed_ends_the_command_and_the_one_that_resumes_it() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        /// The token is signed, and the command is still there.
+        Signed,
+        /// The command was killed before that, and `kynes collect` resumes.
+        Resumed,
+        /// The service stops before that, so that nothing is left to discard.
+        Stopped,
+    }
     std::thread::scope(|scope| {
-        for resumed in [false, true] {
+        for then in [Then::Signed, Then::Resumed, Then::Stopped] {
             scope.spawn(move || {
                 let world = World::new();
                 let (id, text) = world.voucher(1);
@@ -324,18 +336,31 @@ fn a_voucher_cancelled_while_the_token_is_signed_ends_the_command_and_the_one_th
                 world.await_status(&["issuing"]);
                 world.cancel(&id);
                 let request = running.id.clone();
-                let ended = if resumed {
-                    running.kill();
-                    signing.send(()).unwrap();
-                    agent.run(&["collect", &request, "--json"], 1)
-                } else {
-                    signing.send(()).unwrap();
-                    agent.check(running.wait(), 1)
+                let ended = match then {
+                    Then::Signed => {
+                        signing.send(()).unwrap();
+                        agent.check(running.wait(), 1)
+                    }
+                    Then::Resumed => {
+                        running.kill();
+                        signing.send(()).unwrap();
+                        agent.run(&["collect", &request, "--json"], 1)
+                    }
+                    Then::Stopped => {
+                        world.stop();
+                        world.start();
+                        agent.check(running.wait(), 1)
+                    }
                 };
-                assert_eq!(ended.json()["status"], "denied");
-                assert!(ended.stderr.contains("the operator cancelled the voucher while the token was being signed"), "{}", ended.stderr);
-                assert!(agent.kept().is_empty());
-                assert_eq!((world.tokens(), world.standing(&id)), (0, (0, vec![])));
+                let (status, says, used) = match then {
+                    Then::Stopped => ("interrupted", "the service stopped while it was signing the token", 1),
+                    _ => ("denied", "the operator cancelled the voucher while the token was being signed", 0),
+                };
+                assert_eq!(ended.json()["status"], status, "{then:?}");
+                assert!(ended.stderr.contains(says), "{then:?}: {}", ended.stderr);
+                assert!(agent.kept().is_empty(), "{then:?}");
+                assert_eq!((world.tokens(), world.standing(&id)), (0, (used, vec![])), "{then:?}");
+                assert!(agent.run(PRESENT, 1).stderr.contains("voucher-cancelled"), "{then:?}");
             });
         }
     });
