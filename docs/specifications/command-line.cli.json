@@ -643,7 +643,7 @@
           }
         },
         {
-          "description": "Wait until the request is decided, then collect the token",
+          "description": "Wait until the request is decided, then collect the result",
           "flags": [
             "--wait"
           ],
@@ -800,6 +800,218 @@
     },
     {
       "examples": [
+        "kynes templates release --json > release.json",
+        "kynes request-template --file release.json --wait"
+      ],
+      "mode": "non-interactive",
+      "name": "request-template",
+      "options": [
+        {
+          "description": "The proposed template as one JSON object. Use - to read from standard input",
+          "flags": [
+            "--file"
+          ],
+          "kind": "option",
+          "name": "file",
+          "repeatable": false,
+          "required": true,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Scope for a new template. Defaults to team. Omit for a revision",
+          "flags": [
+            "--scope"
+          ],
+          "kind": "option",
+          "name": "scope",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "enum",
+            "values": [
+              "personal",
+              "team"
+            ]
+          }
+        },
+        {
+          "description": "Who says they are asking, written <kind>:<id>. Defaults to the detected identity",
+          "env-vars": [
+            "T3CODE_THREAD_ID",
+            "DAG_NAME",
+            "DAG_RUN_ID"
+          ],
+          "flags": [
+            "--as"
+          ],
+          "kind": "option",
+          "name": "as",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Wait until the request is decided, then collect the result",
+          "flags": [
+            "--wait"
+          ],
+          "kind": "flag",
+          "name": "wait",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait",
+          "flags": [
+            "--timeout"
+          ],
+          "kind": "option",
+          "name": "timeout",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "duration"
+          }
+        },
+        {
+          "description": "Print the outcome as one JSON object",
+          "flags": [
+            "--json"
+          ],
+          "kind": "flag",
+          "name": "json",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Read this configuration file in place of the default locations. Also KYNES_CONFIG",
+          "env-vars": [
+            "KYNES_CONFIG"
+          ],
+          "flags": [
+            "--config",
+            "-c"
+          ],
+          "kind": "option",
+          "name": "config",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Make no network call: use only pinned keys, and do not check revocation [client: KYNES_OFFLINE]",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--offline"
+          ],
+          "kind": "flag",
+          "name": "offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Sets `offline` to false",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--no-offline"
+          ],
+          "kind": "flag",
+          "name": "no-offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "The URL of the Kynes service that publishes operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
+          "env-vars": [
+            "KYNES_SERVICE_URL"
+          ],
+          "flags": [
+            "--service-url"
+          ],
+          "kind": "option",
+          "name": "service-url",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "url"
+          }
+        },
+        {
+          "description": "Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS",
+          "env-vars": [
+            "KYNES_CREDENTIALS"
+          ],
+          "flags": [
+            "--credentials"
+          ],
+          "kind": "option",
+          "name": "credentials",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Print help (see a summary with '-h')",
+          "flags": [
+            "--help",
+            "-h"
+          ],
+          "kind": "flag",
+          "name": "help",
+          "repeatable": false,
+          "required": false
+        }
+      ],
+      "output": {
+        "exit-codes": [
+          {
+            "code": 0,
+            "meaning": "The proposal is stored; with --wait, the approval result was collected."
+          },
+          {
+            "code": 1,
+            "meaning": "The service refused the proposal, an operator denied it, or the service no longer knows the request."
+          },
+          {
+            "code": 2,
+            "meaning": "The command line, template file, identity, credentials, configuration or state directory cannot be used."
+          },
+          {
+            "code": 3,
+            "meaning": "The service could not be reached or its answer could not be used. Once the request id is printed, kynes collect resumes."
+          },
+          {
+            "code": 5,
+            "meaning": "With --wait: --timeout ended the command before the approval result was collected; kynes collect resumes."
+          }
+        ],
+        "modes": [
+          {
+            "machine-readable": false,
+            "name": "text"
+          },
+          {
+            "machine-readable": true,
+            "name": "json"
+          }
+        ]
+      },
+      "summary": "Propose a new template or a revision of a team template for an operator to review"
+    },
+    {
+      "examples": [
         "kynes collect 0123456789abcdef0123456789abcdef --wait --timeout 10m",
         "kynes collect 0123456789abcdef0123456789abcdef --json"
       ],
@@ -807,7 +1019,7 @@
       "name": "collect",
       "options": [
         {
-          "description": "Wait until the request is decided, then collect the token",
+          "description": "Wait until the request is decided, then collect the result",
           "flags": [
             "--wait"
           ],
@@ -914,11 +1126,11 @@
         "exit-codes": [
           {
             "code": 0,
-            "meaning": "The token was collected; its file is named in the output."
+            "meaning": "The approved result was collected. For a token, its file is named in the output."
           },
           {
             "code": 1,
-            "meaning": "There is no token to collect: an operator denied the request or cancelled its voucher, the service stopped while it was signing the token, the token has expired or been revoked, or the service refused or does not know the request. Standard error says which."
+            "meaning": "There is no result to collect: an operator denied the request or cancelled its voucher, the service stopped while it was signing the token, the token has expired or been revoked, or the service refused or does not know the request. Standard error says which."
           },
           {
             "code": 2,
@@ -930,7 +1142,7 @@
           },
           {
             "code": 5,
-            "meaning": "The request is not decided yet, or --timeout ended the command before the token was collected; run the command again."
+            "meaning": "The request is not decided yet, or --timeout ended the command before the result was collected; run the command again."
           }
         ],
         "modes": [
@@ -954,7 +1166,7 @@
           }
         }
       ],
-      "summary": "Collect the token of a request that was submitted from this machine, as often as needed while it is live"
+      "summary": "Collect what was approved for a request submitted from this machine"
     },
     {
       "examples": [

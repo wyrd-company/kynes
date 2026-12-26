@@ -49,12 +49,31 @@ impl Bench {
             "operator-choice": { "delegable": true }, "grants": grants, "directives": [], "lifetime-seconds": 60,
         });
         let named = with(with(terms(Value::Null), "scope", json!("team")), "name", json!("named"));
-        assert_eq!(harness.post("/api/templates", &alice, named).await.status, StatusCode::CREATED);
+        let named = harness.post("/api/templates", &alice, named).await;
+        assert_eq!(named.status, StatusCode::CREATED);
+        let destination = |new: bool, id_field: &str, label: &str| {
+            let mut body = terms(json!({ "valid-for-seconds": 60, "max-tokens": 1 }));
+            body["label"] = json!(label);
+            if new {
+                body["name"] = json!("draft");
+                body["scope"] = json!("team");
+            } else {
+                body[id_field] = named.body["id"].clone();
+                body["replaces"] = json!(1);
+            }
+            body
+        };
+        let proposal = |new| {
+            let mut body = destination(new, "revises", "A proposal");
+            body["kind"] = json!("template");
+            body["requested-by"] = json!({ "kind": "other", "id": "proposer" });
+            body
+        };
         let row = |endpoint: &'static str, body: Value| {
             let id = if endpoint.contains("requests") { pending.id() } else { "0".repeat(32) };
             Row { endpoint, uri: endpoint.split_once(' ').unwrap().1.replace("{id}", &id), body }
         };
-        let rows = vec![
+        let mut rows = vec![
             row("POST /api/agent/requests", Pickup::new().submission(&token)),
             row("POST /api/agent/requests", with(Pickup::new().submission(&token), "template", json!("named"))),
             row("POST /api/agent/requests", presented),
@@ -74,6 +93,16 @@ impl Bench {
             row("POST /api/vouchers/{id}/cancel", json!({ "revoke-tokens": true })),
             row("PUT /api/grant-names", json!({ "names": ["merge"] })),
         ];
+        for new in [true, false] {
+            let body = proposal(new);
+            let pending = harness.submit_to_collect(&body).await;
+            rows.push(row("POST /api/agent/requests", Pickup::new().submission(&body)));
+            rows.push(Row {
+                endpoint: "POST /api/requests/{id}/approve",
+                uri: format!("/api/requests/{}/approve", pending.id()),
+                body: destination(new, "id", "An approval"),
+            });
+        }
         let endpoints: BTreeSet<String> = rows.iter().map(|row| row.endpoint.to_owned()).collect();
         assert_eq!(endpoints, harness.openapi.endpoints_with_a_body(), "a new endpoint needs a row here");
         Bench { harness, alice, rows }
