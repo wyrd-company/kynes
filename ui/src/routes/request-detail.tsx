@@ -25,14 +25,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { VisibleText } from "@/components/visible-text";
-import {
-  ApiError,
-  api,
-  describeError,
-  type TokenEntry,
-  type TokenRequest,
-  type TokenRequestEntry,
-} from "@/lib/api";
+import { ApiError, api, describeError, type TokenEntry, type TokenRequest, type TokenRequestEntry } from "@/lib/api";
 import { requestQuery, tokenQuery, tokensQuery, useMe } from "@/lib/queries";
 import { formatDateTime } from "@/lib/time";
 import { formFromRequest } from "@/lib/token-form";

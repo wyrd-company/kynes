@@ -12,6 +12,7 @@ use super::holder::{Stop, usage};
 use super::pickup::{self, RequestId, WaitArgs};
 use super::request::requested_by;
 use super::templates::team_templates;
+use super::voucher;
 use crate::identity::Identity;
 use crate::token;
 
@@ -58,10 +59,16 @@ async fn prepare(service: &AgentService, file: PathBuf, scope: Option<Scope>, au
             let _ = send.send(read(&file));
         })
         .map_err(|error| usage(format_args!("cannot start reading the template: {error}")))?;
-    let mut body = receive
+    let body = receive
         .await
         .map_err(|_| usage("could not read the template"))?
         .map_err(|error| usage(format_args!("could not read --file: {error}")))?;
+    if voucher::is_in(&body) {
+        return Err(usage("--file contains the text of a voucher, which whoever reads the proposal could use"));
+    }
+    let Value::Object(mut body) = body else {
+        return Err(usage("expected one JSON object in --file"));
+    };
     const TERMS: &[&str] = &["label", "operator-choice", "grants", "directives", "lifetime-seconds", "limits"];
     if let Some(field) = body.keys().find(|key| !TERMS.contains(&key.as_str()) && !matches!(key.as_str(), "id" | "name" | "revision")) {
         return Err(if field == "scope" {
@@ -110,7 +117,7 @@ async fn prepare(service: &AgentService, file: PathBuf, scope: Option<Scope>, au
     Ok(body)
 }
 
-fn read(file: &Path) -> Result<Map<String, Value>, Box<dyn std::error::Error + Send + Sync>> {
+fn read(file: &Path) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
     let mut bytes = Vec::new();
     if file == Path::new("-") {
         io::stdin().lock().take(65_537).read_to_end(&mut bytes)?;

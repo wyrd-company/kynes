@@ -121,7 +121,7 @@ paths:
       tags: [agent]
       summary: Submit a request for an operator to review, or for a voucher to approve.
       description: >-
-        Stores what an agent asks an operator to approve as pending, with the name of the client it came from. The `kind` says what it is, and a field that does not belong to that kind is refused. This release takes the kind `token` alone, and answers any other with 422 `invalid-request` for `kind`. A body larger than 64 KiB answers 400 `bad-request`, and more than 100 grants or 100 directives answer 422 `invalid-request`. The response holds the request's id, status, creation time and review URL, and nothing of its content. A token request may name a template instead of giving a label. Submission validates only what the agent supplied. A missing template answers 422 for `template`; a stored request keeps its source revision and the contribution of each field for the operator to review.
+        Stores what an agent asks an operator to approve as pending, with the name of the client it came from. The `kind` says what it is, and a field that does not belong to that kind is refused. Token requests ask for a token. Template requests propose a new template or a revision of a team template identified by id. A missing, deleted or personal revision target answers 422 for `revises`. A body larger than 64 KiB answers 400 `bad-request`, and more than 100 grants or 100 directives answer 422 `invalid-request`. The response holds the request's id, status, creation time and review URL, and nothing of its content. A token request may name a template instead of giving a label. Submission validates only what the agent supplied. A missing template answers 422 for `template`; a stored request keeps its source revision and the contribution of each field for the operator to review.
 
         The request's id is the first 32 characters of its `pickup-hash`. A submission whose id is stored already is recognised before its content is checked. The same body, byte for byte, answers 200 with the request as it is now, so a client that got no answer sends it again. While the token is being signed, that answer waits until the attempt has ended. A token that was signed and could not be stored is stored first, and answers 503 `token-not-stored` when that fails again. Any other body answers 409 `pickup-hash-in-use`.
 
@@ -164,7 +164,7 @@ paths:
                       code:
                         enum: [voucher-unknown, voucher-cancelled, voucher-used-up, voucher-expired]
         "409":
-          description: "`pickup-hash-in-use`: another request has this `pickup-hash`, or one that starts with the same 32 characters."
+          description: "`pickup-hash-in-use`: the hash was used with a different body. `template-changed`: the proposal's `replaces` is no longer current. `template-name-in-use`: the proposed team template name is already in use."
           content:
             application/json:
               schema:
@@ -172,7 +172,7 @@ paths:
                   - $ref: "#/components/schemas/Error"
                   - properties:
                       code:
-                        const: pickup-hash-in-use
+                        enum: [pickup-hash-in-use, template-changed, template-name-in-use]
         "415":
           $ref: "#/components/responses/NotJson"
         "422":
@@ -185,7 +185,7 @@ paths:
       tags: [agent]
       summary: Collect the result of a request with its pickup secret.
       description: >-
-        Returns the request's status and, when that is `approved`, the token. Collecting changes nothing, so it can be repeated for as long as the token is live. While the request is undecided, the response is held for up to `wait-seconds`. It comes at once when the request is decided, and early, as `pending`, when the service stops. A pickup that waited checks the client's credentials again before it answers. Whoever has the pickup secret can collect, from any configured client.
+        Returns the request's status and, when approved, the live token or the approved team template revision. An approval into a personal template gives only the status. Collecting changes nothing. A template result can be collected even after later revisions or deletion. While the request is undecided, the response is held for up to `wait-seconds`. It comes at once when the request is decided, and early, as `pending`, when the service stops. A pickup that waited checks the client's credentials again before it answers. Whoever has the pickup secret can collect, from any configured client.
       security:
         - client: []
       parameters:
@@ -203,7 +203,7 @@ paths:
               $ref: "#/components/schemas/Pickup"
       responses:
         "200":
-          description: Where the request stands, and the token when it is approved.
+          description: Where the request stands, with an approved token or team template revision when available.
           headers:
             Cache-Control:
               description: Always `no-store`.
@@ -585,18 +585,25 @@ paths:
     post:
       operationId: approveRequest
       tags: [session]
-      summary: Approve a pending token request and sign the resulting token.
-      description: Accepts the operator's reviewed (and optionally edited) token request, atomically claims the pending request so repeat or concurrent approvals cannot issue duplicate tokens, signs the token with the operator's private key, and returns both the decided request and the signed token. When the token was signed and could not be stored it answers 503 `token-not-stored`. The same approval sent again by the same operator then stores that token and signs nothing, even when the approved expiry has passed since.
+      summary: Approve a pending request and create its token or template revision.
+      description: Accepts the operator's reviewed (and optionally edited) token request, atomically claims the pending request so repeat or concurrent approvals cannot issue duplicate tokens, signs the token with the operator's private key, and returns both the decided request and the signed token. When the token was signed and could not be stored it answers 503 `token-not-stored`. The same approval sent again by the same operator then stores that token and signs nothing, even when the approved expiry has passed since. A template approval creates a new template or a revision of a template the operator can change. The decision and revision are stored together. A missing target or a conflict leaves the request pending.
       security:
         - session: []
       parameters:
         - $ref: "#/components/parameters/PageOperator"
         - $ref: "#/components/parameters/RequestId"
       requestBody:
-        $ref: "#/components/requestBodies/TokenRequest"
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/TokenRequest"
+                - $ref: "#/components/schemas/NewTemplate"
+                - $ref: "#/components/schemas/ApproveTemplateRevision"
       responses:
         "201":
-          description: The token request was approved and the signed token was stored.
+          description: The request was approved and the token or template revision was stored.
           content:
             application/json:
               schema:
@@ -610,7 +617,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: "`no-keypair` when the operator has no keypair yet, or `request-already-decided` when the request is no longer pending and this is not the same approval sent again for a token that could not be stored."
+          description: "`no-keypair` when a token needs a keypair. `request-already-decided` when the request is no longer pending except for retrying an unstored token. `template-name-in-use` for a name collision or `template-changed` for a stale revision."
           content:
             application/json:
               schema:
@@ -1686,7 +1693,71 @@ components:
               type: integer
               minimum: 1
       unevaluatedProperties: false
+    ApproveTemplateRevision:
+      description: The id and current revision of the operator's chosen template, with the whole content to save.
+      type: object
+      unevaluatedProperties: false
+      required: [id, replaces]
+      allOf:
+        - $ref: "#/components/schemas/Terms"
+      properties:
+        id:
+          $ref: "#/components/schemas/Template/properties/id"
+        replaces:
+          $ref: "#/components/schemas/NewTemplateRevision/properties/replaces"
+    TemplateProposal:
+      type: object
+      required: [requested-by]
+      allOf:
+        - $ref: "#/components/schemas/Terms"
+      properties:
+        requested-by:
+          $ref: "#/components/schemas/TokenRequest/properties/subject"
+      oneOf:
+        - required: [name]
+          properties:
+            name:
+              $ref: "#/components/schemas/TemplateName"
+            scope:
+              $ref: "#/components/schemas/TemplateScope"
+              default: team
+        - required: [revises, replaces]
+          properties:
+            revises:
+              $ref: "#/components/schemas/Template/properties/id"
+            replaces:
+              $ref: "#/components/schemas/NewTemplateRevision/properties/replaces"
+    SubmittedTemplate:
+      type: object
+      unevaluatedProperties: false
+      required: [kind, pickup-hash]
+      allOf:
+        - $ref: "#/components/schemas/TemplateProposal"
+      properties:
+        kind:
+          const: template
+        pickup-hash:
+          $ref: "#/components/schemas/SubmittedToken/properties/pickup-hash"
+    ProposedTemplate:
+      description: What the agent proposed. A revision proposal keeps the source name for review after deletion.
+      type: object
+      unevaluatedProperties: false
+      allOf:
+        - $ref: "#/components/schemas/TemplateProposal"
+      if:
+        required: [revises]
+      then:
+        required: [source-name]
+        properties:
+          source-name:
+            $ref: "#/components/schemas/TemplateName"
+      else:
+        required: [scope]
     SubmittedRequest:
+      oneOf:
+        - $ref: "#/components/schemas/SubmittedToken"
+        - $ref: "#/components/schemas/SubmittedTemplate"
+    SubmittedToken:
       description: What an agent submits. It is a token request with its `kind` and `pickup-hash`. With a template, the label is optional and the supplied fields follow the same rules.
       type: object
       additionalProperties: false
@@ -1730,7 +1801,7 @@ components:
         kind:
           const: token
         pickup-hash:
-          $ref: "#/components/schemas/SubmittedRequest/properties/pickup-hash"
+          $ref: "#/components/schemas/SubmittedToken/properties/pickup-hash"
         voucher:
           description: The voucher's text.
           $ref: "#/components/schemas/CreatedVoucher/properties/text"
@@ -1795,6 +1866,21 @@ components:
               $ref: "#/components/schemas/TokenEntry/properties/token"
         - type: object
           additionalProperties: false
+          required: [status, template]
+          properties:
+            status:
+              const: approved
+            template:
+              $ref: "#/components/schemas/AgentTemplate"
+        - type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status:
+              description: A template proposal was approved into a personal template.
+              const: approved
+        - type: object
+          additionalProperties: false
           required: [status]
           properties:
             status:
@@ -1854,7 +1940,7 @@ components:
           pattern: "^[0-9a-f]{32}$"
         kind:
           description: What the request asks for.
-          enum: [token]
+          enum: [token, template]
         status:
           description: Besides `pending`, `approved` and `denied`, a request is `issuing` when its operator or their voucher approved it and the signed token could not be stored yet, and `interrupted` when the service stopped while it was signing the token, which decides it without one.
           enum: [pending, issuing, approved, denied, interrupted]
@@ -1887,13 +1973,35 @@ components:
             - $ref: "#/components/schemas/VoucherEntry/properties/id"
             - type: "null"
         requested:
-          description: What was asked for. For a request that presented a voucher, this is the voucher's terms as the request narrowed them.
-          $ref: "#/components/schemas/ProposedToken"
+          description: What was submitted. A voucher request shows the terms as the request narrowed them.
         approved:
           description: What the operator approved, or null when they approved nothing. For a request that presented a voucher it is the same as what was asked for, or null when cancelling the voucher denied it.
-          oneOf:
-            - $ref: "#/components/schemas/TokenRequest"
-            - type: "null"
+      if:
+        properties:
+          kind:
+            const: template
+      then:
+        properties:
+          requested:
+            $ref: "#/components/schemas/ProposedTemplate"
+          approved:
+            oneOf:
+              - $ref: "#/components/schemas/Template"
+              - type: "null"
+          presented-voucher-id:
+            type: "null"
+          token-id:
+            type: "null"
+          status:
+            enum: [pending, approved, denied]
+      else:
+        properties:
+          requested:
+            $ref: "#/components/schemas/ProposedToken"
+          approved:
+            oneOf:
+              - $ref: "#/components/schemas/TokenRequest"
+              - type: "null"
     RequestList:
       type: object
       additionalProperties: false
@@ -1904,6 +2012,23 @@ components:
           items:
             $ref: "#/components/schemas/RequestEntry"
     ApprovedRequest:
+      oneOf:
+        - $ref: "#/components/schemas/ApprovedTokenRequest"
+        - $ref: "#/components/schemas/ApprovedTemplateRequest"
+    ApprovedTemplateRequest:
+      type: object
+      additionalProperties: false
+      required: [request, template]
+      properties:
+        request:
+          allOf:
+            - $ref: "#/components/schemas/RequestEntry"
+            - properties:
+                kind:
+                  const: template
+        template:
+          $ref: "#/components/schemas/Template"
+    ApprovedTokenRequest:
       type: object
       additionalProperties: false
       required: [request, token]

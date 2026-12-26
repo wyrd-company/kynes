@@ -120,7 +120,7 @@ Submit a token request to the Kynes service for an operator to review, and with 
 | `--directive` | string | Suggest a directive that binds every holder. May repeat. An error with a voucher, which states its own. |  |
 | `--ttl` | duration | Request a token that lasts this long, counted from when it is signed, such as 90m, 2h or 1d. With a voucher, no longer than its tokens last. Not with `--expires-at`. |  |
 | `--expires-at` | string | Request an expiry at this RFC 3339 timestamp, such as 2026-12-25T08:00:00Z. With a voucher, no later than its tokens expire. Not with `--ttl`. |  |
-| `--wait` |  | Wait until the request is decided, then collect the token. |  |
+| `--wait` |  | Wait until the request is decided, then collect the result. |  |
 | `--timeout` | duration | Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait. |  |
 | `--json` |  | Print the outcome as one JSON object. |  |
 | `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
@@ -154,9 +154,50 @@ KYNES_VOUCHER="$voucher" kynes request
 kynes request --voucher-file voucher.txt --as t3-thread:4f1c --grant merge=wyrd-company/kynes --ttl 2h
 ```
 
+## `kynes request-template`
+
+Propose a new template or a revision of a team template for an operator to review.
+
+### Options
+
+| Flag | Value | Description | Environment |
+|---|---|---|---|
+| `--file` | path | The proposed template as one JSON object. Use - to read from standard input. Required. |  |
+| `--scope` | one of `personal`, `team` | Scope for a new template. Defaults to team. Omit for a revision. |  |
+| `--as` | string | Who says they are asking, written &lt;kind&gt;:&lt;id&gt;. Defaults to the detected identity. | `T3CODE_THREAD_ID`, `DAG_NAME`, `DAG_RUN_ID` |
+| `--wait` |  | Wait until the request is decided, then collect the result. |  |
+| `--timeout` | duration | Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait. |  |
+| `--json` |  | Print the outcome as one JSON object. |  |
+| `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
+| `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
+| `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
+| `--service-url` | url | The URL of the Kynes service that publishes operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS. | `KYNES_CREDENTIALS` |
+
+### Output
+
+Text by default; json with `--json`.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | The proposal is stored; with --wait, the approval result was collected. |
+| `1` | The service refused the proposal, an operator denied it, or the service no longer knows the request. |
+| `2` | The command line, template file, identity, credentials, configuration or state directory cannot be used. |
+| `3` | The service could not be reached or its answer could not be used. Once the request id is printed, kynes collect resumes. |
+| `5` | With --wait: --timeout ended the command before the approval result was collected; kynes collect resumes. |
+
+### Examples
+
+```sh
+kynes templates release --json > release.json
+kynes request-template --file release.json --wait
+```
+
 ## `kynes collect`
 
-Collect the token of a request that was submitted from this machine, as often as needed while it is live.
+Collect what was approved for a request submitted from this machine.
 
 ### Arguments
 
@@ -168,7 +209,7 @@ Collect the token of a request that was submitted from this machine, as often as
 
 | Flag | Value | Description | Environment |
 |---|---|---|---|
-| `--wait` |  | Wait until the request is decided, then collect the token. |  |
+| `--wait` |  | Wait until the request is decided, then collect the result. |  |
 | `--timeout` | duration | Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait. |  |
 | `--json` |  | Print the outcome as one JSON object. |  |
 | `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
@@ -184,11 +225,11 @@ Text by default; json with `--json`.
 
 | Code | Meaning |
 |---|---|
-| `0` | The token was collected; its file is named in the output. |
-| `1` | There is no token to collect: an operator denied the request or cancelled its voucher, the service stopped while it was signing the token, the token has expired or been revoked, or the service refused or does not know the request. Standard error says which. |
+| `0` | The approved result was collected. For a token, its file is named in the output. |
+| `1` | There is no result to collect: an operator denied the request or cancelled its voucher, the service stopped while it was signing the token, the token has expired or been revoked, or the service refused or does not know the request. Standard error says which. |
 | `2` | The command line or the configuration is wrong, offline mode is in effect, the state directory does not hold the request or cannot be used, or the client's credentials are missing, cannot be read or were refused. |
 | `3` | The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown; run the command again. |
-| `5` | The request is not decided yet, or --timeout ended the command before the token was collected; run the command again. |
+| `5` | The request is not decided yet, or --timeout ended the command before the result was collected; run the command again. |
 
 ### Examples
 

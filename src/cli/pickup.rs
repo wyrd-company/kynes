@@ -337,7 +337,19 @@ pub(super) async fn submit(
     wait: &WaitArgs,
     json: bool,
 ) -> u8 {
-    submit_prepared(kind, agent, wait, json, async |_| content.await).await
+    match Follow::new(false, wait, json) {
+        Ok(follow) => {
+            follow
+                .to_the_end(async {
+                    let content = content.await?;
+                    check_voucher_text(&content)?;
+                    let service = AgentService::open(agent, None).await?;
+                    follow.submit(kind, content, service).await
+                })
+                .await
+        }
+        Err(Stop(code)) => code,
+    }
 }
 
 /// Prepares the submission within the command's deadline, using one authenticated service.
@@ -355,6 +367,7 @@ pub(super) async fn submit_prepared(
                     let prepared = async {
                         let service = AgentService::open(agent, None).await?;
                         let content = prepare(&service).await?;
+                        check_voucher_text(&content)?;
                         Ok((service, content))
                     };
                     let (service, content) = prepared.await.inspect_err(|Stop(code)| {
@@ -368,6 +381,16 @@ pub(super) async fn submit_prepared(
         }
         Err(Stop(code)) => code,
     }
+}
+
+fn check_voucher_text(content: &Map<String, Value>) -> Result<(), Stop> {
+    // No argument holds one, but the variables that name the subject may.
+    if let Some((field, _)) = content.iter().find(|(name, field)| *name != "voucher" && voucher::is_in(field)) {
+        return Err(usage(format_args!(
+            "the request's {field} would hold the text of a voucher, which whoever reads the request could use"
+        )));
+    }
+    Ok(())
 }
 
 /// `kynes collect`.
@@ -455,12 +478,6 @@ impl Follow {
 
     async fn submit(&self, kind: &str, mut content: Map<String, Value>, service: AgentService) -> Result<u8, Stop> {
         let template = kind == "template";
-        // No argument holds one, but the variables that name the subject may.
-        if let Some((field, _)) = content.iter().find(|(name, field)| *name != "voucher" && voucher::is_in(field)) {
-            return Err(usage(format_args!(
-                "the request's {field} would hold the text of a voucher, which whoever reads the request could use"
-            )));
-        }
         let (pickup_secret, pickup_hash, id) = new_pickup_secret()?;
         content.insert("kind".to_owned(), json!(kind));
         content.insert("pickup-hash".to_owned(), json!(pickup_hash));
@@ -491,7 +508,8 @@ impl Follow {
         let service = AgentService::open(&args.agent, Some(&url)).await?;
         let submission = saved.submission()?;
         let service = self.about(service, &pickup_secret, submission.as_deref());
-        let mut outcome = Outcome { id: args.id.clone(), status: Status::Pending, created_at: None, review_url: None, token_file: None, template: None };
+        let mut outcome =
+            Outcome { id: args.id.clone(), status: Status::Pending, created_at: None, review_url: None, token_file: None, template: None };
         if let Some(Submitted { receipt, presents_voucher }) = saved.receipt() {
             outcome.review_url = Some(receipt.review_url);
             self.presents_voucher.set(presents_voucher || self.presents_voucher.get());

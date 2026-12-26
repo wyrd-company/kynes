@@ -1513,6 +1513,7 @@ fn no_command_accepts_a_voucher_as_an_argument_and_none_repeats_one() {
         &["health", "--url", &url],
         &["collect", VOUCHER],
         &["templates", VOUCHER],
+        &["request-template", "--file", VOUCHER],
         &["request", "--template", VOUCHER],
         &["verify", VOUCHER],
         &["verify", "--token-file", VOUCHER],
@@ -1883,4 +1884,31 @@ fn invalid_template_files_are_refused_before_creating_request_state() {
         assert!(!client.dir.path().join(".local/state/kynes/requests").exists());
     }
     assert!(service.requests().is_empty());
+}
+
+#[test]
+fn a_template_file_with_voucher_text_is_refused_before_any_lookup_or_saved_request() {
+    let service = StandIn::start();
+    let client = Client::new(&service.url).credentials(&service.url, &literal());
+    let path = client.dir.path().join("proposal.json");
+    let args = ["request-template", "--file", path.to_str().unwrap(), "--as", SUBJECT];
+    for (field, value) in [
+        ("directives", json!([format!("Use {VOUCHER}, please")])),
+        ("grants", json!([{ "name": "merge", "value": VOUCHER }])),
+        ("limits", json!({ VOUCHER: 1 })),
+        (VOUCHER, json!(1)),
+    ] {
+        let mut body = json!({"id":"0123456789abcdef0123456789abcdef","revision":1,"name":"draft","label":"Draft"});
+        body[field] = value;
+        // The check runs on decoded JSON, including escaped text.
+        std::fs::write(&path, body.to_string().replace("kynes-voucher.", r"kynes-voucher\u002e")).unwrap();
+        let output = client.run("", &args);
+        assert_exit(&output, 2);
+        assert!(output.stdout.is_empty());
+        let error = text(&output.stderr);
+        assert!(error.contains("--file contains the text of a voucher"), "{error}");
+        assert!(!error.contains(VOUCHER));
+        assert!(service.requests().is_empty());
+        assert!(!client.dir.path().join(".local/state/kynes/requests").exists());
+    }
 }

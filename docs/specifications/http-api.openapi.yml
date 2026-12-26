@@ -1975,7 +1975,7 @@ components:
         requested:
           description: What was submitted. A voucher request shows the terms as the request narrowed them.
         approved:
-          description: What the operator approved, or null when they approved nothing.
+          description: What the operator approved, or null when they approved nothing. For a request that presented a voucher it is the same as what was asked for, or null when cancelling the voucher denied it.
       if:
         properties:
           kind:
