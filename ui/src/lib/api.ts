@@ -175,19 +175,23 @@ export function describeError(error: unknown): string {
   return error.message;
 }
 
-/** What has to hold before a request that changes something is sent. Signing out needs nothing: it has to work whoever is signed in, and when the service answers little else. */
-let beforeChange: () => Promise<void> = async () => {};
+/** The page's operator once its session check has passed. */
+let beforeChange: () => Promise<string | null> = async () => null;
+let operatorChanged = () => {};
 
-export function checkBeforeEachChange(check: () => Promise<void>) {
+export function checkBeforeEachChange(check: () => Promise<string | null>, changed: () => void) {
   beforeChange = check;
+  operatorChanged = changed;
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const init: RequestInit = { method, credentials: "same-origin", headers: { Accept: "application/json" } };
+  const headers: Record<string, string> = { Accept: "application/json" };
+  const init: RequestInit = { method, credentials: "same-origin", headers };
   if (method !== "GET") {
-    if (path.startsWith("/api/")) await beforeChange();
+    const operator = path.startsWith("/api/") ? await beforeChange() : null;
+    if (operator !== null) headers["Kynes-Operator"] = operator;
     // The service accepts a changing request only with a JSON body, even when it takes no input.
-    init.headers = { ...init.headers, "Content-Type": "application/json" };
+    headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(body ?? {});
   }
   let response: Response;
@@ -205,6 +209,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
   if (!response.ok) {
     const error = (parsed ?? {}) as { code?: unknown; message?: unknown; field?: unknown };
+    if (response.status === 412 && error.code === "operator-changed") operatorChanged();
     throw new ApiError(
       response.status,
       typeof error.code === "string" ? error.code : "unexpected",

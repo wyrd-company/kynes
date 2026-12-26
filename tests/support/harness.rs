@@ -55,9 +55,12 @@ impl Answer {
     }
 }
 
-/// A signed-in operator's cookie.
+/// A signed-in operator and their cookie.
 #[derive(Clone)]
-pub struct Session(pub String);
+pub struct Session {
+    pub operator: String,
+    pub cookie: String,
+}
 
 /// The clients of the services under test, and the secret each has.
 pub const WORKSPACE: (&str, &str) = ("workspace", "the-workspace-client-secret-at-least-32-characters");
@@ -116,14 +119,17 @@ impl Harness {
     /// Acts as a signed-in operator, the way the sign-in callback starts a session.
     pub async fn sign_in(&self, operator: &str) -> Session {
         let set_cookie = self.service.sessions().start(operator, self.now()).await.unwrap();
-        Session(set_cookie.to_str().unwrap().split(';').next().unwrap().to_owned())
+        Session { operator: operator.to_owned(), cookie: set_cookie.to_str().unwrap().split(';').next().unwrap().to_owned() }
     }
 
     /// Sends a request as the web interface does: a changing request from the service's own origin with a JSON body.
     pub async fn call(&self, method: Method, uri: &str, session: Option<&Session>, body: Option<Value>) -> Answer {
         let mut request = Request::builder().method(method.clone()).uri(uri);
-        if let Some(Session(cookie)) = session {
-            request = request.header(header::COOKIE, cookie);
+        if let Some(session) = session {
+            request = request.header(header::COOKIE, &session.cookie);
+            if !method.is_safe() {
+                request = request.header("kynes-operator", &session.operator);
+            }
         }
         if method != Method::GET {
             request = request.header(header::ORIGIN, PUBLIC_URL).header(header::CONTENT_TYPE, "application/json");

@@ -52,13 +52,17 @@ export function followSession(queryClient: QueryClient, drop: () => void) {
     leave(newValue === null ? "/sign-in" : "/");
   });
 
-  // The service goes by the browser's session and not by what the page shows. A change is sent only once it is known whose the session is, so that
-  // nothing this operator wrote is signed or saved as another's.
-  checkBeforeEachChange(async () => {
-    if (operator === null) return;
-    const now = await queryClient.fetchQuery({ ...meQuery, staleTime: 0, retry: false });
-    if (now.operator !== operator) throw new ApiError(401, "signed-out", "Another operator has signed in.");
-  });
+  // Check the session before sending a change, and send the page's operator for the service to check again.
+  checkBeforeEachChange(
+    async () => {
+      const expected = operator;
+      if (expected === null) return null;
+      const now = await queryClient.fetchQuery({ ...meQuery, staleTime: 0, retry: false });
+      if (now.operator !== expected) throw new ApiError(401, "signed-out", "Another operator has signed in.");
+      return expected;
+    },
+    () => leave("/"),
+  );
 
   // A tab that slept, or came back from the browser's history, may have heard nothing.
   const look = () => {

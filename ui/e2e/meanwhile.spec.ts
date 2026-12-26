@@ -15,7 +15,9 @@ test.beforeEach(async ({ browser, baseURL }) => {
   erin = await signedIn(browser, origin, "erin");
   frank = await signedIn(browser, origin, "frank");
   // Each has a keypair after the first test.
-  for (const { page } of [erin, frank]) await page.request.post("/api/key", { headers: { Origin: origin }, data: {} });
+  for (const [operator, { page }] of Object.entries({ erin, frank })) {
+    await page.request.post("/api/key", { headers: { Origin: origin, "Kynes-Operator": operator }, data: {} });
+  }
 });
 
 test.afterEach(async () => {
@@ -174,6 +176,84 @@ test("nothing is saved for another operator than the one the page is for", async
   await page.getByRole("button", { name: "Save as revision 2" }).click();
   await expect(page.getByText("Signed in as frank")).toBeVisible();
   expect((await call(frank.page, "GET", `/api/templates/${id}`)).revision).toBe(1);
+});
+
+/** Return Erin's real session check after the browser has accepted Frank's cookie. */
+async function refusesAfterSessionCheck(path: string, click: () => Promise<void>, draft: string) {
+  const { page, context } = erin;
+  await page.route(
+    "**/api/me",
+    async (route) => {
+      const checked = await route.fetch();
+      expect(await checked.json()).toMatchObject({ operator: "erin" });
+      expect((await becomeFrank(context)).status()).toBe(303);
+      await route.fulfill({ response: checked });
+    },
+    { times: 1 },
+  );
+
+  const changed = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === path && response.request().method() === "POST",
+  );
+  await click();
+  const refused = await changed;
+  expect(await refused.request().headerValue("kynes-operator")).toBe("erin");
+  expect(refused.status()).toBe(412);
+  await expect(page.getByText("Signed in as frank")).toBeVisible();
+  expect(await holds(page, draft)).toBe(false);
+}
+
+test("signing is refused when the session changes after the page's check", async () => {
+  const { page } = erin;
+  const draft = unique("for-erin");
+  await page.goto("/tokens/new");
+  await page.getByLabel("Label").fill(draft);
+  await page.getByLabel("Id").fill("x");
+  await page.getByRole("button", { name: "Preview" }).click();
+  await expect(page.getByTestId("preview")).toContainText('issuer("erin")');
+
+  await refusesAfterSessionCheck("/api/tokens", () => page.getByRole("button", { name: "Sign token" }).click(), draft);
+  const { tokens } = await call(frank.page, "GET", "/api/tokens?state=all");
+  expect(tokens).not.toContainEqual(expect.objectContaining({ label: draft }));
+});
+
+test("approval is refused when the session changes after the page's check", async () => {
+  const { page } = erin;
+  const draft = unique("for-erin");
+  const submitted = await submitRequest(page.request, origin, {
+    label: "Review this request",
+    subject: { kind: "other", id: "x" },
+  });
+  expect(submitted.status()).toBe(201);
+  const { id } = await submitted.json();
+  await page.goto(`/requests/${id}`);
+  await page.getByLabel("Label").fill(draft);
+  await page.getByRole("button", { name: "Preview" }).click();
+  await expect(page.getByTestId("preview")).toContainText('issuer("erin")');
+
+  await refusesAfterSessionCheck(
+    `/api/requests/${id}/approve`,
+    () => page.getByRole("button", { name: "Approve and sign token" }).click(),
+    draft,
+  );
+  expect(await call(frank.page, "GET", `/api/requests/${id}`)).toMatchObject({ status: "pending" });
+  const { tokens } = await call(frank.page, "GET", "/api/tokens?state=all");
+  expect(tokens).not.toContainEqual(expect.objectContaining({ label: draft }));
+});
+
+test("a template revision is refused when the session changes after the page's check", async () => {
+  const { page } = erin;
+  const draft = unique("for-erin");
+  const id = await createTemplate(page, unique("shared"));
+  await page.goto(`/templates/${id}/edit`);
+  await page.getByLabel("Label").fill(draft);
+
+  await refusesAfterSessionCheck(
+    `/api/templates/${id}/revisions`,
+    () => page.getByRole("button", { name: "Save as revision 2" }).click(),
+    draft,
+  );
+  expect(await call(frank.page, "GET", `/api/templates/${id}`)).toMatchObject({ revision: 1, label: "Kynes release" });
 });
 
 test("what was written stays when the same operator signs in again in another tab", async () => {

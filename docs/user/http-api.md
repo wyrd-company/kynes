@@ -187,12 +187,17 @@ Replace the grant names offered in the token form.
 
 Needs a session.
 
+| Parameter | In | Description |
+|---|---|---|
+| `Kynes-Operator` | header | The handle of the operator the page shows. Send exactly one value, matching the operator in the session cookie. |
+
 | Status | Response |
 |---|---|
 | `200` | The list as it is now stored. |
 | `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
 | `401` | `signed-out`: there is no valid session. |
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
+| `412` | `operator-changed`: the `Kynes-Operator` header is missing, has multiple values, or differs from the session's operator. The service makes no change. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request or, when a voucher is presented, no token could be signed with its operator's key. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request, presenting a voucher or submitting a request again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
@@ -205,6 +210,10 @@ Generates an Ed25519 keypair, stores the private key in OpenBao and returns the 
 
 Needs a session.
 
+| Parameter | In | Description |
+|---|---|---|
+| `Kynes-Operator` | header | The handle of the operator the page shows. Send exactly one value, matching the operator in the session cookie. |
+
 Request body: No input. The body is empty or `{}`, sent as `application/json`. One that holds the text of a voucher answers 422.
 
 | Status | Response |
@@ -213,6 +222,7 @@ Request body: No input. The body is empty or `{}`, sent as `application/json`. O
 | `401` | `signed-out`: there is no valid session. |
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `409` | `keypair-exists`: the operator already has a keypair. |
+| `412` | `operator-changed`: the `Kynes-Operator` header is missing, has multiple values, or differs from the session's operator. The service makes no change. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request or, when a voucher is presented, no token could be signed with its operator's key. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request, presenting a voucher or submitting a request again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
@@ -276,6 +286,7 @@ Needs a session.
 
 | Parameter | In | Description |
 |---|---|---|
+| `Kynes-Operator` | header | The handle of the operator the page shows. Send exactly one value, matching the operator in the session cookie. |
 | `id` | path | The request's id. A request decided by another operator is not found. |
 
 | Status | Response |
@@ -286,6 +297,7 @@ Needs a session.
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `404` | `not-found`: there is no such operator, token, request, template or voucher, or it is another operator's. |
 | `409` | `no-keypair` when the operator has no keypair yet, or `request-already-decided` when the request is no longer pending and this is not the same approval sent again for a token that could not be stored. |
+| `412` | `operator-changed`: the `Kynes-Operator` header is missing, has multiple values, or differs from the session's operator. The service makes no change. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request or, when a voucher is presented, no token could be signed with its operator's key. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request, presenting a voucher or submitting a request again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
@@ -300,6 +312,7 @@ Needs a session.
 
 | Parameter | In | Description |
 |---|---|---|
+| `Kynes-Operator` | header | The handle of the operator the page shows. Send exactly one value, matching the operator in the session cookie. |
 | `id` | path | The request's id. A request decided by another operator is not found. |
 
 Request body: No input. The body is empty or `{}`, sent as `application/json`. One that holds the text of a voucher answers 422.
@@ -312,6 +325,7 @@ Request body: No input. The body is empty or `{}`, sent as `application/json`. O
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `404` | `not-found`: there is no such operator, token, request, template or voucher, or it is another operator's. |
 | `409` | `request-already-decided`: the request was already approved, denied or claimed. |
+| `412` | `operator-changed`: the `Kynes-Operator` header is missing, has multiple values, or differs from the session's operator. The service makes no change. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request or, when a voucher is presented, no token could be signed with its operator's key. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request, presenting a voucher or submitting a request again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
@@ -336,6 +350,10 @@ Stores terms and optionally a voucher's limits under a name, for the operator al
 
 Needs a session.
 
+| Parameter | In | Description |
+|---|---|---|
+| `Kynes-Operator` | header | The handle of the operator the page shows. Send exactly one value, matching the operator in the session cookie. |
+
 | Status | Response |
 |---|---|
 | `201` | The template, at revision 1. |
@@ -343,6 +361,7 @@ Needs a session.
 | `401` | `signed-out`: there is no valid session. |
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `409` | `template-name-in-use`: the team has a template of that name, or for a personal one the operator does. Another operator's personal template takes no name. |
+| `412` | `operator-changed`: the `Kynes-Operator` header is missing, has multiple values, or differs from the session's operator. The service makes no change. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request or, when a voucher is presented, no token could be signed with its operator's key. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request, presenting a voucher or submitting a request again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
@@ -375,6 +394,7 @@ Needs a session.
 
 | Parameter | In | Description |
 |---|---|---|
+| `Kynes-Operator` | header | The handle of the operator the page shows. Send exactly one value, matching the operator in the session cookie. |
 | `id` | path | The template's id. Another operator's personal template is not found, as one that does not exist. |
 
 Request body: No input. The body is empty or `{}`, sent as `application/json`. One that holds the text of a voucher answers 422.
@@ -386,6 +406,7 @@ Request body: No input. The body is empty or `{}`, sent as `application/json`. O
 | `401` | `signed-out`: there is no valid session. |
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `404` | `not-found`: there is no such operator, token, request, template or voucher, or it is another operator's. |
+| `412` | `operator-changed`: the `Kynes-Operator` header is missing, has multiple values, or differs from the session's operator. The service makes no change. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request or, when a voucher is presented, no token could be signed with its operator's key. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request, presenting a voucher or submitting a request again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
@@ -418,6 +439,7 @@ Needs a session.
 
 | Parameter | In | Description |
 |---|---|---|
+| `Kynes-Operator` | header | The handle of the operator the page shows. Send exactly one value, matching the operator in the session cookie. |
 | `id` | path | The template's id. Another operator's personal template is not found, as one that does not exist. |
 
 | Status | Response |
@@ -428,6 +450,7 @@ Needs a session.
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `404` | `not-found`: there is no such operator, token, request, template or voucher, or it is another operator's. |
 | `409` | `template-changed`: `replaces` is not the current revision, and nothing was added. Read the revisions, and send the content again with the number of the current one. |
+| `412` | `operator-changed`: the `Kynes-Operator` header is missing, has multiple values, or differs from the session's operator. The service makes no change. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request or, when a voucher is presented, no token could be signed with its operator's key. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request, presenting a voucher or submitting a request again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
@@ -457,6 +480,10 @@ Signs the request with the operator's private key, as the preview showed it, and
 
 Needs a session.
 
+| Parameter | In | Description |
+|---|---|---|
+| `Kynes-Operator` | header | The handle of the operator the page shows. Send exactly one value, matching the operator in the session cookie. |
+
 | Status | Response |
 |---|---|
 | `201` | The signed token, as it is stored. |
@@ -464,6 +491,7 @@ Needs a session.
 | `401` | `signed-out`: there is no valid session. |
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `409` | `no-keypair`: the operator has no keypair yet. |
+| `412` | `operator-changed`: the `Kynes-Operator` header is missing, has multiple values, or differs from the session's operator. The service makes no change. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request or, when a voucher is presented, no token could be signed with its operator's key. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request, presenting a voucher or submitting a request again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
@@ -514,6 +542,7 @@ Needs a session.
 
 | Parameter | In | Description |
 |---|---|---|
+| `Kynes-Operator` | header | The handle of the operator the page shows. Send exactly one value, matching the operator in the session cookie. |
 | `id` | path | The token's id. A token of another operator is not found. |
 
 Request body: No input. The body is empty or `{}`, sent as `application/json`. One that holds the text of a voucher answers 422.
@@ -525,6 +554,7 @@ Request body: No input. The body is empty or `{}`, sent as `application/json`. O
 | `401` | `signed-out`: there is no valid session. |
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `404` | `not-found`: there is no such operator, token, request, template or voucher, or it is another operator's. |
+| `412` | `operator-changed`: the `Kynes-Operator` header is missing, has multiple values, or differs from the session's operator. The service makes no change. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request or, when a voucher is presented, no token could be signed with its operator's key. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request, presenting a voucher or submitting a request again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
@@ -554,6 +584,10 @@ Approves in advance tokens on these terms, within these limits, for whoever pres
 
 Needs a session.
 
+| Parameter | In | Description |
+|---|---|---|
+| `Kynes-Operator` | header | The handle of the operator the page shows. Send exactly one value, matching the operator in the session cookie. |
+
 | Status | Response |
 |---|---|
 | `201` | The voucher and its text. |
@@ -561,6 +595,7 @@ Needs a session.
 | `401` | `signed-out`: there is no valid session. |
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `409` | `no-keypair`: the operator has no keypair yet. |
+| `412` | `operator-changed`: the `Kynes-Operator` header is missing, has multiple values, or differs from the session's operator. The service makes no change. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request or, when a voucher is presented, no token could be signed with its operator's key. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request, presenting a voucher or submitting a request again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
@@ -611,6 +646,7 @@ Needs a session.
 
 | Parameter | In | Description |
 |---|---|---|
+| `Kynes-Operator` | header | The handle of the operator the page shows. Send exactly one value, matching the operator in the session cookie. |
 | `id` | path | The voucher's id, which is not its text. A voucher of another operator is not found. |
 
 | Status | Response |
@@ -620,6 +656,7 @@ Needs a session.
 | `401` | `signed-out`: there is no valid session. |
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
 | `404` | `not-found`: there is no such operator, token, request, template or voucher, or it is another operator's. |
+| `412` | `operator-changed`: the `Kynes-Operator` header is missing, has multiple values, or differs from the session's operator. The service makes no change. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request or, when a voucher is presented, no token could be signed with its operator's key. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request, presenting a voucher or submitting a request again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |

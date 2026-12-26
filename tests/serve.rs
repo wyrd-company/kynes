@@ -144,7 +144,10 @@ impl Running {
     /// Sends `body` to `path` as the operator with this session cookie does, and returns the status line and the body, or `None` when the service ends first.
     fn post(&self, path: &str, cookie: &str, body: &str) -> Option<(String, String)> {
         let mut stream = TcpStream::connect(&self.address).ok()?;
-        let head = format!("POST {path} HTTP/1.0\r\nHost: {}\r\nOrigin: http://kynes.test\r\nCookie: {cookie}", self.address);
+        let head = format!(
+            "POST {path} HTTP/1.0\r\nHost: {}\r\nOrigin: http://kynes.test\r\nCookie: {cookie}\r\nKynes-Operator: alice",
+            self.address
+        );
         write!(stream, "{head}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).ok()?;
         let mut response = String::new();
         stream.read_to_string(&mut response).ok()?;

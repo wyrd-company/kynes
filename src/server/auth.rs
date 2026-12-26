@@ -207,12 +207,16 @@ impl FromRequestParts<Arc<Service>> for Operator {
 }
 
 /// The signed-in operator's handle, for a request that changes state. Besides the session, the request must come from the service's own origin (403 `cross-origin`) with a JSON body (415 `not-json`).
+#[derive(Clone)]
 pub struct Changing(pub String);
 
 impl FromRequestParts<Arc<Service>> for Changing {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, service: &Arc<Service>) -> Result<Self, ApiError> {
+        if let Some(changing) = parts.extensions.get::<Changing>() {
+            return Ok(changing.clone());
+        }
         let Operator(operator) = Operator::from_request_parts(parts, service).await?;
         check_change(&parts.method, &parts.headers, service.sessions().origin())?;
         Ok(Changing(operator))

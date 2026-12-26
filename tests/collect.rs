@@ -184,6 +184,7 @@ impl World {
                 .request(method, format!("http://{address}{path}"))
                 .header("Cookie", cookie.to_str().unwrap().split(';').next().unwrap())
                 .header("Origin", &self.gate.url)
+                .header("Kynes-Operator", "alice")
                 .header("Content-Type", "application/json")
                 .body(body.map(Value::to_string).unwrap_or_default())
                 .send()

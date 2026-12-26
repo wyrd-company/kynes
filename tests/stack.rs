@@ -121,6 +121,7 @@ impl Stack {
             .post(format!("{}{path}", self.url))
             .header(COOKIE, session)
             .header(ORIGIN, &self.url)
+            .header("Kynes-Operator", OPERATOR)
             .header(CONTENT_TYPE, "application/json")
             .body(body.to_string())
             .send()

@@ -37,7 +37,7 @@ impl Client {
     async fn call(&mut self, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
         let mut request = self.http.request(method.clone(), format!("{}{path}", self.base)).header("Cookie", &self.cookie);
         if method != Method::GET {
-            request = request.header("Origin", PUBLIC_URL).header("Content-Type", "application/json");
+            request = request.header("Origin", PUBLIC_URL).header("Content-Type", "application/json").header("Kynes-Operator", "alice");
         }
         if let Some(body) = &body {
             request = request.body(body.to_string());
