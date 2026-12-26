@@ -169,7 +169,7 @@ async fn every_session_endpoint_answers_401_without_a_valid_session() {
     let alice = harness.sign_in("alice").await;
     let other_key = Sessions::new(key_secret("another cookie key, also at least 32 bytes"), &Url::parse(PUBLIC_URL).unwrap());
     let forged = other_key.start("alice", harness.now()).await.unwrap();
-    let forged = Session(forged.to_str().unwrap().split(';').next().unwrap().to_owned());
+    let forged = Session { operator: "alice".to_owned(), cookie: forged.to_str().unwrap().split(';').next().unwrap().to_owned() };
     let endpoints = harness.openapi.session_endpoints();
     assert_eq!(endpoints.len(), 24, "{endpoints:?}");
     harness.advance(time::Duration::hours(12));
@@ -195,9 +195,9 @@ async fn a_session_lasts_twelve_hours() {
 #[tokio::test]
 async fn a_changing_request_is_accepted_only_from_the_service_s_origin_with_a_json_body() {
     let harness = Harness::new();
-    let Session(cookie) = harness.sign_in("alice").await;
+    let alice = harness.sign_in("alice").await;
     let request = |origin: Option<&str>, content_type: Option<&str>| {
-        let mut builder = Request::post("/api/key").header(header::COOKIE, &cookie);
+        let mut builder = Request::post("/api/key").header(header::COOKIE, &alice.cookie).header("kynes-operator", &alice.operator);
         if let Some(origin) = origin {
             builder = builder.header(header::ORIGIN, origin);
         }
@@ -217,6 +217,55 @@ async fn a_changing_request_is_accepted_only_from_the_service_s_origin_with_a_js
     assert_eq!(harness.get("/api/public/operators", None).await.body, json!({ "operators": [] }), "nothing was created");
     let answer = harness.send(request(Some(PUBLIC_URL), Some("application/json")), None).await;
     assert_eq!(answer.status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn every_session_change_requires_exactly_one_header_naming_its_operator() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    let before = harness.database_text();
+    for endpoint in harness.openapi.session_endpoints() {
+        let (method, path) = endpoint.split_once(' ').unwrap();
+        let method: Method = method.parse().unwrap();
+        if method.is_safe() || matches!(path, "/api/tokens/preview" | "/api/vouchers/preview") {
+            continue;
+        }
+        for operators in [&[][..], &[""][..], &["bob"][..], &["alice", "alice"][..]] {
+            let mut request = Request::builder()
+                .method(method.clone())
+                .uri(path.replace("{id}", "x"))
+                .header(header::COOKIE, &alice.cookie)
+                .header(header::ORIGIN, PUBLIC_URL)
+                .header(header::CONTENT_TYPE, "application/json");
+            for operator in operators {
+                request = request.header("kynes-operator", *operator);
+            }
+            // The refusal comes before body parsing or a lookup in the handler.
+            let answer = harness.send(request.body(Body::from("{")).unwrap(), None).await;
+            assert_eq!((answer.status, answer.code()), (StatusCode::PRECONDITION_FAILED, "operator-changed"), "{endpoint}, {operators:?}");
+        }
+    }
+    assert_eq!(harness.database_text(), before);
+}
+
+#[tokio::test]
+async fn previews_do_not_require_the_page_operator_header() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    let previews = [
+        ("/api/tokens/preview", release_night("2026-12-17T08:00:00Z")),
+        ("/api/vouchers/preview", json!({ "label": "Release", "limits": { "max-tokens": 1 } })),
+    ];
+    for (path, proposed) in previews {
+        let request = Request::post(path)
+            .header(header::COOKIE, &alice.cookie)
+            .header(header::ORIGIN, PUBLIC_URL)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(proposed.to_string()))
+            .unwrap();
+        let answer = harness.send(request, Some(&proposed)).await;
+        assert_eq!(answer.status, StatusCode::OK, "{path}: {}", answer.text);
+    }
 }
 
 // Clients' credentials.
@@ -590,10 +639,11 @@ async fn a_lifetime_counts_from_signing_whatever_the_preview_showed_and_an_expir
 #[tokio::test]
 async fn a_body_that_is_not_json_is_answered_400() {
     let harness = Harness::new();
-    let Session(cookie) = harness.operator_with_keypair("alice").await;
+    let alice = harness.operator_with_keypair("alice").await;
     for body in ["{", "not json", r#"{"label": "x", "subject": {"kind": "other", "id": "x"}} and more"#] {
         let request = Request::post("/api/tokens")
-            .header(header::COOKIE, &cookie)
+            .header(header::COOKIE, &alice.cookie)
+            .header("kynes-operator", &alice.operator)
             .header(header::ORIGIN, PUBLIC_URL)
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body))
@@ -1272,8 +1322,9 @@ async fn client_disconnect_during_signing_completes_without_stranding_request() 
     let body = proposed.to_string();
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     let raw_request = format!(
-        "POST /api/requests/{id}/approve HTTP/1.1\r\nHost: {addr}\r\nOrigin: {PUBLIC_URL}\r\nCookie: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-        alice.0,
+        "POST /api/requests/{id}/approve HTTP/1.1\r\nHost: {addr}\r\nOrigin: {PUBLIC_URL}\r\nCookie: {}\r\nKynes-Operator: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        alice.cookie,
+        alice.operator,
         body.len()
     );
     stream.write_all(raw_request.as_bytes()).await.unwrap();

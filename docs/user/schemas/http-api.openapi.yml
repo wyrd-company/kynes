@@ -338,6 +338,8 @@ paths:
       description: Generates an Ed25519 keypair, stores the private key in OpenBao and returns the public key. The private key never appears in a response.
       security:
         - session: []
+      parameters:
+        - $ref: "#/components/parameters/PageOperator"
       requestBody:
         $ref: "#/components/requestBodies/Empty"
       responses:
@@ -357,6 +359,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
         "415":
           $ref: "#/components/responses/NotJson"
         "422":
@@ -399,6 +403,8 @@ paths:
       description: Signs the request with the operator's private key, as the preview showed it, and stores the token. The service fills in the issuer and the issue time.
       security:
         - session: []
+      parameters:
+        - $ref: "#/components/parameters/PageOperator"
       requestBody:
         $ref: "#/components/requestBodies/TokenRequest"
       responses:
@@ -420,6 +426,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
         "415":
           $ref: "#/components/responses/NotJson"
         "422":
@@ -488,6 +496,7 @@ paths:
       security:
         - session: []
       parameters:
+        - $ref: "#/components/parameters/PageOperator"
         - $ref: "#/components/parameters/TokenId"
       requestBody:
         $ref: "#/components/requestBodies/Empty"
@@ -506,6 +515,8 @@ paths:
           $ref: "#/components/responses/CrossOrigin"
         "404":
           $ref: "#/components/responses/NotFound"
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
         "415":
           $ref: "#/components/responses/NotJson"
         "422":
@@ -575,6 +586,7 @@ paths:
       security:
         - session: []
       parameters:
+        - $ref: "#/components/parameters/PageOperator"
         - $ref: "#/components/parameters/RequestId"
       requestBody:
         $ref: "#/components/requestBodies/TokenRequest"
@@ -599,6 +611,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
         "415":
           $ref: "#/components/responses/NotJson"
         "422":
@@ -614,6 +628,7 @@ paths:
       security:
         - session: []
       parameters:
+        - $ref: "#/components/parameters/PageOperator"
         - $ref: "#/components/parameters/RequestId"
       requestBody:
         $ref: "#/components/requestBodies/Empty"
@@ -638,6 +653,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
         "415":
           $ref: "#/components/responses/NotJson"
         "422":
@@ -669,6 +686,8 @@ paths:
       description: Stores terms and optionally a voucher's limits under a name, for the operator alone or for the team. It needs no keypair, because a template carries no authority. Neither the scope nor the name changes afterwards.
       security:
         - session: []
+      parameters:
+        - $ref: "#/components/parameters/PageOperator"
       requestBody:
         required: true
         content:
@@ -698,6 +717,8 @@ paths:
                   - properties:
                       code:
                         const: template-name-in-use
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
         "415":
           $ref: "#/components/responses/NotJson"
         "422":
@@ -736,6 +757,7 @@ paths:
       security:
         - session: []
       parameters:
+        - $ref: "#/components/parameters/PageOperator"
         - $ref: "#/components/parameters/TemplateId"
       requestBody:
         $ref: "#/components/requestBodies/Empty"
@@ -750,6 +772,8 @@ paths:
           $ref: "#/components/responses/CrossOrigin"
         "404":
           $ref: "#/components/responses/NotFound"
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
         "415":
           $ref: "#/components/responses/NotJson"
         "422":
@@ -788,6 +812,7 @@ paths:
       security:
         - session: []
       parameters:
+        - $ref: "#/components/parameters/PageOperator"
         - $ref: "#/components/parameters/TemplateId"
       requestBody:
         required: true
@@ -820,6 +845,8 @@ paths:
                   - properties:
                       code:
                         const: template-changed
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
         "415":
           $ref: "#/components/responses/NotJson"
         "422":
@@ -862,6 +889,8 @@ paths:
       description: Approves in advance tokens on these terms, within these limits, for whoever presents the voucher's text through a configured client. No other response contains the text, and the service keeps only its SHA-256.
       security:
         - session: []
+      parameters:
+        - $ref: "#/components/parameters/PageOperator"
       requestBody:
         $ref: "#/components/requestBodies/NewVoucher"
       responses:
@@ -892,6 +921,8 @@ paths:
                   - properties:
                       code:
                         const: no-keypair
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
         "415":
           $ref: "#/components/responses/NotJson"
         "422":
@@ -960,6 +991,7 @@ paths:
       security:
         - session: []
       parameters:
+        - $ref: "#/components/parameters/PageOperator"
         - $ref: "#/components/parameters/VoucherId"
       requestBody:
         required: false
@@ -982,6 +1014,8 @@ paths:
           $ref: "#/components/responses/CrossOrigin"
         "404":
           $ref: "#/components/responses/NotFound"
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
         "415":
           $ref: "#/components/responses/NotJson"
         "422":
@@ -1013,6 +1047,8 @@ paths:
       summary: Replace the grant names offered in the token form.
       security:
         - session: []
+      parameters:
+        - $ref: "#/components/parameters/PageOperator"
       requestBody:
         required: true
         content:
@@ -1032,6 +1068,8 @@ paths:
           $ref: "#/components/responses/SignedOut"
         "403":
           $ref: "#/components/responses/CrossOrigin"
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
         "415":
           $ref: "#/components/responses/NotJson"
         "422":
@@ -1050,6 +1088,13 @@ components:
       scheme: basic
       description: A client's name and secret, as the service's `clients` setting defines them.
   parameters:
+    PageOperator:
+      name: Kynes-Operator
+      in: header
+      required: true
+      description: The handle of the operator the page shows. Send exactly one value, matching the operator in the session cookie.
+      schema:
+        $ref: "#/components/schemas/Handle"
     TokenId:
       name: id
       in: path
@@ -1145,6 +1190,16 @@ components:
               - properties:
                   code:
                     const: cross-origin
+    OperatorChanged:
+      description: "`operator-changed`: the `Kynes-Operator` header is missing, has multiple values, or differs from the session's operator. The service makes no change."
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  code:
+                    const: operator-changed
     NotFound:
       description: "`not-found`: there is no such operator, token, request, template or voucher, or it is another operator's."
       content:

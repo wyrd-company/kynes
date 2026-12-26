@@ -15,7 +15,7 @@ test.beforeEach(async ({ browser, baseURL }) => {
   grace = await signedIn(browser, origin, "grace");
   heidi = await signedIn(browser, origin, "heidi");
   // She has a keypair after the first test.
-  await grace.page.request.post("/api/key", { headers: { Origin: origin }, data: {} });
+  await grace.page.request.post("/api/key", { headers: { Origin: origin, "Kynes-Operator": "grace" }, data: {} });
 });
 
 test.afterEach(async () => {

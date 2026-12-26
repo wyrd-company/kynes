@@ -287,7 +287,7 @@ test("characters that would be invisible show as marks", async ({ page, baseURL 
   // A text area turns a carriage return into a line feed, so a token holding one is signed through the HTTP interface, as
   // another client could sign it.
   const signed = await page.request.post("/api/tokens", {
-    headers: { Origin: baseURL ?? "" },
+    headers: { Origin: baseURL ?? "", "Kynes-Operator": OPERATOR },
     data: { label: "two\rlines", subject: { kind: "other", id: "x" }, directives: ["Line one\rLine two"] },
   });
   expect(signed.status()).toBe(201);
@@ -395,7 +395,7 @@ test("an agent submits token requests and the operator edits and approves one, d
   await page.getByRole("button", { name: "Preview" }).click();
   await expect(page.getByTestId("preview")).toBeVisible();
   const concurrentDeny = await page.request.post(`/api/requests/${thirdReq.id}/deny`, {
-    headers: { Origin: baseURL ?? "" },
+    headers: { Origin: baseURL ?? "", "Kynes-Operator": OPERATOR },
     data: {},
   });
   expect(concurrentDeny.status()).toBe(200);
@@ -463,7 +463,10 @@ test("a request whose signing was interrupted says that it yields no token", asy
   });
   const { id } = await submitted.json();
   await signIn(page);
-  const denied = await page.request.post(`/api/requests/${id}/deny`, { headers: { Origin: baseURL ?? "" }, data: {} });
+  const denied = await page.request.post(`/api/requests/${id}/deny`, {
+    headers: { Origin: baseURL ?? "", "Kynes-Operator": OPERATOR },
+    data: {},
+  });
   expect(denied.status()).toBe(200);
   // The development service cannot be stopped while it signs, so its answers are given what such a request has after the next start.
   await page.route(/\/api\/requests(\?|\/)/, async (route) => {
@@ -516,7 +519,10 @@ test("a request from before clients had credentials is shown as not authenticate
   await checkView(page, "request-review-not-authenticated");
 
   await page.unroute(/\/api\/requests(\?|\/)/);
-  const denied = await page.request.post(`/api/requests/${id}/deny`, { headers: { Origin: baseURL ?? "" }, data: {} });
+  const denied = await page.request.post(`/api/requests/${id}/deny`, {
+    headers: { Origin: baseURL ?? "", "Kynes-Operator": OPERATOR },
+    data: {},
+  });
   expect(denied.status()).toBe(200);
 });
 
@@ -576,7 +582,7 @@ test("untouched request expiry round-trips, cross-operator conflicts stay visibl
 
     // boblangley denies the request in his own session before alice submits her decision.
     const bobDeny = await page.request.post(`/api/requests/${raced.id}/deny`, {
-      headers: { Origin: baseURL ?? "" },
+      headers: { Origin: baseURL ?? "", "Kynes-Operator": OPERATOR },
       data: {},
     });
     expect(bobDeny.status()).toBe(200);

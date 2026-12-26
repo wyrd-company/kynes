@@ -17,7 +17,8 @@ try {
   });
   const page = await context.newPage();
   await page.goto("/dev/sign-in?operator=boblangley");
-  await page.request.post("/api/key", { headers: { Origin: baseUrl }, data: {} });
+  const headers = { Origin: baseUrl, "Kynes-Operator": "boblangley" };
+  await page.request.post("/api/key", { headers, data: {} });
 
   const release = {
     label: "Kynes release",
@@ -30,7 +31,7 @@ try {
     "lifetime-seconds": 86_400,
   };
   const save = async (url, data) => {
-    const answer = await page.request.post(url, { headers: { Origin: baseUrl }, data });
+    const answer = await page.request.post(url, { headers, data });
     if (answer.status() !== 201) throw new Error(`${url} answered ${answer.status()}: ${await answer.text()}`);
     return answer.json();
   };

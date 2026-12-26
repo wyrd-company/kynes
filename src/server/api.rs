@@ -14,6 +14,7 @@ use axum::extract::{FromRequest, FromRequestParts, Path, RawQuery, Request, Stat
 use axum::handler::Handler;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, any};
 use axum::{Extension, Json, Router, middleware};
@@ -560,38 +561,49 @@ const AGENT_PATH: &str = "/api/agent/";
 /// The routes, and every method and path they serve as the OpenAPI document writes them.
 struct Routes {
     router: Router<Arc<Service>>,
+    session_changes: Router<Arc<Service>>,
     /// The routes under [`AGENT_PATH`], which [`router`] puts behind the check of the client's credentials.
     agent: Router<Arc<Service>>,
     endpoints: Vec<(Method, &'static str)>,
 }
 
 impl Routes {
-    fn add(mut self, method: Method, path: &'static str, route: MethodRouter<Arc<Service>>) -> Routes {
+    fn add(mut self, method: Method, path: &'static str, changes_state: bool, route: MethodRouter<Arc<Service>>) -> Routes {
+        let router = if path.starts_with(AGENT_PATH) {
+            &mut self.agent
+        } else if changes_state && path.starts_with("/api/") && !path.starts_with("/api/public/") {
+            &mut self.session_changes
+        } else {
+            &mut self.router
+        };
         self.endpoints.push((method, path));
-        let router = if path.starts_with(AGENT_PATH) { &mut self.agent } else { &mut self.router };
         *router = std::mem::take(router).route(path, route);
         self
     }
 
     fn get<H: Handler<T, Arc<Service>>, T: 'static>(self, path: &'static str, handler: H) -> Routes {
-        self.add(Method::GET, path, axum::routing::get(handler))
+        self.add(Method::GET, path, false, axum::routing::get(handler))
     }
 
     fn post<H: Handler<T, Arc<Service>>, T: 'static>(self, path: &'static str, handler: H) -> Routes {
-        self.add(Method::POST, path, axum::routing::post(handler))
+        self.add(Method::POST, path, true, axum::routing::post(handler))
+    }
+
+    fn post_read_only<H: Handler<T, Arc<Service>>, T: 'static>(self, path: &'static str, handler: H) -> Routes {
+        self.add(Method::POST, path, false, axum::routing::post(handler))
     }
 
     fn delete<H: Handler<T, Arc<Service>>, T: 'static>(self, path: &'static str, handler: H) -> Routes {
-        self.add(Method::DELETE, path, axum::routing::delete(handler))
+        self.add(Method::DELETE, path, true, axum::routing::delete(handler))
     }
 
     fn put<H: Handler<T, Arc<Service>>, T: 'static>(self, path: &'static str, handler: H) -> Routes {
-        self.add(Method::PUT, path, axum::routing::put(handler))
+        self.add(Method::PUT, path, true, axum::routing::put(handler))
     }
 }
 
 fn routes() -> Routes {
-    Routes { router: Router::new(), agent: Router::new(), endpoints: Vec::new() }
+    Routes { router: Router::new(), session_changes: Router::new(), agent: Router::new(), endpoints: Vec::new() }
         .get("/healthz", health)
         .get("/api/public/operators", list_operators)
         .get("/api/public/operators/{operator}", get_operator)
@@ -606,7 +618,7 @@ fn routes() -> Routes {
         .post("/api/key", create_keypair)
         .get("/api/tokens", list_tokens)
         .post("/api/tokens", create_token)
-        .post("/api/tokens/preview", preview_token)
+        .post_read_only("/api/tokens/preview", preview_token)
         .get("/api/tokens/{id}", get_token)
         .post("/api/tokens/{id}/revoke", revoke_token)
         .get("/api/requests", list_requests)
@@ -621,7 +633,7 @@ fn routes() -> Routes {
         .post("/api/templates/{id}/revisions", templates::revise)
         .get("/api/vouchers", vouchers::list)
         .post("/api/vouchers", vouchers::create)
-        .post("/api/vouchers/preview", vouchers::preview)
+        .post_read_only("/api/vouchers/preview", vouchers::preview)
         .get("/api/vouchers/{id}", vouchers::get)
         .post("/api/vouchers/{id}/cancel", vouchers::cancel)
         .get("/api/grant-names", get_grant_names)
@@ -635,12 +647,31 @@ pub fn endpoints() -> Vec<(Method, &'static str)> {
 
 /// The HTTP interface's routes. Any other path under `/api/` answers 404, and a route called with a method it does not serve answers 405, both with an `Error` body. Under `/api/agent/` even those need a client's credentials.
 pub fn router(service: Arc<Service>) -> Router {
-    let Routes { router, agent, .. } = routes();
+    let Routes { router, session_changes, agent, .. } = routes();
     let agent = agent
         .route("/api/agent/{*rest}", any(unknown_path))
         .method_not_allowed_fallback(method_not_allowed)
         .route_layer(middleware::from_fn_with_state(service.clone(), clients::require));
-    router.route("/api/{*rest}", any(unknown_path)).method_not_allowed_fallback(method_not_allowed).merge(agent).with_state(service)
+    router
+        .merge(session_changes.route_layer(middleware::from_fn_with_state(service.clone(), require_page_operator)))
+        .route("/api/{*rest}", any(unknown_path))
+        .method_not_allowed_fallback(method_not_allowed)
+        .merge(agent)
+        .with_state(service)
+}
+
+/// Compares the page's operator with the session before a changing handler can read the body or act.
+async fn require_page_operator(changing: Changing, mut request: Request, next: Next) -> Result<Response, ApiError> {
+    let mut named = request.headers().get_all("kynes-operator").iter();
+    if named.next().map(HeaderValue::as_bytes) != Some(changing.0.as_bytes()) || named.next().is_some() {
+        return Err(ApiError::new(
+            StatusCode::PRECONDITION_FAILED,
+            "operator-changed",
+            "The page must name the signed-in operator. Reload the page.",
+        ));
+    }
+    request.extensions_mut().insert(changing);
+    Ok(next.run(request).await)
 }
 
 async fn unknown_path() -> ApiError {

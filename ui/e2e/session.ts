@@ -17,9 +17,15 @@ export async function signInAs(page: Page, operator: string) {
 /** Calls the service with the page's session, as another tab of that browser would. */
 export async function call(page: Page, method: "GET" | "POST" | "DELETE", path: string, data?: object) {
   const origin = new URL(page.url()).origin;
+  const headers: Record<string, string> = { Origin: origin };
+  if (method !== "GET") {
+    const session = await page.request.get("/api/me");
+    expect(session.ok()).toBe(true);
+    headers["Kynes-Operator"] = (await session.json()).operator;
+  }
   const answer = await page.request.fetch(path, {
     method,
-    headers: { Origin: origin },
+    headers,
     data: method === "GET" ? undefined : (data ?? {}),
   });
   expect(answer.ok(), `${method} ${path}: ${answer.status()}`).toBe(true);
