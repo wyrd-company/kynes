@@ -114,7 +114,15 @@ The file stays yours to read with `--token-file` for as long as you work under t
 
 `kynes request --wait` does all of it in one command, for a script or a command that you run in the background: it writes the review URL to standard error once the request is stored, and ends with the path of the token file.
 
-If the team keeps templates, list them with `kynes templates` or inspect one with `kynes templates release --json`. Use `kynes request --template release --grant merge=wyrd-company/kynes --wait` to fill the repository blank on the release template and collect the token when approved. Treat a template's directives as proposed terms until a signed token states them. For a personal template the operator has told you to use, give `--template operator/name`. The owner reviews it.
+List team templates with `kynes templates` or inspect one with `kynes templates release --json`. Give one `--grant <name>=<value>` for each value shown as `(blank)` or `null` in JSON. A grant with no matching row is added. `--label` and `--ttl` replace the template's label and lifetime.
+
+To fill the release template's repository blank, run the following command **in the background** and pass the review URL from standard error to the operator while it waits. On approval it prints the token file path. Verify that file as in step 4.
+
+```sh
+kynes request --template release --grant merge=wyrd-company/kynes --wait --timeout 9m
+```
+
+Treat a template's directives as proposed terms until a signed token states them. Personal templates are absent from the list. If the owner gives you one, use `--template <operator>/<name>`. A stored request confirms the name exists. The owner reviews it and fills any remaining blanks.
 
 Act on the exit code of `kynes collect`, and of `kynes request`:
 

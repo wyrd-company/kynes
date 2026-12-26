@@ -163,7 +163,7 @@ fn command_section(page: &mut String, command: &Value, path: &mut Vec<String>) {
         page.push_str("\n### Arguments\n\n| Argument | Description |\n|---|---|\n");
         for argument in arguments {
             let name = argument["name"].as_str().unwrap().replace('-', "_").to_uppercase();
-            writeln!(page, "| {} | {}. |", code(&format!("<{name}>")), cell(&prose(argument["description"].as_str().unwrap()))).unwrap();
+            writeln!(page, "| {} | {} |", code(&format!("<{name}>")), cell(&prose(argument["description"].as_str().unwrap()))).unwrap();
         }
     }
     let options: Vec<&Value> = command["options"].as_array().unwrap().iter().filter(|option| option["name"] != "help").collect();

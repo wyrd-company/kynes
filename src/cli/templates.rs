@@ -8,6 +8,7 @@ use serde_json::Value;
 use super::agent::{AgentArgs, AgentService, Answer};
 use super::answers::Defined;
 use super::holder::{Stop, usage};
+use super::render::is_plain;
 use crate::token;
 
 #[derive(Debug, Args)]
@@ -103,30 +104,61 @@ fn print_template(entry: &Value) {
     for directive in entry["directives"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         println!("  --directive={}", shell_word(directive));
     }
-    if let Some(seconds) = entry["lifetime-seconds"].as_u64() {
-        println!("  --ttl {seconds}s");
+    match entry["lifetime-seconds"].as_u64() {
+        Some(seconds) => println!("  --ttl {}", duration(seconds)),
+        None => println!("  Tokens never expire."),
     }
-    if let Some(seconds) = entry["limits"]["valid-for-seconds"].as_u64() {
-        println!("  --valid-for {seconds}s");
-    }
-    if let Some(tokens) = entry["limits"]["max-tokens"].as_u64() {
-        println!("  --max-tokens {tokens}");
+    let valid_for = entry["limits"]["valid-for-seconds"].as_u64();
+    let max_tokens = entry["limits"]["max-tokens"].as_u64();
+    if valid_for.is_some() || max_tokens.is_some() {
+        println!("  Voucher limits (ignored for token requests)");
+        if let Some(seconds) = valid_for {
+            println!("    --valid-for {}", duration(seconds));
+        }
+        if let Some(tokens) = max_tokens {
+            println!("    --max-tokens {tokens}");
+        }
     }
 }
 
-// Quote terminal text as a shell word. Bash-style escapes keep control
-// characters out of the terminal while retaining the form of the flag.
+/// The longest exact unit a duration flag accepts.
+fn duration(seconds: u64) -> String {
+    for (unit, suffix) in [(86_400, "d"), (3600, "h"), (60, "m")] {
+        if seconds.is_multiple_of(unit) {
+            return format!("{}{suffix}", seconds / unit);
+        }
+    }
+    format!("{seconds}s")
+}
+
+fn needs_escape(character: char) -> bool {
+    !matches!(character, '\'' | '"' | '\\') && !is_plain(character)
+}
+
+/// Quote as a shell word, with a visible escape for characters verification also marks.
 fn shell_word(text: &str) -> String {
-    if text.chars().any(char::is_control) {
-        let escaped: String = text
-            .chars()
-            .map(|character| match character {
-                '\u{0}'..='\u{1f}' | '\u{7f}' => format!("\\x{:02x}", u32::from(character)),
-                '\\' | '\'' => format!("\\{character}"),
-                other if other.is_control() => format!("\\u{:04x}", u32::from(other)),
-                other => other.to_string(),
-            })
-            .collect();
+    if text.chars().any(needs_escape) {
+        let mut escaped = String::new();
+        for character in text.chars() {
+            match character {
+                '\\' | '\'' => {
+                    escaped.push('\\');
+                    escaped.push(character);
+                }
+                other if needs_escape(other) => {
+                    use std::fmt::Write;
+                    let point = u32::from(other);
+                    if point <= 0x7f {
+                        write!(escaped, "\\x{point:02x}").unwrap();
+                    } else if point <= 0xffff {
+                        write!(escaped, "\\u{point:04x}").unwrap();
+                    } else {
+                        write!(escaped, "\\U{point:08x}").unwrap();
+                    }
+                }
+                other => escaped.push(other),
+            }
+        }
         format!("$'{escaped}'")
     } else {
         format!("'{}'", text.replace('\'', "'\\''"))
