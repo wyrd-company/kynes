@@ -83,6 +83,52 @@ kynes skill > ~/.claude/skills/kynes/SKILL.md
 
 The skill is compiled into the binary, so print it again after you upgrade `kynes`.
 
+## Restore the 0.1.4 CLI and skill
+
+On workspaces returning to a 0.1.4 service, use the archive from the [0.1.4 GitHub release](https://github.com/wyrd-company/kynes/releases/tag/0.1.4). Run the following in Bash. It selects the archive for this machine, verifies it against the published checksum, and installs the binary in a directory for this version. It needs `curl`, `tar`, and either `sha256sum` or `shasum`.
+
+```bash
+(
+  set -euo pipefail
+  case "$(uname -s):$(uname -m)" in
+    Linux:x86_64) platform=x86_64-unknown-linux-gnu ;;
+    Linux:aarch64|Linux:arm64) platform=aarch64-unknown-linux-gnu ;;
+    Darwin:arm64) platform=aarch64-apple-darwin ;;
+    *) echo 'No Kynes 0.1.4 archive for this platform.' >&2; exit 1 ;;
+  esac
+  package="kynes-0.1.4-$platform"
+  archive="$package.tar.gz"
+  release_url=https://github.com/wyrd-company/kynes/releases/download/0.1.4
+  install_dir="$HOME/.local/kynes/0.1.4/bin"
+  scratch=$(mktemp -d)
+  trap 'rm -rf -- "${scratch:?}"' EXIT
+  cd "$scratch"
+  curl -fsSLO "$release_url/$archive"
+  curl -fsSLO "$release_url/SHA256SUMS"
+  awk -v archive="$archive" '$2 == archive { print; found++ } END { exit found != 1 }' SHA256SUMS > archive.sha256
+  if command -v sha256sum >/dev/null; then
+    sha256sum -c archive.sha256
+  else
+    shasum -a 256 -c archive.sha256
+  fi
+  tar -xzf "$archive" "$package/kynes"
+  mkdir -p "$install_dir"
+  install -m 0755 "$package/kynes" "$install_dir/kynes"
+  "$install_dir/kynes" --version
+)
+```
+
+Put `$HOME/.local/kynes/0.1.4/bin` before the Homebrew bin directory in the agent runner's `PATH`. Check `kynes --version` from that environment. If the runner keeps a copy of the skill, export it again to that directory. For Claude Code:
+
+```bash
+export PATH="$HOME/.local/kynes/0.1.4/bin:$PATH"
+kynes --version &&
+  mkdir -p ~/.claude/skills/kynes &&
+  kynes skill > ~/.claude/skills/kynes/SKILL.md
+```
+
+Restart the agent runner if needed for it to pick up the path and skill.
+
 ## Check the agent's identity
 
 A holder's identity comes from its environment: `T3CODE_THREAD_ID` in a T3 Code thread, and `DAG_NAME` with `DAG_RUN_ID` in a Dagu step. Run `kynes whoami` where your agent runs to see what Kynes detects:

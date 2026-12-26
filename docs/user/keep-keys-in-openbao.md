@@ -94,7 +94,7 @@ Each block below prints a last line that says what it did. Go on only when you s
 
 **When the service already signs in to OpenBao with an AppRole, do not write this policy yet.** First follow [Check an existing secret id first](#check-an-existing-secret-id-first) to its end, and stop there if a step of it fails: with this policy, whoever holds the secret id reads every client's secret.
 
-The service creates and reads keys under its prefix, and reads its own secrets and its clients'. Save this policy as `kynes.hcl`:
+The service creates and reads keys under its prefix and reads its own secrets and its clients'. For an upgrade, read your policy with `bao policy read kynes`, keep its existing rules, and add the clients' read rule below at the mount and prefix you use. `bao policy write` replaces the whole named policy. For a new service, save this example as `kynes.hcl`:
 
 ```hcl
 path "secret/data/kynes/operators/*" {
@@ -118,10 +118,10 @@ The second path is for the secrets the service reads from OpenBao, such as the c
 
 ## Store the service's own secrets
 
-Keep the cookie key in OpenBao, and the OIDC client secret too if you like, at the path the policy names. The cookie key is random text of at least 32 bytes. This creates one and gives it to `bao` on standard input, so it is in no program's arguments, which other users of the machine can list, and nothing is stored when creating it fails:
+Skip this step when the service has a cookie key. Keep the cookie key in OpenBao at the path the policy names. The cookie key is random text of at least 32 bytes. This passes it to `bao` on standard input and creates the path only if it has never been written. If the path already exists, keep its values. To add a missing field to an existing path, use `bao kv patch` for that field. A plain `bao kv put` replaces every field at the path.
 
 ```sh
-(value=$(openssl rand -base64 48) && printf %s "$value" | bao kv put -mount=secret kynes/service cookie-key=-)
+(value=$(openssl rand -base64 48) && printf %s "$value" | bao kv put -mount=secret -cas=0 kynes/service cookie-key=-)
 ```
 
 The configuration then names it by path and key:
@@ -135,10 +135,10 @@ cookie-key:
 
 ## Store the secret of each client
 
-A [client](run-the-service.md#let-agents-submit-requests) and the service read the same secret. A service that was set up without clients has a policy that does not allow it: to change that, begin with [Check an existing secret id first](#check-an-existing-secret-id-first), which leads to the policy. Keep each client's secret at a path of its own, and create it as the cookie key above:
+A [client](run-the-service.md#let-agents-submit-requests) and the service read the same secret. A service that was set up without clients has a policy that does not allow it: to change that, begin with [Check an existing secret id first](#check-an-existing-secret-id-first), which leads to the policy. Keep each client's secret at a path of its own. Use the existing secret if that client already has one. This command creates a secret only at a path that has never been written:
 
 ```sh
-(value=$(openssl rand -base64 48) && printf %s "$value" | bao kv put -mount=secret kynes/clients/my-workspace secret=-)
+(value=$(openssl rand -base64 48) && printf %s "$value" | bao kv put -mount=secret -cas=0 kynes/clients/my-workspace secret=-)
 ```
 
 The service's configuration names it for that client:
@@ -173,7 +173,7 @@ Enable the AppRole method, unless your server has it at `approle/` already:
 bao auth enable approle
 ```
 
-Create the service's role. This prints its role id:
+For a new service role, run this block to create it and print its role ID. For an existing role, keep its settings and run only the second command to read its role ID.
 
 ```sh
 bao write auth/approle/role/kynes token_policies=kynes token_ttl=1m token_max_ttl=5m &&
