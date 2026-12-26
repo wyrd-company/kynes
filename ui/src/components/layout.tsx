@@ -29,7 +29,10 @@ export function AppLayout() {
       queryClient.clear();
       await navigate({ to: "/sign-in" });
     },
-    onError: (error) => toast.error(`Signing out failed. ${describeError(error)}`, { duration: Infinity }),
+    onError: (error) =>
+      toast.error(`Signing out failed. ${describeError(error)}`, {
+        duration: Infinity,
+      }),
   });
 
   return (
@@ -42,22 +45,33 @@ export function AppLayout() {
       </a>
       <header className="bg-card border-b">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 sm:px-6">
-          <Link to="/tokens" className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+          <Link
+            to="/tokens"
+            className="flex items-center gap-2 text-lg font-semibold tracking-tight"
+          >
             <KynesMark />
             Kynes
           </Link>
-          <nav aria-label="Main" className="order-last w-full sm:order-none sm:w-auto">
+          <nav
+            aria-label="Main"
+            className="order-last w-full sm:order-none sm:w-auto"
+          >
             <ul className="-mx-2 flex flex-wrap gap-1">
               {NAV.map((item) => (
                 <li key={item.to}>
                   <Link
                     to={item.to}
                     activeOptions={{ exact: item.exact }}
-                    className="text-muted-foreground hover:bg-accent hover:text-accent-foreground aria-[current=page]:text-foreground aria-[current=page]:bg-accent inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-sm font-medium aria-[current=page]:font-semibold aria-[current=page]:underline aria-[current=page]:decoration-2 aria-[current=page]:underline-offset-[6px]"
+                    className="group text-muted-foreground hover:bg-accent hover:text-accent-foreground aria-[current=page]:text-foreground aria-[current=page]:bg-accent inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-sm font-medium aria-[current=page]:font-semibold"
                   >
-                    {item.label}
+                    <span className="group-aria-[current=page]:underline group-aria-[current=page]:decoration-2 group-aria-[current=page]:underline-offset-[6px]">
+                      {item.label}
+                    </span>
                     {item.to === "/requests" && waitingCount > 0 && (
-                      <Badge variant="info" aria-label={`${waitingCount} waiting for you`}>
+                      <Badge
+                        variant="info"
+                        aria-label={`${waitingCount} waiting for you`}
+                      >
                         {waitingCount}
                       </Badge>
                     )}
@@ -69,17 +83,28 @@ export function AppLayout() {
           <div className="ml-auto flex items-center gap-3">
             {me.data && (
               <span className="text-muted-foreground text-sm">
-                Signed in as <span className="text-foreground font-medium">{me.data.operator}</span>
+                Signed in as{" "}
+                <span className="text-foreground font-medium">
+                  {me.data.operator}
+                </span>
               </span>
             )}
-            <Button variant="ghost" size="sm" onClick={() => signOut.mutate()} disabled={signOut.isPending}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => signOut.mutate()}
+              disabled={signOut.isPending}
+            >
               <LogOutIcon aria-hidden />
               Sign out
             </Button>
           </div>
         </div>
       </header>
-      <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">
+      <main
+        id="main"
+        className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6"
+      >
         <Outlet />
       </main>
       <footer className="border-t">
