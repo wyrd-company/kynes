@@ -145,7 +145,7 @@ const SIDES = {
 function Side({ change, word, children }: { change: keyof typeof SIDES; word: string; children: ReactNode }) {
   return (
     <div className={`text-foreground rounded-sm border-l-2 px-3 py-1.5 ${SIDES[change]}`}>
-      <span className="text-xs font-medium">{word}</span>
+      <span className="text-sm font-medium">{word}</span>
       <div className="min-w-0 wrap-anywhere">{children}</div>
     </div>
   );

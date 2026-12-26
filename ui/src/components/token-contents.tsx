@@ -31,7 +31,7 @@ export function GrantList({
               <VisibleText text={grant.value} exact={exact?.get(grant.value)} />
             )}
           </span>
-          <span className={grant.delegable ? "text-success text-xs font-medium" : "text-muted-foreground text-xs"}>
+          <span className={grant.delegable ? "text-success text-sm font-medium" : "text-muted-foreground text-sm"}>
             {grant.delegable ? "delegable" : "not delegable"}
           </span>
         </li>
