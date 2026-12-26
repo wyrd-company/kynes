@@ -25,15 +25,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { VisibleText } from "@/components/visible-text";
-import {
-  ApiError,
-  api,
-  describeError,
-  type RequestEntry,
-  type RequestTemplate,
-  type TokenEntry,
-  type TokenRequest,
-} from "@/lib/api";
+import { ApiError, api, describeError, type RequestEntry, type TokenEntry, type TokenRequest } from "@/lib/api";
 import { requestQuery, tokenQuery, tokensQuery, useMe } from "@/lib/queries";
 import { formatDateTime } from "@/lib/time";
 import { formFromRequest } from "@/lib/token-form";
@@ -180,7 +172,7 @@ export function RequestDetailView({ id }: { id: string }) {
                   Review every field below—agent-submitted text is untrusted. You can edit any field before previewing
                   and signing, or deny the request.
                 </p>
-                <RequestSource template={query.data.requested.template} />
+                <RequestSource entry={query.data} />
                 {query.data.requested.template?.owner && (
                   <p className="mt-2">
                     If you approve, the agent can collect the token and read the terms you signed, including any kept
@@ -316,7 +308,7 @@ function UnstoredRequest({
           <PreviewSummary request={approved} operator={operator} />
         </Section>
         <Section title="Original request">
-          <RequestSource template={entry.requested.template} />
+          <RequestSource entry={entry} />
           <PreviewSummary request={entry.requested} operator={operator} />
         </Section>
       </div>
@@ -406,7 +398,7 @@ function DecidedRequest({
         )}
 
         <Section title="Original request">
-          <RequestSource template={entry.requested.template} />
+          <RequestSource entry={entry} />
           <PreviewSummary request={entry.requested} operator={decidedBy} />
         </Section>
       </div>
@@ -414,7 +406,10 @@ function DecidedRequest({
   );
 }
 
-function RequestSource({ template }: { template?: RequestTemplate }) {
+/** Where the content of a request comes from. When it presented a voucher, that is the voucher's operator, and what the agent chose of it is not told apart. */
+function RequestSource({ entry }: { entry: RequestEntry }) {
+  if (entry["presented-voucher-id"] !== null) return null;
+  const { template } = entry.requested;
   return (
     <p className="my-2 wrap-anywhere">
       {template ? (

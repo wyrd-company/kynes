@@ -612,6 +612,41 @@ test("an ordinary request attributes all fields together before and after a deci
   await checkView(page, "ordinary-request-decided");
 });
 
+test("a request that a voucher approved shows no source for its fields, also while its token is not stored", async ({
+  request,
+}) => {
+  const page = carol.page;
+  const { text } = (await call(page, "POST", "/api/vouchers", {
+    label: "Prepare any deployment",
+    "operator-choice": { delegable: true },
+    grants: [{ name: "deploy", value: "staging", delegable: true }],
+    directives: ["Check CI before deploying"],
+    "lifetime-seconds": 3600,
+    limits: { "max-tokens": 2 },
+  })) as { text: string };
+  const presented = { voucher: text, subject: { kind: "t3-thread", id: "deployment-agent" } };
+  const mark = page.getByText(/(?:From|from) (?:agent|template)$/);
+  const shown = async (url: string, status: string) => {
+    await page.goto(url);
+    await expect(page.getByRole("heading", { level: 2, name: "Original request" })).toBeVisible();
+    await expect(page.getByText(status, { exact: true })).toBeVisible();
+    await expect(page.getByText("Prepare any deployment").first()).toBeVisible();
+    await expect(page.getByText(whollyFromAgent)).toHaveCount(0);
+    await expect(mark).toHaveCount(0);
+    await expect(page.getByText(/^Started from/)).toHaveCount(0);
+  };
+  const approved = await submitRequest(request, origin, presented);
+  expect(approved.status()).toBe(201);
+  await shown((await approved.json())["review-url"], "Approved");
+
+  await page.request.get("/dev/storing?works=false");
+  const held = await submitRequest(request, origin, { ...presented, "operator-choice": null });
+  await page.request.get("/dev/storing?works=true");
+  expect(held.status()).toBe(503);
+  const { requests } = (await call(page, "GET", "/api/requests")) as { requests: { id: string }[] };
+  await shown(`/requests/${requests[0]?.id}`, "The token is signed but not stored");
+});
+
 async function documentRect(element: Locator) {
   return element.evaluate((node) => {
     const { left, top, width, height } = node.getBoundingClientRect();
