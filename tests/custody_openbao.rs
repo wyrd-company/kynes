@@ -2,20 +2,19 @@
 //!
 //! It is ignored by `task test` and `cargo test`, which need neither Docker nor the network.
 
+#[path = "support/openbao.rs"]
+mod openbao;
 mod support;
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Read};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::str::FromStr;
-use std::sync::{Arc, Mutex};
-use std::thread;
 
 use base64::Engine;
 use kynes::config::secret::{Secret, SecretSource, SecretString};
-use kynes::config::vault::ensure_tls_provider;
 use kynes::server::auth::Sessions;
 use kynes::token::{self, Context, PrivateKey, PublicKey, Reason};
+use openbao::{OpenBao, Running};
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
 use support::OpenApi;
@@ -24,89 +23,6 @@ use time::format_description::well_known::Rfc3339;
 
 const PUBLIC_URL: &str = "http://kynes.test";
 const COOKIE_KEY: &str = "a-cookie-key-for-the-custody-test-of-at-least-32-bytes";
-
-fn required(name: &str) -> String {
-    std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set: run this test with `task test:openbao`"))
-}
-
-/// OpenBao's HTTP API, as its root.
-struct OpenBao {
-    http: reqwest::Client,
-    address: String,
-    root: String,
-}
-
-impl OpenBao {
-    async fn call(&self, method: Method, path: &str, body: Option<Value>) -> Value {
-        let mut request = self.http.request(method.clone(), format!("{}/v1/{path}", self.address)).header("X-Vault-Token", &self.root);
-        if let Some(body) = body {
-            request = request.header("Content-Type", "application/json").body(body.to_string());
-        }
-        let response = request.send().await.unwrap();
-        let status = response.status();
-        let text = response.text().await.unwrap();
-        assert!(status.is_success(), "OpenBao answered {status} to {method} {path}: {text}");
-        serde_json::from_str(&text).unwrap_or(Value::Null)
-    }
-
-    /// An AppRole whose policy can create, read and update the keys under `secret/kynes/operators/`, and nothing else beyond OpenBao's default policy: its role id and a secret id.
-    async fn approle(&self) -> (String, String) {
-        self.call(Method::POST, "sys/auth/approle", Some(json!({ "type": "approle" }))).await;
-        let policy = r#"path "secret/data/kynes/operators/*" { capabilities = ["create", "read", "update"] }"#;
-        self.call(Method::PUT, "sys/policies/acl/kynes", Some(json!({ "policy": policy }))).await;
-        self.call(Method::POST, "auth/approle/role/kynes", Some(json!({ "token_policies": ["kynes"], "token_ttl": "10m" }))).await;
-        let role_id = self.call(Method::GET, "auth/approle/role/kynes/role-id", None).await["data"]["role_id"].as_str().unwrap().to_owned();
-        let secret_id =
-            self.call(Method::POST, "auth/approle/role/kynes/secret-id", None).await["data"]["secret_id"].as_str().unwrap().to_owned();
-        (role_id, secret_id)
-    }
-}
-
-/// A running `kynes serve` whose standard output and error are collected.
-struct Running {
-    child: Child,
-    address: String,
-    output: Arc<Mutex<String>>,
-    readers: Vec<thread::JoinHandle<()>>,
-}
-
-impl Running {
-    fn start(mut command: Command) -> Running {
-        let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        let mut stderr = BufReader::new(child.stderr.take().unwrap());
-        let mut line = String::new();
-        stderr.read_line(&mut line).unwrap();
-        let output = Arc::new(Mutex::new(line.clone()));
-        let Some(address) = line.trim().strip_prefix("listening on http://").map(str::to_owned) else {
-            let _ = child.kill();
-            let mut rest = String::new();
-            let _ = stderr.read_to_string(&mut rest);
-            panic!("kynes serve did not start: {line}{rest}");
-        };
-        let mut readers = Vec::new();
-        let mut collect = |mut source: Box<dyn Read + Send>| {
-            let output = output.clone();
-            readers.push(thread::spawn(move || {
-                let mut text = String::new();
-                let _ = source.read_to_string(&mut text);
-                output.lock().unwrap().push_str(&text);
-            }));
-        };
-        collect(Box::new(stderr));
-        collect(Box::new(child.stdout.take().unwrap()));
-        Running { child, address, output, readers }
-    }
-
-    /// Stops the service and returns everything it wrote.
-    fn stop(mut self) -> String {
-        self.child.kill().unwrap();
-        self.child.wait().unwrap();
-        for reader in self.readers.drain(..) {
-            reader.join().unwrap();
-        }
-        self.output.lock().unwrap().clone()
-    }
-}
 
 /// Every exchange with the service, checked against the OpenAPI document and kept to search afterwards.
 struct Client {
@@ -168,9 +84,8 @@ fn database(path: &std::path::Path) -> (String, Vec<u8>) {
 #[tokio::test]
 #[ignore = "needs an OpenBao development server in Docker: run `task test:openbao`"]
 async fn openbao_custody_signs_with_a_key_that_appears_in_no_response_log_line_or_database_row() {
-    ensure_tls_provider();
-    let http = reqwest::Client::builder().no_proxy().build().unwrap();
-    let openbao = OpenBao { http: http.clone(), address: required("KYNES_TEST_OPENBAO_ADDR"), root: required("KYNES_TEST_OPENBAO_TOKEN") };
+    let openbao = OpenBao::from_environment();
+    let http = openbao.http.clone();
     let (role_id, secret_id) = openbao.approle().await;
 
     let dir = tempfile::tempdir().unwrap();

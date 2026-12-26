@@ -141,6 +141,18 @@ fn the_committed_examples_validate_against_their_schemas_and_load() {
 }
 
 #[test]
+fn the_client_schema_of_0_1_4_accepts_the_example_client_file() {
+    let schema: Value = serde_json::from_str(include_str!("fixtures/configuration.client.0.1.4.schema.json")).unwrap();
+    let example: Value = serde_saphyr::from_str(&std::fs::read_to_string(repository("docs/user/examples/client.yml")).unwrap()).unwrap();
+    let errors: Vec<String> = jsonschema::validator_for(&schema)
+        .unwrap()
+        .iter_errors(&example)
+        .map(|error| format!("{error} at {}", error.instance_path()))
+        .collect();
+    assert!(errors.is_empty(), "installed copies would refuse the file, and could not verify a token: {errors:?}");
+}
+
+#[test]
 fn the_client_reads_the_system_file_then_the_user_file() {
     let fixture = Fixture::new();
     fixture.write("etc/client.yml", "service-url: https://system.example.com\noffline: true\n");

@@ -51,7 +51,7 @@ jobs:
         working-directory: ui
       - run: task test:browser
 
-  # Key custody against an OpenBao development server, which needs Docker and so is not part of `task check`.
+  # Key custody and clients' secrets against an OpenBao development server, which needs Docker and so is not part of `task check`.
   openbao:
     runs-on: ubuntu-latest
     steps:
