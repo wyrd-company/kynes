@@ -242,7 +242,8 @@ test("decisions by another operator close old voucher, token and template review
       }
       await decideElsewhere(passive);
       await comeBack(page);
-      await expect(page.getByRole("alert")).toContainText("This request is no longer available for review");
+      await expect(page.getByRole("alert")).toContainText("Request no longer available");
+      await expect(page.getByRole("alert").locator("[data-slot=alert-title]")).toHaveCSS("-webkit-line-clamp", "none");
       await expect(page.getByRole("alert")).toBeFocused();
       await expect(page.getByRole("button", { name: /Deny request|Approve|Preview/ })).toHaveCount(0);
       await checked(page, `request-${kind}-no-longer-available`);
@@ -291,7 +292,7 @@ test("checking again after a lost voucher decision closes the review when the re
     await call(colleague.page, "POST", `/api/requests/${id}/deny`);
     await page.unroute(pattern);
     await check.click();
-    await expect(page.getByRole("alert")).toContainText("This request is no longer available for review");
+    await expect(page.getByRole("alert")).toContainText("Request no longer available");
     await expect(page.getByRole("alert")).toBeFocused();
     await expect(page.getByRole("button", { name: /Deny request|Approve|Preview|Check request again/ })).toHaveCount(0);
   } finally {
