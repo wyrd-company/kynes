@@ -1,7 +1,7 @@
 // Keeps a page to the operator whose session it was opened in. A browser has one session for all its tabs, and another tab can end it or start another operator's. What this page holds by then, on screen, in its forms and in memory, is not that operator's to see.
 
 import type { QueryClient } from "@tanstack/react-query";
-import { ApiError, checkBeforeEachChange, type Me } from "@/lib/api";
+import { ApiError, api, checkBeforeEachChange, type Me } from "@/lib/api";
 import { meQuery } from "@/lib/queries";
 
 /** Where the tabs of a browser tell each other whose session it has: the operator's handle, which is public, and nothing else. */
@@ -54,10 +54,14 @@ export function followSession(queryClient: QueryClient, drop: () => void) {
 
   // Check the session before sending a change, and send the page's operator for the service to check again.
   checkBeforeEachChange(
-    async () => {
+    async (signal) => {
       const expected = operator;
       if (expected === null) return null;
-      const now = await queryClient.fetchQuery({ ...meQuery, staleTime: 0, retry: false });
+      // A timed change owns its read so a timeout aborts it and a retry starts a fresh one.
+      const now = signal
+        ? await api.checkSession(signal)
+        : await queryClient.fetchQuery({ ...meQuery, staleTime: 0, retry: false });
+      if (signal) queryClient.setQueryData(meQuery.queryKey, now);
       if (now.operator !== expected) throw new ApiError(401, "signed-out", "Another operator has signed in.");
       return expected;
     },
