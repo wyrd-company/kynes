@@ -111,6 +111,7 @@ test("reviews an agent's revision against the current one and holds the editor w
   expect((await call(page, "GET", `/api/requests/${request}`)).status).toBe("pending");
   await checkView(page, "proposal-stale-revision");
 
+  await page.setViewportSize({ width: 390, height: 844 });
   await keep.click();
   await expect(warning).toBeFocused();
   await expect(lostWindow).toBeInViewport();
@@ -118,7 +119,6 @@ test("reviews an agent's revision against the current one and holds the editor w
   await checkView(page, "proposal-loss-accepted");
 
   // Another refusal requires a fresh acknowledgment, with the warning and approval both in view.
-  await page.setViewportSize({ width: 390, height: 844 });
   await revise(coworker.page, id, 3, { label: "One more change" });
   await approve.click();
   await expect(warning).toBeFocused();

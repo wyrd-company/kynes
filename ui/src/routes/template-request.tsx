@@ -327,12 +327,12 @@ function ReviewProposal({
                       aria-label="Changes approval would undo"
                       // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users can scroll long comparisons.
                       tabIndex={0}
-                      className="text-foreground bg-card grid max-h-[32vh] w-full min-w-0 gap-4 overflow-auto rounded-md border p-3"
+                      className="text-foreground bg-card grid max-h-[36vh] w-full min-w-0 gap-4 overflow-auto rounded-md border p-3 [scrollbar-gutter:stable] [scrollbar-width:thin]"
                     >
                       {changes.map(({ revision, terms }) => (
                         <div key={revision.revision} className="grid min-w-0 gap-2">
                           <p>
-                            Revision {revision.revision}, saved by <RevisedBy revision={revision} />.
+                            Revision {revision.revision}, saved by <VisibleText text={revision["revised-by"]} />.
                           </p>
                           <TermsChanges changes={terms} />
                         </div>

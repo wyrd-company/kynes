@@ -86,6 +86,20 @@ function listLosses<Item>(
 export function revisionLosses(revisions: TemplateRevision[], draft: Terms) {
   if (revisions.length < 2) return [];
   const changes = revisions.map((revision) => ({ revision, terms: [] as Difference[] }));
+  listLosses(
+    revisions,
+    draft,
+    ({ directives }) => directives,
+    (directive) => directive,
+    (index, directives) => changes[index].terms.push({ part: "Directives", directives }),
+  );
+  listLosses(
+    revisions,
+    draft,
+    ({ grants }) => grants,
+    ({ name, value, delegable }) => JSON.stringify([name, value, delegable]),
+    (index, grants) => changes[index].terms.push({ part: "Grants", grants }),
+  );
   for (const [part, display] of Object.entries(values)) {
     const history = revisions.map(display);
     const latest = history[history.length - 1];
@@ -94,19 +108,5 @@ export function revisionLosses(revisions: TemplateRevision[], draft: Terms) {
       changes[lastChange(history, (value) => value === latest)].terms.push({ part, before: latest, after: proposed });
     }
   }
-  listLosses(
-    revisions,
-    draft,
-    ({ grants }) => grants,
-    ({ name, value, delegable }) => JSON.stringify([name, value, delegable]),
-    (index, grants) => changes[index].terms.push({ part: "Grants", grants }),
-  );
-  listLosses(
-    revisions,
-    draft,
-    ({ directives }) => directives,
-    (directive) => directive,
-    (index, directives) => changes[index].terms.push({ part: "Directives", directives }),
-  );
   return changes.filter(({ terms }) => terms.length > 0).reverse();
 }
