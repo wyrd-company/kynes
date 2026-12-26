@@ -108,6 +108,104 @@ test("a space that cannot be seen shows before a token is signed, and not while 
   await expect(page.getByTestId("preview")).not.toContainText("U+000A");
 });
 
+/** Copies what is selected, with the keys or with the command behind the browser's menu, and returns what the clipboard holds then. */
+async function copied(page: Page, how: "keys" | "menu"): Promise<string> {
+  await page.evaluate(() => navigator.clipboard.writeText("nothing was copied"));
+  if (how === "keys") await page.keyboard.press("ControlOrMeta+c");
+  else await page.evaluate(() => document.execCommand("copy"));
+  return page.evaluate(() => navigator.clipboard.readText());
+}
+
+test("copying a text that carries marks gives what it holds, wherever it is shown", async () => {
+  const { page } = grace;
+  const held = {
+    label: "Two  spaces,\u00A0one that stays,\u202E a turn and an end ",
+    ...grant("example/repo  "),
+    directives: ["Ask first \n\ttwice\n"],
+  };
+  /** Copies the whole of a part of the page, and finds the texts in it as they are, without a mark. */
+  const gives = async (part: Locator, texts: string[]) => {
+    await expect(part).toContainText("U+0020 ×2");
+    for (const how of ["keys", "menu"] as const) {
+      await part.selectText();
+      const text = await copied(page, how);
+      for (const one of texts) expect(text, how).toContain(one);
+      expect(text, how).not.toMatch(/U\+[0-9A-F]{4}|space, /);
+    }
+  };
+  const texts = [held.label, "example/repo  ", held.directives[0]];
+
+  // The preview, of a token here and of a request below.
+  const id = await createTemplate(page, unique("copied"), held);
+  await page.goto(`/tokens/new?template=${id}`);
+  await page.getByLabel("Id").fill("x");
+  await page.getByRole("button", { name: "Preview" }).click();
+  const preview = page.getByTestId("preview");
+  const facts = [`label("${held.label}");`, 'grant("merge", "example/repo  ");'];
+  await gives(preview, facts);
+  await gives(page.getByRole("region", { name: "Preview" }).locator("dl"), texts);
+
+  // A part of it: from within a word to within another with the mouse, and from there to the end of the line with the keys.
+  const start = (text: string) =>
+    preview.evaluate((pre, text) => {
+      const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const at = node.textContent?.indexOf(text) ?? -1;
+        if (at < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + 1);
+        const { left, top, height } = range.getBoundingClientRect();
+        return { x: left + 1, y: top + height / 2 };
+      }
+      throw new Error(`"${text}" is not in the preview`);
+    }, text);
+  await preview.scrollIntoViewIfNeeded();
+  const [from, to] = [await start("wo"), await start("ces,")];
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 5 });
+  await page.mouse.up();
+  expect(await copied(page, "keys")).toBe("wo  spa");
+  await page.keyboard.press("Shift+End");
+  expect(await copied(page, "menu")).toBe(`${held.label.slice(1)}");`);
+
+  // The token list, where a mark is also heard for what it is, and the character that it stands for is not.
+  await call(page, "POST", "/api/tokens", { ...held, subject: { kind: "other", id: "x" } });
+  await page.goto("/tokens");
+  const inList = (list: Page) =>
+    list
+      .getByRole("listitem")
+      .filter({ has: list.getByRole("heading", { name: /^Two/ }) })
+      .first();
+  await gives(inList(page), texts);
+  await expect(inList(page).getByRole("heading")).toHaveAccessibleName(
+    "TwoU+0020 ×2 (space, 2 times) spaces,U+00A0 (no-break space) one that stays,U+202E (right-to-left override) a turn and an endU+0020 (space)",
+  );
+
+  const request = await submitRequest(page.request, origin, { ...held, subject: { kind: "other", id: "x" } });
+  await page.goto("/requests");
+  await gives(inList(page), texts);
+  await page.goto(`/requests/${(await request.json()).id}`);
+  await page.getByRole("button", { name: "Preview" }).click();
+  await gives(preview, facts);
+  await call(page, "POST", `/api/requests/${(await request.json()).id}/deny`);
+
+  // A comparison, which also marks letters that can be seen.
+  await revise(page, id, 1, {
+    label: "Two spaces, one that stays, a turn and an end",
+    ...grant("ex\u0430mple/repo"),
+    directives: ["Ask first\ntwice"],
+  });
+  await page.goto(`/templates/${id}`);
+  await gives(section(page, "Compare revisions").locator("dl"), [
+    ...texts,
+    "Two spaces, one that stays, a turn and an end",
+    "ex\u0430mple/repo",
+    "Ask first\ntwice",
+  ]);
+});
+
 test("a comparison is written in text that can be read", async () => {
   const { page } = grace;
   const id = await createTemplate(page, unique("captions"));

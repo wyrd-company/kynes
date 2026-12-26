@@ -60,7 +60,7 @@ test("a visitor without a session is sent to sign in, and a refused sign-in says
   // Anyone can write such a link: the claim is plain text, and its hidden characters show.
   await page.goto("/sign-in?refused=invalid-handle&claim=%3Cb%3E%E2%80%AEevil");
   await expect(page.getByRole("alert")).toContainText(
-    "Your <b>U+202E (right-to-left override)evil claim is not a handle",
+    "Your <b>U+202E (right-to-left override)\u202Eevil claim is not a handle",
   );
   await page.goto("/sign-in?refused=missing-claim&claim=operator");
   await expect(page.getByRole("alert")).toContainText("Your account has no operator claim");
@@ -297,8 +297,8 @@ test("characters that would be invisible show as marks", async ({ page, baseURL 
   const live = page.getByRole("list", { name: "Live tokens" });
   const item = (label: RegExp) =>
     live.getByRole("listitem").filter({ has: page.getByRole("heading", { name: label }) });
-  await expect(item(/^two/)).toContainText("twoU+000D (carriage return)lines");
-  await expect(item(/^two/)).toContainText("Line oneU+000D (carriage return)Line two");
+  await expect(item(/^two/)).toContainText("twoU+000D (carriage return)\rlines");
+  await expect(item(/^two/)).toContainText("Line oneU+000D (carriage return)\rLine two");
   for (const mark of ["U+202E", "U+200B"]) await expect(item(/^invoice/)).toContainText(mark);
   await checkView(page, "tokens-hidden-characters");
 });
