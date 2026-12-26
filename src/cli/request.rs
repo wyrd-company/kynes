@@ -38,7 +38,7 @@ pub struct RequestArgs {
     /// Suggest a directive that binds every holder. May repeat.
     #[arg(long, value_name = "TEXT", value_parser = NonEmptyStringValueParser::new())]
     pub directive: Vec<String>,
-    /// Request an expiry this long from now, such as 90m, 2h or 1d.
+    /// Request a token that lasts this long, counted from when it is signed, such as 90m, 2h or 1d.
     #[arg(long, value_name = "DURATION", value_parser = holder::parse_ttl, conflicts_with = "expires_at")]
     pub ttl: Option<Duration>,
     /// Request an expiry at this RFC 3339 timestamp, such as 2026-12-25T08:00:00Z.
@@ -107,24 +107,19 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
     }
 
     let now = OffsetDateTime::now_utc();
-    let expires_at = match (args.ttl, args.expires_at) {
-        (Some(ttl), None) => {
-            let at = now
-                .checked_add(ttl.try_into().map_err(|_| usage("the time to live is too long"))?)
-                .ok_or_else(|| usage("the time to live is too long"))?;
-            let at = at.to_offset(time::UtcOffset::UTC).replace_nanosecond(0).unwrap_or(at);
+    let expires_at = match args.expires_at {
+        Some(at) if at <= now => return Err(usage("the expiry time must be in the future")),
+        Some(at) => {
+            let at = at.checked_to_offset(time::UtcOffset::UTC).ok_or_else(|| usage("the expiry time is after the year 9999"))?;
+            let at = at.replace_nanosecond(0).unwrap_or(at);
             Some(at.format(&Rfc3339).map_err(|_| usage("the expiry time could not be formatted"))?)
         }
-        (None, Some(at)) => {
-            if at <= now {
-                return Err(usage("the expiry time must be in the future"));
-            }
-            let at = at.to_offset(time::UtcOffset::UTC).replace_nanosecond(0).unwrap_or(at);
-            Some(at.format(&Rfc3339).map_err(|_| usage("the expiry time could not be formatted"))?)
-        }
-        (None, None) => None,
-        (Some(_), Some(_)) => return Err(usage("--ttl and --expires-at cannot be used together")),
+        None => None,
     };
+    if let Some(ttl) = args.ttl {
+        let lasts = ttl.try_into().ok().and_then(|ttl: time::Duration| now.checked_add(ttl));
+        lasts.ok_or_else(|| usage("the time to live is too long"))?;
+    }
 
     let operator_choice = if args.operator_choice_delegable {
         Some(json!({ "delegable": true }))
@@ -142,6 +137,8 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
         ("directives", json!(args.directive)),
         ("expires-at", json!(expires_at)),
     ];
-    let content = content.map(|(name, value)| (name.to_owned(), value)).into_iter().collect();
+    // Without a time to live the field is left out, because a service that has no lifetimes yet refuses it.
+    let lifetime = args.ttl.map(|ttl| ("lifetime-seconds", json!(ttl.as_secs())));
+    let content = content.into_iter().chain(lifetime).map(|(name, value)| (name.to_owned(), value)).collect();
     Ok(pickup::submit("token", content, &args.agent, &args.wait, args.json).await)
 }

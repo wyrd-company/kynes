@@ -26,6 +26,7 @@ use super::custody::SignError;
 use super::store::{
     AddOutcome, ClaimOutcome, DenyOutcome, OperatorRecord, RequestKind, RequestRecord, RequestStatus, StoreError, TokenRecord,
 };
+use super::terms::{self, Nonconforming};
 use super::{Attempt, Service, Unstored};
 use crate::identity::{Identity, IdentityError, Kind};
 use crate::token::{self, Grant, GrantEntry, OPERATOR_GRANT, RequestError, TokenRequest};
@@ -154,6 +155,12 @@ impl From<StoreError> for ApiError {
     }
 }
 
+impl From<Nonconforming> for ApiError {
+    fn from(error: Nonconforming) -> ApiError {
+        ApiError::invalid(error.field, error.reason)
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         if self.status.is_server_error() {
@@ -272,11 +279,21 @@ pub struct TokenRequestBody {
     pub directives: Vec<String>,
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub expires_at: Option<OffsetDateTime>,
+    #[serde(default)]
+    pub lifetime_seconds: Option<i64>,
 }
 
 impl TokenRequestBody {
-    /// The `token` module's request. Only the subject is checked here, because the module takes it already parsed; the module checks the rest.
-    fn to_request(&self) -> Result<TokenRequest, ApiError> {
+    /// The `token` module's request for a token signed at `now`, from which a lifetime counts. Only the subject and the times are checked here, because the module takes them already parsed and worked out; the module checks the rest.
+    fn to_request(&self, now: OffsetDateTime) -> Result<TokenRequest, ApiError> {
+        let expires = match (self.expires_at, self.lifetime_seconds) {
+            (Some(_), Some(_)) => {
+                return Err(ApiError::invalid("lifetime-seconds", "give either expires-at or lifetime-seconds, not both"));
+            }
+            (Some(at), None) => Some(in_utc(at).ok_or_else(|| ApiError::invalid("expires-at", "the expiry is after the year 9999"))?),
+            (None, None) => None,
+            (None, Some(seconds)) => Some(terms::after("lifetime-seconds", seconds, now)?),
+        };
         let kind: Kind = self.subject.kind.parse().map_err(|error: IdentityError| ApiError::invalid("subject.kind", error.to_string()))?;
         let subject = Identity::new(kind, self.subject.id.clone()).map_err(|error| ApiError::invalid("subject.id", error.to_string()))?;
         Ok(TokenRequest {
@@ -289,7 +306,7 @@ impl TokenRequestBody {
                 .map(|row| GrantEntry { grant: Grant::new(&row.name, &row.value), delegable: row.delegable })
                 .collect(),
             directives: self.directives.clone(),
-            expires: self.expires_at,
+            expires,
         })
     }
 }
@@ -306,6 +323,7 @@ struct TokenEntry {
     directives: Vec<String>,
     issued_at: String,
     expires_at: Option<String>,
+    lifetime_seconds: Option<i64>,
     revoked_at: Option<String>,
     state: &'static str,
     token: String,
@@ -339,6 +357,7 @@ fn entry(record: TokenRecord, now: OffsetDateTime) -> Result<TokenEntry, ApiErro
         directives: request.directives,
         issued_at: rfc3339(record.issued),
         expires_at: record.expires.map(rfc3339),
+        lifetime_seconds: request.lifetime_seconds,
         revoked_at: record.revoked.map(rfc3339),
         state,
         token: record.token,
@@ -506,8 +525,14 @@ fn check_json_header(headers: &HeaderMap) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// `at` in UTC to the second, as a token holds it, or `None` when that is past the last year that can be written.
+fn in_utc(at: OffsetDateTime) -> Option<OffsetDateTime> {
+    at.checked_to_offset(UtcOffset::UTC)?.replace_nanosecond(0).ok()
+}
+
+/// Writes the content as it is stored and compared. An expiry that [`in_utc`] has no form for is refused by [`TokenRequestBody::to_request`].
 fn normalize_request_body(body: &mut TokenRequestBody) {
-    body.expires_at = body.expires_at.map(|at| at.to_offset(UtcOffset::UTC).replace_nanosecond(0).unwrap_or(at));
+    body.expires_at = body.expires_at.map(|at| in_utc(at).unwrap_or(at));
 }
 
 /// The kind of a submitted request, which decides what else it holds.
@@ -578,12 +603,15 @@ struct SubmittedToken {
     directives: Vec<String>,
     #[serde(default, with = "time::serde::rfc3339::option")]
     expires_at: Option<OffsetDateTime>,
+    #[serde(default)]
+    lifetime_seconds: Option<i64>,
 }
 
 impl From<SubmittedToken> for TokenRequestBody {
     fn from(submitted: SubmittedToken) -> TokenRequestBody {
-        let SubmittedToken { _kind, _pickup_hash, label, subject, operator_choice, grants, directives, expires_at } = submitted;
-        TokenRequestBody { label, subject, operator_choice, grants, directives, expires_at }
+        let SubmittedToken { _kind, _pickup_hash, label, subject, operator_choice, grants, directives, expires_at, lifetime_seconds } =
+            submitted;
+        TokenRequestBody { label, subject, operator_choice, grants, directives, expires_at, lifetime_seconds }
     }
 }
 
@@ -618,8 +646,8 @@ async fn submit_request(
     if body.directives.len() > MAX_REQUEST_ROWS {
         return Err(ApiError::invalid("directives", format!("at most {MAX_REQUEST_ROWS} directives may be requested at once")));
     }
-    let request = body.to_request()?;
     let now = service.now();
+    let request = body.to_request(now)?;
     // Reuse the token module's authority-block validation with a syntactically valid handle.
     token::preview(&request, "kynes", now).map_err(refused)?;
     normalize_request_body(&mut body);
@@ -798,17 +826,17 @@ async fn create_token(
     Changing(operator): Changing,
     JsonBody(mut body): JsonBody<TokenRequestBody>,
 ) -> Result<Response, ApiError> {
-    let request = body.to_request()?;
+    let now = service.now();
+    let request = body.to_request(now)?;
     if service.store().operator(&operator).await?.is_none() {
         return Err(no_keypair());
     }
-    let now = service.now();
     let token = service.custody().sign(&operator, &request, now).await.map_err(|error| match error {
         SignError::NoKeypair => no_keypair(),
         SignError::Request(error) => refused(error),
         SignError::Custody(error) => ApiError::custody(error.0),
     })?;
-    body.expires_at = body.expires_at.map(|at| at.to_offset(UtcOffset::UTC).replace_nanosecond(0).unwrap_or(at));
+    normalize_request_body(&mut body);
     let stored = serde_json::to_string(&body).map_err(|error| ApiError::internal(format!("The request could not be stored: {error}.")))?;
     let record = TokenRecord {
         id: random_id().map_err(ApiError::internal)?,
@@ -843,9 +871,10 @@ async fn preview_token(
     Changing(operator): Changing,
     JsonBody(body): JsonBody<TokenRequestBody>,
 ) -> Result<Json<Value>, ApiError> {
-    let request = body.to_request()?;
-    let datalog = token::preview(&request, &operator, service.now()).map_err(refused)?;
-    Ok(Json(json!({ "datalog": datalog })))
+    let now = service.now();
+    let request = body.to_request(now)?;
+    let datalog = token::preview(&request, &operator, now).map_err(refused)?;
+    Ok(Json(json!({ "datalog": datalog, "lifetime-seconds": body.lifetime_seconds })))
 }
 
 fn no_token() -> ApiError {
@@ -959,9 +988,9 @@ async fn approve_request(
     }
 
     let body = body?;
-    let request = body.to_request()?;
-    let approved = text(&body)?;
     let now = service.now();
+    let request = body.to_request(now)?;
+    let approved = text(&body)?;
     // Validate and prepare all local inputs before claiming or signing so post-sign work only persists.
     token::preview(&request, &operator, now).map_err(refused)?;
     let token_id = random_id().map_err(ApiError::internal)?;
