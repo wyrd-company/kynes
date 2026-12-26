@@ -7,6 +7,7 @@ import { TemplateEditor } from "@/components/template-editor";
 import type { TokenDraft } from "@/components/token-editor";
 import { api, type Template } from "@/lib/api";
 import { templateQuery, templatesQuery, useMe } from "@/lib/queries";
+import { draftContent } from "@/lib/request-draft";
 import { differences, formFromTokenForm, type TemplateForm, templateName, toTerms } from "@/lib/template-form";
 import type { TokenForm } from "@/lib/token-form";
 
@@ -20,7 +21,7 @@ export function NewTemplateEditor({
 }: {
   initialForm: TemplateForm;
   written?: TemplateForm;
-  keep?: RefObject<TemplateForm>;
+  keep?: RefObject<TemplateForm | null>;
   intro: ReactNode;
   onSaved: (template: Template) => void;
 }) {
@@ -61,6 +62,7 @@ export function NewTemplateEditor({
 interface Written {
   of: string;
   form: TemplateForm;
+  initial: TemplateForm;
 }
 
 /**
@@ -74,14 +76,17 @@ export function useSaveAsTemplate(back: string, onSaved?: () => void) {
     draft: left?.draft,
     onSaveAsTemplate: (draft: TokenDraft) => setLeft({ draft, open: true, written: left?.written ?? null }),
     reset: () => setLeft(null),
+    hasWritten: left?.written != null,
+    resume: () => setLeft((previous) => previous && { ...previous, open: true }),
     /** The template editor, while it is open. */
     editor: left?.open ? (
       <SaveAsTemplate
         form={left.draft.form}
         written={left.written}
+        independent={onSaved !== undefined}
         back={back}
-        onDone={(written) => {
-          if (written === null) onSaved?.();
+        onDone={(written, saved) => {
+          if (saved) onSaved?.();
           setLeft({ draft: left.draft, open: false, written });
         }}
       />
@@ -92,24 +97,37 @@ export function useSaveAsTemplate(back: string, onSaved?: () => void) {
 function SaveAsTemplate({
   form,
   written,
+  independent,
   back,
   onDone,
 }: {
   form: TokenForm;
   written: Written | null;
+  independent: boolean;
   back: string;
-  onDone: (written: Written | null) => void;
+  onDone: (written: Written | null, saved?: boolean) => void;
 }) {
   const of = JSON.stringify(form);
-  const [initialForm] = useState(() => formFromTokenForm(form));
+  const previous = independent || written?.of === of ? written : null;
+  const [initialForm] = useState(() => previous?.initial ?? formFromTokenForm(form));
   const now = useRef(initialForm);
   return (
     <>
-      <FormBackButton onClick={() => onDone({ of, form: now.current })}>{back}</FormBackButton>
+      <FormBackButton
+        onClick={() =>
+          onDone(
+            draftContent(initialForm) === draftContent(now.current)
+              ? null
+              : { of, form: now.current, initial: initialForm },
+          )
+        }
+      >
+        {back}
+      </FormBackButton>
       <PageHeading title="Save as template" />
       <NewTemplateEditor
         initialForm={initialForm}
-        written={written?.of === of ? written.form : undefined}
+        written={previous?.form}
         keep={now}
         intro={
           <p>
@@ -117,8 +135,48 @@ function SaveAsTemplate({
             signed, and the token is as you left it when you go back.
           </p>
         }
-        onSaved={() => onDone(null)}
+        onSaved={() => onDone(null, true)}
       />
     </>
   );
+}
+
+/** Keeps a separate template's own edits when its request changes or closes. */
+export function useRequestTemplate(intro: ReactNode, onSaved: () => void) {
+  const [session, setSession] = useState<{ initial: TemplateForm; written: TemplateForm; open: boolean }>();
+  const keep = useRef<TemplateForm | null>(null);
+  return {
+    hasWritten: session !== undefined,
+    start(initial: TemplateForm) {
+      setSession((old) => ({ ...(old ?? { initial, written: initial }), open: true }));
+    },
+    resume: () => setSession((old) => old && { ...old, open: true }),
+    editor: session?.open ? (
+      <>
+        <FormBackButton
+          onClick={() => {
+            const written = keep.current ?? session.written;
+            setSession(
+              draftContent(session.initial) === draftContent(written)
+                ? undefined
+                : { ...session, written, open: false },
+            );
+          }}
+        >
+          Back to the request
+        </FormBackButton>
+        <PageHeading title="Save as template" />
+        <NewTemplateEditor
+          initialForm={session.initial}
+          written={session.written}
+          keep={keep}
+          intro={intro}
+          onSaved={() => {
+            onSaved();
+            setSession(undefined);
+          }}
+        />
+      </>
+    ) : null,
+  };
 }

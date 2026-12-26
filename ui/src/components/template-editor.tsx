@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { ApiError, describeError, type Template, type TemplateScope, UNREACHABLE } from "@/lib/api";
+import { ApiError, describeError, type Template, type TemplateScope } from "@/lib/api";
 import { useMe } from "@/lib/queries";
 import { useStillHere } from "@/lib/still-here";
 import { type TemplateForm, templateErrorKey, templateErrors, templateName } from "@/lib/template-form";
@@ -43,8 +43,8 @@ export function TemplateEditor({
   save,
   onSaved,
   onRefused,
+  onRequestError,
   saveLabel,
-  requestReadAt,
   showUnsavedChanges = true,
   blocked = () => null,
   notice,
@@ -54,7 +54,7 @@ export function TemplateEditor({
   /** What had been written when the form was left, to go on from. */
   written?: TemplateForm;
   /** Holds the form as it is now, for who takes the operator away from it. */
-  keep?: RefObject<TemplateForm>;
+  keep?: RefObject<TemplateForm | null>;
   isNew?: boolean;
   locked?: boolean;
   revisionScope?: TemplateScope | null;
@@ -70,7 +70,7 @@ export function TemplateEditor({
   onRefused?: (error: ApiError, form: TemplateForm) => Promise<Template | boolean | "reported">;
   /** Omitted when the form is a draft for a request that has already been decided. */
   saveLabel?: string;
-  requestReadAt?: number;
+  onRequestError?: (error: unknown, form: TemplateForm) => Promise<Template | boolean | "reported">;
   showUnsavedChanges?: boolean;
   /** Why there is nothing to save, or null when there is. */
   blocked?: (form: TemplateForm) => string | null;
@@ -80,7 +80,6 @@ export function TemplateEditor({
 }) {
   const [initialForm] = useState(startsWith);
   const [form, setForm] = useState(written ?? initialForm);
-  const [lostAnswerAt, setLostAnswerAt] = useState<number>();
   if (keep) keep.current = form;
   const { errors, register, ...fieldErrors } = useFieldErrors();
   const me = useMe();
@@ -130,7 +129,9 @@ export function TemplateEditor({
     },
     onError: async (error, sent) => {
       try {
-        const settled = error instanceof ApiError && (await onRefused?.(error, sent));
+        const settled = onRequestError
+          ? await onRequestError(error, sent)
+          : error instanceof ApiError && (await onRefused?.(error, sent));
         if (typeof settled === "object") {
           if (here.current) onSaved?.(settled);
           return;
@@ -154,9 +155,6 @@ export function TemplateEditor({
           : error instanceof ApiError && error.code === "template-name-in-use"
             ? "name"
             : "form";
-      setLostAnswerAt(
-        error instanceof ApiError && (error.status === UNREACHABLE || error.status >= 500) ? requestReadAt : undefined,
-      );
       show({ [key]: key === "form" ? describeError(error) : sentence(error.message) });
     },
   });
@@ -364,7 +362,7 @@ export function TemplateEditor({
 
         <div className="flex flex-col gap-3">
           {saveLabel && notice?.(form, replace)}
-          {saveLabel && errors.form && (lostAnswerAt === undefined || lostAnswerAt === requestReadAt) && (
+          {saveLabel && errors.form && (
             <div ref={register("form")} tabIndex={-1} className="outline-none">
               <Alert variant="destructive">
                 <CircleAlertIcon aria-hidden />
