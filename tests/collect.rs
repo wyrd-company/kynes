@@ -1335,7 +1335,7 @@ fn a_service_that_does_not_hold_the_request_ends_the_command_and_keeps_its_direc
 
 // What an endpoint can answer, and what the command makes of anything else.
 
-/// Every way to spoil one field of an answer, and one that it does not have.
+/// Every way to spoil one field of an answer, and fields that belong to another one.
 fn spoiled(good: &Value) -> Vec<Value> {
     // Every status that a request, a token or a voucher has anywhere.
     let statuses =
@@ -1355,7 +1355,6 @@ fn spoiled(good: &Value) -> Vec<Value> {
             with(field, Some(value));
         }
     }
-    with("note", Some(json!("x")));
     with("id", Some(json!("fedcba9876543210fedcba9876543210")));
     statuses.iter().for_each(|status| with("status", Some(json!(status))));
     // The start of a token, a token cut short, one with something around it, and one of nothing.
@@ -1367,7 +1366,17 @@ fn spoiled(good: &Value) -> Vec<Value> {
     answers
 }
 
-/// One table for every endpoint that the agent commands call: each answer that the OpenAPI definition gives it, spoiled in every way, under every status. What the definition does not allow is no answer, so the command exits 3 and leaves every file as it was. What it does allow is acted on.
+/// An answer with what a later service might add: a field, and one that holds more.
+fn extended(answer: &Value) -> [Value; 2] {
+    let with = |added: Value| {
+        let mut answer = answer.clone();
+        answer["a-later-field"] = added;
+        answer
+    };
+    [with(json!("x")), with(json!({ "status": "revoked", "token": "", "more": [{ "code": 5 }] }))]
+}
+
+/// One table for every endpoint that the agent commands call: each answer that the OpenAPI definition gives it, spoiled in every way, under every status. What the definition does not allow is no answer, so the command exits 3 and leaves every file as it was. What it does allow is acted on. A field that it does not have for the endpoint changes nothing about either.
 #[test]
 fn an_answer_that_the_endpoint_does_not_give_changes_nothing() {
     let openapi = OpenApi::load();
@@ -1407,7 +1416,15 @@ fn an_answer_that_the_endpoint_does_not_give_changes_nothing() {
                 let mut answers: Vec<(u16, Value)> = Vec::new();
                 for answer in &good {
                     answers.extend([200, 201, 202, 204, 299].map(|status| (status, answer.clone())));
+                    answers.extend(extended(answer).map(|answer| (200, answer)));
+                    answers.extend(extended(answer).map(|answer| (202, answer)));
                 }
+                // The token of an approval, on an answer that has none.
+                answers.extend(good.iter().map(|answer| {
+                    let mut answer = answer.clone();
+                    answer["token"] = json!(token);
+                    (200, answer)
+                }));
                 // One of each shape: those that follow differ from the second in their status alone.
                 for answer in &good[..2] {
                     answers.extend(spoiled(answer).into_iter().map(|answer| (200, answer)));
@@ -1416,9 +1433,8 @@ fn an_answer_that_the_endpoint_does_not_give_changes_nothing() {
                     let codes = ["bad-request", "not-found", "pickup-hash-in-use", "not-json", "invalid-request", "x"];
                     answers.extend(codes.map(|code| (status, json!({ "code": code, "message": "No." }))));
                 }
-                for error in spoiled(&json!({ "code": "invalid-request", "message": "No." })) {
-                    answers.push((422, error));
-                }
+                let refusal = json!({ "code": "invalid-request", "message": "No." });
+                answers.extend(spoiled(&refusal).into_iter().chain(extended(&refusal)).map(|error| (422, error)));
 
                 let read = || -> BTreeMap<String, String> {
                     if !agent.dir(&id).exists() {
@@ -1427,24 +1443,42 @@ fn an_answer_that_the_endpoint_does_not_give_changes_nothing() {
                     agent.files(&id).into_iter().map(|name| (name.clone(), agent.file(&id, &name))).collect()
                 };
                 let before = read();
-                let uri = endpoint.split_once(' ').unwrap().1.replace("{id}", &id);
-                let mut seen = BTreeMap::from([(true, 0), (false, 0)]);
-                for (status, answer) in answers.into_iter().skip(part).step_by(PARTS) {
+                // What the command does with an answer: how it ends, and what it leaves.
+                let act = |status: u16, answer: &Value| {
                     let _ = std::fs::remove_dir_all(agent.dir(&id));
                     std::fs::create_dir_all(agent.dir(&id)).unwrap();
                     before.iter().for_each(|(name, text)| std::fs::write(agent.dir(&id).join(name), text).unwrap());
-                    let defined = openapi.check("POST", &uri, None, status, Some("application/json"), answer.to_string().as_bytes()).is_ok()
-                        && answer.get("id").is_none_or(|answered| *answered == json!(id))
-                        && answer.get("token").is_none_or(|answered| *answered == json!(token));
                     world.gate.then([At::Answer(status, answer.to_string())]);
                     let ended = Ended::from(agent.command(&["collect", &id, "--json"]).output().unwrap());
+                    (ended.code, ended.stdout, ended.stderr, read())
+                };
+                let uri = endpoint.split_once(' ').unwrap().1.replace("{id}", &id);
+                let mut seen = BTreeMap::from([(true, 0), (false, 0)]);
+                for (status, answer) in answers.into_iter().skip(part).step_by(PARTS) {
+                    // The fields that the definition has for the endpoint, written out here so that the table does not take them from the code.
+                    let fields: &[&str] = match (endpoint, status) {
+                        (_, 400..) => &["code", "message", "field"],
+                        (endpoint, _) if endpoint == submission => &["id", "status", "created-at", "review-url"],
+                        _ => &["status", "token"],
+                    };
+                    let mut known = answer.clone();
+                    if let Value::Object(object) = &mut known {
+                        object.retain(|name, _| fields.contains(&name.as_str()));
+                    }
+                    let defined = openapi.check("POST", &uri, None, status, Some("application/json"), known.to_string().as_bytes()).is_ok()
+                        && known.get("id").is_none_or(|answered| *answered == json!(id))
+                        && known.get("token").is_none_or(|answered| *answered == json!(token));
+                    let ended = act(status, &answer);
                     let what = format!("{endpoint} answered {status} {answer}: {ended:?}");
-                    if defined {
-                        assert!(matches!(ended.code, Some(0 | 1 | 5)), "{what}");
+                    let (code, stdout, stderr, left) = &ended;
+                    if !defined {
+                        assert_eq!((*code, stdout.as_str()), (Some(3), ""), "{what}");
+                        assert!(stderr.contains("but not as Kynes does"), "{what}");
+                        assert_eq!(*left, before, "{what}");
+                    } else if known == answer {
+                        assert!(matches!(code, Some(0 | 1 | 5)), "{what}");
                     } else {
-                        assert_eq!((ended.code, ended.stdout.as_str()), (Some(3), ""), "{what}");
-                        assert!(ended.stderr.contains("but not as Kynes does"), "{what}");
-                        assert_eq!(read(), before, "{what}");
+                        assert_eq!(ended, act(status, &known), "{what}: as without what was added");
                     }
                     *seen.get_mut(&defined).unwrap() += 1;
                 }
