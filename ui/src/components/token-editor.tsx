@@ -36,6 +36,7 @@ import {
   type Template,
   type TokenEntry,
   type TokenRequest,
+  UNREACHABLE,
 } from "@/lib/api";
 import { useMe } from "@/lib/queries";
 import { useStillHere } from "@/lib/still-here";
@@ -105,6 +106,8 @@ export interface TokenEditorProps {
   locked?: boolean;
   /** The request was decided while the operator had this draft open. */
   requestClosed?: boolean;
+  requestReadAt?: number;
+  onDraftChange?: (initial: TokenForm, current: TokenForm) => void;
   signLabel?: string;
   /** Takes what the form holds to the template editor. */
   onSaveAsTemplate: (draft: TokenDraft) => void;
@@ -149,6 +152,8 @@ export function TokenEditor({
   secondaryActions,
   locked = false,
   requestClosed = false,
+  requestReadAt,
+  onDraftChange,
   signLabel = "Sign token",
   onSaveAsTemplate,
 }: TokenEditorProps) {
@@ -158,6 +163,7 @@ export function TokenEditor({
   const { errors, register, ...fieldErrors } = useFieldErrors(start.errors);
   const [previewed, setPreviewed] = useState<Previewed | null>(start.previewed);
   const [failed, setFailed] = useState(start.failed);
+  const [lostAnswerAt, setLostAnswerAt] = useState<number>();
   const [notFilledIn, setNotFilledIn] = useState(start.notFilledIn);
   const previewHeading = useRef<HTMLHeadingElement>(null);
   const focusPreview = useRef<Previewed | null>(null);
@@ -169,6 +175,7 @@ export function TokenEditor({
   const latest = useRef({ form, filledIn });
   latest.current = { form, filledIn };
   const current = previewed?.form === formText ? previewed : null;
+  useEffect(() => onDraftChange?.(initialForm, form), [form, initialForm, onDraftChange]);
   useLayoutEffect(() => {
     if (previewed && previewed === focusPreview.current) {
       focusPreview.current = null;
@@ -202,6 +209,11 @@ export function TokenEditor({
 
   function serviceError(error: unknown, what: Failed) {
     setFailed(what);
+    setLostAnswerAt(
+      what === "signed" && error instanceof ApiError && (error.status === UNREACHABLE || error.status >= 500)
+        ? requestReadAt
+        : undefined,
+    );
     if (
       error instanceof ApiError &&
       ["request-already-decided", "token-not-stored"].includes(error.code) &&
@@ -428,7 +440,7 @@ export function TokenEditor({
           </Section>
 
           <div className="flex flex-col gap-3">
-            {errors.form && (
+            {!requestClosed && errors.form && (lostAnswerAt === undefined || lostAnswerAt === requestReadAt) && (
               <div ref={register("form")} tabIndex={-1} className="outline-none">
                 <Alert variant="destructive">
                   <CircleAlertIcon aria-hidden />

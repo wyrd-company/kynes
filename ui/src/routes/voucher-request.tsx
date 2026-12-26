@@ -7,6 +7,7 @@ import { DenyButton } from "@/components/deny-button";
 import { Field } from "@/components/field";
 import { PageHeading, Section } from "@/components/page";
 import { RequestClient } from "@/components/request-client";
+import { RequestDraftHeading } from "@/components/request-draft-heading";
 import { RequestStatusBadge } from "@/components/request-status";
 import { NewTemplateEditor } from "@/components/save-as-template";
 import { SetApart } from "@/components/set-apart";
@@ -21,6 +22,7 @@ import { VisibleText } from "@/components/visible-text";
 import { VoucherLimitsSummary } from "@/components/voucher-contents";
 import { ApiError, api, describeError, type VoucherRequestEntry, type VoucherTerms } from "@/lib/api";
 import { requestQuery, useMe } from "@/lib/queries";
+import type { RequestDraft } from "@/lib/request-draft";
 import { sessionEnded } from "@/lib/session";
 import { lifetimeText } from "@/lib/template-form";
 import { subjectKindLabel } from "@/lib/terms";
@@ -46,14 +48,14 @@ export function VoucherRequestDetail({
   entry,
   conflictMessage,
   decisionNotice,
-  keepDraft,
+  draft,
   pendingReadAt,
   onDecided,
 }: {
   entry: VoucherRequestEntry;
   conflictMessage: string | null;
   decisionNotice: ReactNode;
-  keepDraft: boolean;
+  draft: RequestDraft;
   pendingReadAt: number;
   onDecided: (error: ApiError) => Promise<boolean>;
 }) {
@@ -68,7 +70,6 @@ export function VoucherRequestDetail({
   const [working, setWorking] = useState<"preview" | "approve" | "deny">();
   const [message, setMessage] = useState<string>();
   const [checkAgain, setCheckAgain] = useState(false);
-  const [confirmed, setConfirmed] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState(false);
   const templateDraft = useRef(voucherTemplate(form));
   const templateSource = useRef<VoucherForm | undefined>(undefined);
@@ -93,16 +94,18 @@ export function VoucherRequestDetail({
   const requester = requested["requested-by"];
   const template = requested.template;
   const missingLimit = form.validFor === "none" && !form.maxTokens.trim();
-  const decisionMessage = conflictMessage ?? message;
+  const decisionMessage = conflictMessage ?? (reviewing ? message : undefined);
+  const observeDraft = draft.observe;
 
+  useEffect(() => observeDraft(initial.form, form), [observeDraft, initial.form, form]);
   useEffect(() => {
     if (preview) previewHeading.current?.focus();
   }, [preview]);
   useEffect(() => {
     if (editingTemplate) return;
     if (decisionMessage) notice.current?.focus();
-    else if (confirmed || entry.status !== "pending") heading.current?.focus();
-  }, [decisionMessage, confirmed, entry.status, editingTemplate]);
+    else if (entry.status !== "pending") heading.current?.focus();
+  }, [decisionMessage, entry.status, editingTemplate]);
   useEffect(() => {
     if (!pendingReadAt) return;
     setCheckAgain(false);
@@ -188,7 +191,7 @@ export function VoucherRequestDetail({
       if (result?.kind !== "voucher" || result.status !== (action === "approve" ? "approved" : "denied")) {
         throw new Error("The decision reply did not contain the decided request");
       }
-      setConfirmed(true);
+      draft.decided();
       await remember(result);
     } catch (error) {
       if (error instanceof ApiError && error.signedOut) return sessionEnded();
@@ -203,13 +206,7 @@ export function VoucherRequestDetail({
         return;
       }
       const status = await reloadDecision();
-      setMessage(
-        status === undefined
-          ? DECISION_UNKNOWN
-          : status === "pending"
-            ? `${describeError(error)} The request is still pending.`
-            : "Kynes checked the request again and found the decision shown here.",
-      );
+      setMessage(status === undefined ? DECISION_UNKNOWN : undefined);
     } finally {
       inFlight.current = false;
       setWorking(undefined);
@@ -226,6 +223,7 @@ export function VoucherRequestDetail({
           keep={templateDraft}
           intro={<p>Save these terms and limits for reuse. Empty the grant values that vary.</p>}
           onSaved={() => {
+            draft.saved();
             templateSource.current = undefined;
             setEditingTemplate(false);
           }}
@@ -252,10 +250,7 @@ export function VoucherRequestDetail({
                 variant="outline"
                 onClick={async () => {
                   const status = await reloadDecision();
-                  if (status)
-                    setMessage(
-                      status === "pending" ? "The request is still pending." : "Kynes found the decision shown here.",
-                    );
+                  if (status) setMessage(undefined);
                   else notice.current?.focus();
                 }}
               >
@@ -336,10 +331,10 @@ export function VoucherRequestDetail({
             </div>
           </Section>
         )}
-        {(reviewing || (keepDraft && !confirmed)) && (
+        {(reviewing || draft.hasDraft) && (
           <form noValidate onSubmit={previewVoucher}>
             <fieldset disabled={locked} className="grid min-w-0 gap-6">
-              {!reviewing && <p>Your draft. You can still save these terms as a template.</p>}
+              {!reviewing && <RequestDraftHeading />}
               <Section title="What each token grants">
                 <div className="grid gap-3">
                   <Field
@@ -538,8 +533,8 @@ export function VoucherRequestDetail({
                 <VisibleText text={current.datalog.replace(/\n$/, "")} multiline />
               </pre>
               <p>
-                Approval lets the requester collect the voucher immediately and whoever holds it get tokens on these
-                terms within the limits without asking again, and you can cancel the voucher at any time.
+                Once you approve, the requester can collect the voucher at once. Whoever holds it can get tokens on
+                these terms, within the limits, without asking again. You can cancel the voucher at any time.
               </p>
               {me.data && !me.data["has-keypair"] && (
                 <p>

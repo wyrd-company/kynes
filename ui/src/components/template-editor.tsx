@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { CircleAlertIcon, SaveIcon } from "lucide-react";
-import { type FocusEvent, type ReactNode, type RefObject, useId, useState } from "react";
+import { type FocusEvent, type ReactNode, type RefObject, useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { Field } from "@/components/field";
 import { Section } from "@/components/page";
@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { ApiError, describeError, type Template, type TemplateScope } from "@/lib/api";
+import { ApiError, describeError, type Template, type TemplateScope, UNREACHABLE } from "@/lib/api";
 import { useMe } from "@/lib/queries";
 import { useStillHere } from "@/lib/still-here";
 import { type TemplateForm, templateErrorKey, templateErrors, templateName } from "@/lib/template-form";
@@ -36,6 +36,7 @@ export function TemplateEditor({
   revisionScope,
   destination,
   onFormChange,
+  onDraftChange,
   keep,
   isNew = false,
   intro,
@@ -43,6 +44,8 @@ export function TemplateEditor({
   onSaved,
   onRefused,
   saveLabel,
+  requestReadAt,
+  showUnsavedChanges = true,
   blocked = () => null,
   notice,
   secondaryAction,
@@ -58,6 +61,7 @@ export function TemplateEditor({
   /** The destination and comparison for a request, inside the fieldset that the save locks. */
   destination?: (form: TemplateForm) => ReactNode;
   onFormChange?: (form: TemplateForm) => void;
+  onDraftChange?: (initial: TemplateForm, current: TemplateForm) => void;
   intro: ReactNode;
   save: (form: TemplateForm) => Promise<Template>;
   /** What follows a save, unless the operator has gone elsewhere by then. */
@@ -66,6 +70,8 @@ export function TemplateEditor({
   onRefused?: (error: ApiError, form: TemplateForm) => Promise<Template | boolean | "reported">;
   /** Omitted when the form is a draft for a request that has already been decided. */
   saveLabel?: string;
+  requestReadAt?: number;
+  showUnsavedChanges?: boolean;
   /** Why there is nothing to save, or null when there is. */
   blocked?: (form: TemplateForm) => string | null;
   /** What the operator has to know before they save, beside the button. */
@@ -74,10 +80,12 @@ export function TemplateEditor({
 }) {
   const [initialForm] = useState(startsWith);
   const [form, setForm] = useState(written ?? initialForm);
+  const [lostAnswerAt, setLostAnswerAt] = useState<number>();
   if (keep) keep.current = form;
   const { errors, register, ...fieldErrors } = useFieldErrors();
   const me = useMe();
   const scopeId = useId();
+  useEffect(() => onDraftChange?.(initialForm, form), [form, initialForm, onDraftChange]);
 
   function show(found: Errors) {
     const rows = rowOrder(form.rows);
@@ -146,6 +154,9 @@ export function TemplateEditor({
           : error instanceof ApiError && error.code === "template-name-in-use"
             ? "name"
             : "form";
+      setLostAnswerAt(
+        error instanceof ApiError && (error.status === UNREACHABLE || error.status >= 500) ? requestReadAt : undefined,
+      );
       show({ [key]: key === "form" ? describeError(error) : sentence(error.message) });
     },
   });
@@ -353,7 +364,7 @@ export function TemplateEditor({
 
         <div className="flex flex-col gap-3">
           {saveLabel && notice?.(form, replace)}
-          {errors.form && (
+          {saveLabel && errors.form && (lostAnswerAt === undefined || lostAnswerAt === requestReadAt) && (
             <div ref={register("form")} tabIndex={-1} className="outline-none">
               <Alert variant="destructive">
                 <CircleAlertIcon aria-hidden />
@@ -383,6 +394,7 @@ export function TemplateEditor({
             {nothingToSave !== null ? (
               <p className="text-muted-foreground text-sm">{nothingToSave}</p>
             ) : (
+              showUnsavedChanges &&
               JSON.stringify(form) !== JSON.stringify(initialForm) && (
                 <p role="status" className="text-warning text-sm">
                   Unsaved changes

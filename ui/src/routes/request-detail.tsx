@@ -8,6 +8,7 @@ import { CopyButton } from "@/components/copy-button";
 import { DenyButton } from "@/components/deny-button";
 import { PageHeading, Section } from "@/components/page";
 import { RequestClient } from "@/components/request-client";
+import { RequestDraftHeading } from "@/components/request-draft-heading";
 import { decisionWord, RequestStatusBadge } from "@/components/request-status";
 import { useSaveAsTemplate } from "@/components/save-as-template";
 import { SteadyLabel } from "@/components/steady-label";
@@ -17,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { VisibleText } from "@/components/visible-text";
 import { ApiError, api, describeError, type TokenEntry, type TokenRequest, type TokenRequestEntry } from "@/lib/api";
 import { requestQuery, tokenQuery, tokensQuery, useMe } from "@/lib/queries";
+import { useRequestDraft } from "@/lib/request-draft";
 import { useStillHere } from "@/lib/still-here";
 import { formatDateTime } from "@/lib/time";
 import { formFromRequest } from "@/lib/token-form";
@@ -30,32 +32,37 @@ export function RequestDetailView({ id }: { id: string }) {
   const queryClient = useQueryClient();
   const query = useQuery(requestQuery(id));
   const entry = query.data;
-  const [reviewed, setReviewed] = useState(false);
+  const draft = useRequestDraft();
   const [signed, setSigned] = useState<TokenEntry | null>(null);
   const [signedHereButUnstored, setSignedHereButUnstored] = useState(false);
   const [conflictMessage, setConflictMessage] = useState<string | null>(null);
   const [justDenied, setJustDenied] = useState(false);
-  const asTemplate = useSaveAsTemplate("Back to the request");
+  const asTemplate = useSaveAsTemplate("Back to the request", draft.saved);
   const notFound = query.error instanceof ApiError && query.error.status === 404;
   const reviewing = entry?.status === "pending";
-  const finishingOwnToken = signedHereButUnstored && entry?.status === "issuing";
-  const showTokenDraft = reviewing || (reviewed && !justDenied && !finishingOwnToken);
+  const checkingStorage = signedHereButUnstored && reviewing;
+  const showTokenDraft = (reviewing && !checkingStorage && !notFound) || draft.hasDraft;
   const decisionNotice =
     entry && ((notFound && reviewing) || (conflictMessage && (query.isError || reviewing))) ? (
-      <RequestDecisionNotice label={entry.requested.label} decision={conflictMessage} />
+      <RequestDecisionNotice
+        label={entry.requested.label}
+        decision={notFound && conflictMessage === "This request has already been decided." ? null : conflictMessage}
+      />
     ) : null;
 
   useEffect(() => {
     if (query.isSuccess && query.dataUpdatedAt > 0 && reviewing) {
-      setReviewed(true);
       setConflictMessage(null);
+    }
+    if (query.isSuccess && entry && !["pending", "issuing"].includes(entry.status)) {
       setSignedHereButUnstored(false);
     }
-  }, [query.isSuccess, query.dataUpdatedAt, reviewing]);
+  }, [query.isSuccess, query.dataUpdatedAt, reviewing, entry]);
 
   const deny = useMutation({
     mutationFn: () => api.denyRequest(id),
     onSuccess: async (updated) => {
+      draft.decided();
       setJustDenied(true);
       queryClient.setQueryData(requestQuery(id).queryKey, updated);
       await queryClient.invalidateQueries({ queryKey: ["requests"] });
@@ -74,6 +81,7 @@ export function RequestDetailView({ id }: { id: string }) {
   /** Approves the request. The same approval sent again stores a token that was signed and could not be stored. */
   async function approve(content: TokenRequest): Promise<TokenEntry> {
     const result = await api.approveRequest(id, content);
+    draft.decided();
     queryClient.setQueryData(requestQuery(id).queryKey, result.request);
     return result.token;
   }
@@ -90,7 +98,10 @@ export function RequestDetailView({ id }: { id: string }) {
   /** Shows the request as it is now, and says so when someone else decided it. */
   async function onDecided(error: ApiError) {
     if (error.code === "request-already-decided") setConflictMessage(error.message);
-    if (error.code === "token-not-stored") setSignedHereButUnstored(true);
+    if (error.code === "token-not-stored") {
+      draft.decided();
+      setSignedHereButUnstored(true);
+    }
     await queryClient.invalidateQueries({ queryKey: ["requests"] });
     const refreshed = await query.refetch();
     if (refreshed.isSuccess && refreshed.data.status === "pending") setConflictMessage(null);
@@ -105,7 +116,7 @@ export function RequestDetailView({ id }: { id: string }) {
         entry={entry}
         conflictMessage={conflictMessage}
         decisionNotice={decisionNotice}
-        keepDraft={reviewed}
+        draft={draft}
         pendingReadAt={query.isSuccess && reviewing ? query.dataUpdatedAt : 0}
         onDecided={onDecided}
       />
@@ -156,7 +167,8 @@ export function RequestDetailView({ id }: { id: string }) {
           entry={entry}
           conflictMessage={conflictMessage}
           decisionNotice={decisionNotice}
-          keepDraft={reviewed}
+          draft={draft}
+          requestReadAt={query.dataUpdatedAt}
           onDecided={onDecided}
           denyPending={deny.isPending}
           denyButton={
@@ -170,7 +182,22 @@ export function RequestDetailView({ id }: { id: string }) {
         />
       ) : (
         <>
-          {decisionNotice ? (
+          {checkingStorage ? (
+            <>
+              <PageHeading title="Token request" />
+              <Alert variant="warning">
+                <CircleAlertIcon aria-hidden />
+                <AlertTitle className="line-clamp-none">The token is signed but not stored</AlertTitle>
+                <AlertDescription>
+                  <p>Read the request again to find out whether the token is stored.</p>
+                  <Button variant="outline" size="sm" className="mt-2" onClick={() => query.refetch()}>
+                    <RotateCwIcon aria-hidden />
+                    Try again
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            </>
+          ) : decisionNotice ? (
             decisionNotice
           ) : entry.status === "pending" ? (
             <PageHeading title="Review token request">
@@ -193,16 +220,18 @@ export function RequestDetailView({ id }: { id: string }) {
               justDenied={justDenied}
             />
           )}
-          {initialForm && showTokenDraft && (
+          {initialForm && showTokenDraft && !checkingStorage && (
             <TokenEditor
               key={entry.id}
               initialForm={initialForm}
               draft={asTemplate.draft}
               onSaveAsTemplate={asTemplate.onSaveAsTemplate}
+              onDraftChange={draft.observe}
+              requestReadAt={query.dataUpdatedAt}
               requestClosed={Boolean(decisionNotice) || !reviewing}
               intro={
                 decisionNotice || !reviewing ? (
-                  <p className="mt-8">Your draft. You can still save these terms as a template.</p>
+                  <RequestDraftHeading />
                 ) : (
                   <>
                     <p className="mb-2">
@@ -252,7 +281,7 @@ function RequestDecisionNotice({ label, decision }: { label: string; decision: s
       <Alert ref={notice} tabIndex={-1} variant="warning" className="mb-6">
         <CircleAlertIcon aria-hidden />
         <AlertTitle className="line-clamp-none wrap-anywhere">
-          {decision ?? "This request has already been decided."}
+          {decision ?? "Another operator has decided this request."}
         </AlertTitle>
         <AlertDescription className="min-w-0 wrap-anywhere">
           <VisibleText text={label} />
