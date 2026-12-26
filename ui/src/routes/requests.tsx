@@ -4,7 +4,7 @@ import { PlusIcon, RotateCwIcon } from "lucide-react";
 import { useId } from "react";
 import { PageHeading } from "@/components/page";
 import { RequestClient } from "@/components/request-client";
-import { RequestStatusBadge } from "@/components/request-status";
+import { decisionWord, RequestStatusBadge } from "@/components/request-status";
 import { DirectiveList, GrantList } from "@/components/token-contents";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -139,7 +139,7 @@ function RequestItem({ entry, operator }: { entry: RequestEntry; operator: strin
         <p className="text-muted-foreground">Submitted {formatDateTime(entry["created-at"])}</p>
         {entry["decided-at"] && (
           <p className="text-muted-foreground">
-            {entry.status === "denied" ? "Denied" : "Approved"} {formatDateTime(entry["decided-at"])}
+            {decisionWord(entry.status)} {formatDateTime(entry["decided-at"])}
           </p>
         )}
       </div>

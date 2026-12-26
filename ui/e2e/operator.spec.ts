@@ -473,8 +473,11 @@ test("a request whose signing was interrupted says that it yields no token", asy
   await page.getByLabel("Show decided requests").click();
   const item = page.getByRole("listitem").filter({ hasText: "Interrupted by a restart" });
   await expect(item).toContainText("Interrupted");
+  // It has no token, so neither view calls it approved.
+  await expect(item).not.toContainText(/approved/i);
   await item.getByRole("link", { name: "View" }).click();
   await expect(page.getByText("The agent has to submit a new request.")).toBeVisible();
+  await expect(page.getByRole("main")).not.toContainText(/approved/i);
   await expect(page.getByRole("button", { name: /Store|Copy/ })).toHaveCount(0);
   await checkView(page, "request-interrupted");
 });
