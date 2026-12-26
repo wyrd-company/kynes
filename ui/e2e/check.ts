@@ -10,7 +10,7 @@ const SIZES = [
  * Checks the view on screen in both colour schemes and at a desktop and a phone width: axe finds no WCAG 2.2 A or AA violation
  * in any of them. With KYNES_SCREENSHOTS set to a folder, it also saves a full-page screenshot of each.
  */
-export async function checkView(page: Page, name: string) {
+export async function checkView(page: Page, name: string, mask: Locator[] = []) {
   const folder = process.env.KYNES_SCREENSHOTS;
   const original = page.viewportSize();
   // A success goes by itself after a few seconds, and until then it covers part of the view.
@@ -32,7 +32,7 @@ export async function checkView(page: Page, name: string) {
         nodes: violation.nodes.map((node) => node.target.join(" ")),
       }));
       expect(violations, `${name}, ${size.name}, ${scheme}`).toEqual([]);
-      if (folder) await page.screenshot({ path: `${folder}/${name}-${size.name}-${scheme}.png`, fullPage: true });
+      if (folder) await page.screenshot({ path: `${folder}/${name}-${size.name}-${scheme}.png`, fullPage: true, mask });
     }
   }
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });

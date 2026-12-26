@@ -20,6 +20,7 @@ import { EditTemplateView } from "@/routes/edit-template";
 import { KeyView } from "@/routes/key";
 import { NewTemplateView } from "@/routes/new-template";
 import { NewTokenView } from "@/routes/new-token";
+import { NewVoucherView } from "@/routes/new-voucher";
 import { RequestDetailView } from "@/routes/request-detail";
 import { RequestsView } from "@/routes/requests";
 import { SettingsView } from "@/routes/settings";
@@ -27,6 +28,8 @@ import { SignIn } from "@/routes/sign-in";
 import { TemplateDetailView } from "@/routes/template-detail";
 import { TemplatesView } from "@/routes/templates";
 import { TokensView } from "@/routes/tokens";
+import { VoucherDetailView } from "@/routes/voucher-detail";
+import { VouchersView } from "@/routes/vouchers";
 
 const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   component: () => (
@@ -155,15 +158,52 @@ const newTokenRoute = createRoute({
   },
 });
 
+const vouchersRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/vouchers",
+  validateSearch: (search: Record<string, unknown>): { all?: boolean } =>
+    search.all === true || search.all === "true" ? { all: true } : {},
+  component: function VouchersRoute() {
+    const { all } = vouchersRoute.useSearch();
+    const navigate = vouchersRoute.useNavigate();
+    return (
+      <VouchersView
+        all={all ?? false}
+        setAll={(next) => navigate({ search: next ? { all: true } : {}, replace: true })}
+      />
+    );
+  },
+});
+
+const newVoucherRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/vouchers/new",
+  validateSearch: (search: Record<string, unknown>): { template?: string } => textIn(search, "template"),
+  component: function NewVoucherRoute() {
+    const { template } = newVoucherRoute.useSearch();
+    return <NewVoucherView key={template ?? ""} template={template} />;
+  },
+});
+
+const voucherDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/vouchers/$id",
+  component: function VoucherDetailRoute() {
+    const { id } = voucherDetailRoute.useParams();
+    return <VoucherDetailView key={id} id={id} />;
+  },
+});
+
 const templatesRoute = createRoute({ getParentRoute: () => appRoute, path: "/templates", component: TemplatesView });
 
 const newTemplateRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/templates/new",
-  validateSearch: (search: Record<string, unknown>): { token?: string } => textIn(search, "token"),
+  validateSearch: (search: Record<string, unknown>): { token?: string; voucher?: string } =>
+    textIn(search, "voucher").voucher ? textIn(search, "voucher") : textIn(search, "token"),
   component: function NewTemplateRoute() {
-    const { token } = newTemplateRoute.useSearch();
-    return <NewTemplateView key={token ?? ""} token={token} />;
+    const { token, voucher } = newTemplateRoute.useSearch();
+    return <NewTemplateView key={voucher ?? token ?? ""} token={token} voucher={voucher} />;
   },
 });
 
@@ -199,6 +239,9 @@ const routeTree = rootRoute.addChildren([
     requestsRoute,
     requestDetailRoute,
     newTokenRoute,
+    vouchersRoute,
+    newVoucherRoute,
+    voucherDetailRoute,
     templatesRoute,
     newTemplateRoute,
     templateDetailRoute,

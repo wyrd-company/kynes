@@ -152,7 +152,7 @@ No operator reviews this request, so the command collects the token at once and 
 
 The voucher states the label, the directives and how long a token lasts, so leave out `--label`, `--directive` and `--template`. The token holds every grant of the voucher, until you name the ones that the work needs. `--grant`, `--delegable-grant` and the operator choice flags then name all that it holds, `--no-grants` asks for none, and `--ttl` ends it earlier.
 
-**For another thread.** When you start a thread that needs this authority, get it a token of its own with `--as t3-thread:<its thread id>` and pass that on, as you do with a token you requested for it. The voucher stays with you: whoever has its text can use all that is left of it, for any thread. Pass on the voucher itself only when the operator said that the other thread is to have it. Do not print it, or write it to a file that others read.
+**For another thread.** When you start a thread that needs this authority, get it a token of its own with `--as t3-thread:<its thread id>` and pass that on, as you do with a token you requested for it. The voucher stays with you: whoever has its text can use all that is left of it from any configured client, for any thread. If the text leaks, tell the operator which voucher it was without repeating the text. They can cancel it and revoke its tokens in Vouchers. Pass on the voucher itself only when the operator said that the other thread is to have it. Do not print it, or write it to a file that others read.
 
 **Each token is one use.** When you have lost a token, run `kynes collect <request id>` instead of presenting the voucher again. The same command goes on after one that was stopped or exited `3` or `5`, without a second use.
 

@@ -144,6 +144,15 @@ function TokenItem({ token, operator, now }: { token: TokenEntry; operator: stri
         <p className="text-muted-foreground mt-0.5 text-sm">
           {subjectKindLabel(token.subject.kind)}: <VisibleText text={token.subject.id} className="font-mono" />
         </p>
+        {token["voucher-id"] && (
+          <Link
+            to="/vouchers/$id"
+            params={{ id: token["voucher-id"] }}
+            className="text-primary inline-block py-1 text-sm underline underline-offset-4"
+          >
+            From voucher
+          </Link>
+        )}
       </div>
       <div className="flex min-w-0 flex-col gap-2">
         <GrantList operator={operator} choice={token["operator-choice"]} grants={token.grants} />

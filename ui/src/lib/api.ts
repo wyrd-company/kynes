@@ -68,6 +68,31 @@ export interface Template extends TemplateRevision {
 }
 
 export type TokenState = "live" | "expired" | "revoked";
+export type VoucherState = "live" | "used-up" | "expired" | "cancelled";
+
+export interface VoucherLimits extends TemplateLimits {
+  "expires-at": string | null;
+}
+
+export interface VoucherTerms extends Omit<Terms, "grants" | "limits"> {
+  grants: GrantRow[];
+  limits: VoucherLimits;
+}
+
+export interface VoucherEntry extends VoucherTerms {
+  id: string;
+  state: VoucherState;
+  "created-at": string;
+  "cancelled-at": string | null;
+  "tokens-used": number;
+  tokens: Pick<TokenEntry, "id" | "state" | "subject">[];
+}
+
+/** Only the creation response carries the usable text. Keep it out of query and mutation caches. */
+export interface CreatedVoucher {
+  voucher: VoucherEntry;
+  text: string;
+}
 
 /**
  * `issuing`: approved, and the signed token could not be stored yet. `interrupted`: the service stopped while it was signing the token, so
@@ -88,6 +113,7 @@ export interface TokenEntry {
   "revoked-at": string | null;
   state: TokenState;
   token: string;
+  "voucher-id": string | null;
 }
 
 /** What a request asks an operator to approve. */
@@ -248,6 +274,13 @@ export const api = {
     ),
   reviseTemplate: (id: string, replaces: number, terms: Terms) =>
     request<Template>("POST", `/api/templates/${encodeURIComponent(id)}/revisions`, { replaces, ...terms }),
+  vouchers: (state: "live" | "all") =>
+    request<{ vouchers: VoucherEntry[] }>("GET", `/api/vouchers?state=${state}`).then((answer) => answer.vouchers),
+  voucher: (id: string) => request<VoucherEntry>("GET", `/api/vouchers/${encodeURIComponent(id)}`),
+  previewVoucher: (body: VoucherTerms) => request<{ datalog: string }>("POST", "/api/vouchers/preview", body),
+  createVoucher: (body: VoucherTerms) => request<CreatedVoucher>("POST", "/api/vouchers", body),
+  cancelVoucher: (id: string, revokeTokens: boolean) =>
+    request<VoucherEntry>("POST", `/api/vouchers/${encodeURIComponent(id)}/cancel`, { "revoke-tokens": revokeTokens }),
   grantNames: () => request<{ names: string[] }>("GET", "/api/grant-names").then((answer) => answer.names),
   setGrantNames: (names: string[]) =>
     request<{ names: string[] }>("PUT", "/api/grant-names", { names }).then((answer) => answer.names),

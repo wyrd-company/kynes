@@ -85,6 +85,12 @@ export function TemplateDetailView({ id }: { id: string }) {
                   New token
                 </Link>
               </Button>
+              <Button asChild variant="outline">
+                <Link to="/vouchers/new" search={{ template: id }}>
+                  <PlusIcon aria-hidden />
+                  New voucher
+                </Link>
+              </Button>
               <SetApart>
                 <DeleteButton template={template.data} name={templateName(template.data, me.data?.operator ?? "")} />
               </SetApart>

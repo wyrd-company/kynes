@@ -10,13 +10,16 @@ export function CopyButton({
   label,
   className,
   variant = "outline",
+  inlineError = false,
 }: {
   value: string;
   label: string;
   className?: string;
   variant?: "outline" | "default" | "ghost";
+  inlineError?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
+  const [error, setError] = useState<string>();
   useEffect(() => {
     if (!copied) return;
     const timer = setTimeout(() => setCopied(false), 2000);
@@ -24,24 +27,32 @@ export function CopyButton({
   }, [copied]);
 
   async function copy() {
+    setError(undefined);
     try {
       await navigator.clipboard.writeText(value);
       setCopied(true);
       toast.success(`Copied the ${label}.`);
     } catch {
-      toast.error(`The browser did not allow copying. Select the ${label} and copy it yourself.`, {
-        duration: Infinity,
-      });
+      const message = `The browser did not allow copying. Select the ${label} text and copy it yourself.`;
+      if (inlineError) setError(message);
+      else toast.error(message, { duration: Infinity });
     }
   }
 
   return (
-    <Button type="button" size="sm" variant={variant} className={className} onClick={copy}>
-      <SteadyLabel
-        icon={copied ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
-        labels={[`Copy ${label}`, "Copied"]}
-        shown={copied ? "Copied" : `Copy ${label}`}
-      />
-    </Button>
+    <>
+      <Button type="button" size="sm" variant={variant} className={className} onClick={copy}>
+        <SteadyLabel
+          icon={copied ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
+          labels={[`Copy ${label}`, "Copied"]}
+          shown={copied ? "Copied" : `Copy ${label}`}
+        />
+      </Button>
+      {inlineError && (
+        <div aria-live="polite" className="mt-2 min-h-5 text-sm text-destructive">
+          {error}
+        </div>
+      )}
+    </>
   );
 }

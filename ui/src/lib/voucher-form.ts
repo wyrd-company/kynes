@@ -1,0 +1,83 @@
+import type { Template, VoucherTerms } from "@/lib/api";
+import { formFromTerms, type TemplateForm } from "@/lib/template-form";
+import { DEFAULT_DURATION, expiryFor, type Ttl, toWire } from "@/lib/time";
+import {
+  type Errors,
+  emptyGrant,
+  errorKeyFor,
+  filledRows,
+  labelError,
+  rowField,
+  type TermsForm,
+} from "@/lib/token-form";
+
+export interface VoucherForm extends TermsForm {
+  lifetime: number | "none";
+  otherLifetime?: number;
+  validFor: Ttl;
+  otherValidFor?: number;
+  date: string;
+  maxTokens: string;
+}
+
+export function voucherForm(template?: Template): VoucherForm {
+  const defaults = { date: "", lifetime: DEFAULT_DURATION, validFor: DEFAULT_DURATION, maxTokens: "1" };
+  if (!template) return { ...defaults, label: "", choice: false, choiceDelegable: false, rows: [emptyGrant()] };
+  const { scope: _scope, name: _name, ...terms } = formFromTerms(template, template);
+  return {
+    ...terms,
+    date: "",
+    lifetime: terms.lifetime ?? "none",
+    validFor: template.limits ? (terms.validFor ?? "none") : defaults.validFor,
+    maxTokens: template.limits ? terms.maxTokens : defaults.maxTokens,
+  };
+}
+
+export function voucherTemplate(form: VoucherForm): TemplateForm {
+  const { date: _date, validFor, ...terms } = form;
+  return { ...terms, scope: "personal", name: "", validFor: validFor === "date" ? null : validFor };
+}
+
+export function voucherErrors(form: VoucherForm, now: Date): Errors {
+  const errors: Errors = {};
+  const label = labelError(form.label, "Give the voucher a label so you can find it later.");
+  if (label) errors.label = label;
+  for (const row of filledRows(form).grants) {
+    if (!row.name.trim()) errors[rowField(row.key, "name")] = "Choose or type a grant name.";
+    if (!row.value) errors[rowField(row.key, "value")] = "Give the grant a value.";
+  }
+  const max = form.maxTokens.trim();
+  if (max && !(/^\d+$/.test(max) && Number.isSafeInteger(Number(max)) && Number(max) >= 1))
+    errors.maxTokens = "Give a whole number of tokens, at least 1, or leave it empty for no limit.";
+  if (form.validFor === "none" && !max) errors.validFor = "Choose a time limit or a maximum number of tokens.";
+  if (form.validFor === "date") {
+    const at = expiryFor(form.validFor, form.date, now);
+    if (!at || at <= now) errors.date = "Choose a date and time in the future.";
+  }
+  return errors;
+}
+
+export function toVoucher(form: VoucherForm): VoucherTerms {
+  const { grants, directives } = filledRows(form);
+  const at = form.validFor === "date" ? expiryFor(form.validFor, form.date, new Date()) : null;
+  return {
+    label: form.label,
+    "operator-choice": form.choice ? { delegable: form.choiceDelegable } : null,
+    grants: grants.map((row) => ({ name: row.name.trim(), value: row.value, delegable: row.delegable })),
+    directives: directives.map((row) => row.text),
+    "lifetime-seconds": typeof form.lifetime === "number" ? form.lifetime : null,
+    limits: {
+      "max-tokens": form.maxTokens.trim() ? Number(form.maxTokens) : null,
+      "valid-for-seconds": typeof form.validFor === "number" ? form.validFor : null,
+      "expires-at": at ? toWire(at) : null,
+    },
+  };
+}
+
+export function voucherErrorKey(field: string | undefined, form: VoucherForm): string {
+  if (field === "limits.max-tokens") return "maxTokens";
+  if (field === "limits.expires-at") return "date";
+  if (field?.startsWith("limits")) return "validFor";
+  if (field === "lifetime-seconds") return "lifetime";
+  return errorKeyFor(field, form);
+}
