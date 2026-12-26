@@ -1006,79 +1006,160 @@ fn no_documented_command_gives_openbao_a_secret_as_an_argument() {
     assert!(checked >= 8, "only {checked} commands were checked");
 }
 
-/// The commands that create or move a secret, run as each page gives them, in order, with stand-ins for the programs that make, take or carry
-/// one. The secret must reach neither the terminal, which a recording or a provisioning job keeps, nor any program's arguments, nor a file
-/// that others can read.
-#[test]
-fn the_documented_commands_that_create_a_secret_show_it_to_nobody() {
+/// The secret that the stand-ins below create.
+const FIXTURE_SECRET: &str = "fixture-secret-of-at-least-thirty-two-characters";
+
+/// The AppRole's secret id that a service signs in with before an upgrade.
+const OLD_SECRET_ID: &str = "the-secret-id-that-others-could-read";
+
+/// What running a page's commands left behind.
+struct Ran {
+    succeeded: bool,
+    /// Standard output and error together.
+    shown: String,
+    /// Each stand-in's arguments, one call to a line.
+    arguments: String,
+    /// What `bao` was given on standard input, in order.
+    given: Vec<String>,
+    /// Each file's text and mode, by its path, which starts with the machine: `service` or `client`.
+    files: BTreeMap<String, (String, u32)>,
+}
+
+/// Runs the commands that create or move a secret, in order, with stand-ins for the programs that make, take or carry one, beginning with
+/// `files` that every user can read. `openssl` makes the secret, `bao` keeps its standard input or prints an AppRole's secret id, and `ssh`
+/// runs its command as the client's machine would, with a home of its own.
+fn run_documented(commands: &[String], files: &[(&str, &str)]) -> Ran {
     use std::os::unix::fs::PermissionsExt;
-    const SECRET: &str = "fixture-secret-of-at-least-thirty-two-characters";
-    // Each records its arguments. `openssl` makes the secret, `bao` keeps its standard input or prints an AppRole's secret id, and `ssh` runs its command as another machine
-    // would, with a home of its own.
     let programs = [
-        ("openssl", format!("printf '%s\\n' '{SECRET}'")),
+        ("openssl", format!("printf '%s\\n' '{FIXTURE_SECRET}'")),
         (
             "bao",
-            format!("case \"$*\" in *=-) cat > \"$KEPT/$(ls \"$KEPT\" | wc -l)\" ;; *-field=secret_id*) printf '%s\\n' '{SECRET}' ;; esac"),
+            format!(
+                "case \"$*\" in *=-) cat > \"$GIVEN/$(ls \"$GIVEN\" | wc -l)\" ;; *-field=secret_id*) printf '%s\\n' '{FIXTURE_SECRET}' ;; esac"
+            ),
         ),
-        ("ssh", "HOME=\"$AGENT_HOME\" sh -c \"$2\"".to_owned()),
-        ("sudo", "exit 0".to_owned()),
+        ("ssh", "HOME=\"$CLIENT\" sh -c \"$2\"".to_owned()),
+        // Whose file it is cannot be shown without the right to change it.
+        ("sudo", "case \"$1\" in chown) ;; *) exec \"$@\" ;; esac".to_owned()),
+        ("curl", "echo '{\"status\":\"ok\"}'".to_owned()),
     ];
-    let mut run = Vec::new();
-    for page in pages() {
-        let commands: Vec<String> = code_blocks(&page.body, "sh")
-            .into_iter()
-            .filter(|block| ["openssl rand", "client-secret", "kynes-client-", "secret-id"].iter().any(|text| block.contains(text)))
-            .collect();
-        if commands.is_empty() {
-            continue;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let path = |name: &str| dir.path().join(name);
-        for folder in ["bin", "work/secrets", "home", "agent", "kept"] {
-            std::fs::create_dir_all(path(folder)).unwrap();
-        }
-        for (name, script) in &programs {
-            std::fs::write(path("bin").join(name), format!("#!/bin/sh\necho \"{name} $*\" >> \"$ARGUMENTS\"\n{script}\n")).unwrap();
-            std::fs::set_permissions(path("bin").join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let output = std::process::Command::new("sh")
-            .args(["-e", "-c", &format!("umask 022\n{}", commands.join("\n"))])
-            .current_dir(path("work"))
-            .env("PATH", format!("{}:{}", path("bin").display(), std::env::var("PATH").unwrap()))
-            .envs([("HOME", path("home")), ("AGENT_HOME", path("agent")), ("KEPT", path("kept")), ("ARGUMENTS", path("arguments"))])
-            .output()
-            .unwrap();
-        let name = slug(&page);
-        let shown = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-        assert!(output.status.success(), "{name}: {shown}\n{commands:#?}");
-        assert!(!shown.contains(SECRET), "{name} shows the secret on the terminal: {commands:#?}");
-        let arguments = std::fs::read_to_string(path("arguments")).unwrap();
-        assert!(arguments.contains("openssl rand") && !arguments.contains(SECRET), "{name} gives the secret as an argument: {arguments}");
-
-        let mut copies = 0;
-        let mut folders = vec![path("work"), path("home"), path("agent"), path("kept")];
-        while let Some(folder) = folders.pop() {
-            for entry in std::fs::read_dir(folder).unwrap() {
-                let file = entry.unwrap().path();
-                if file.is_dir() {
-                    folders.push(file);
-                    continue;
-                }
-                assert_eq!(std::fs::read_to_string(&file).unwrap().trim_end(), SECRET, "{name}: {}", file.display());
-                copies += 1;
-                let mode = file.metadata().unwrap().permissions().mode() & 0o777;
-                assert!(
-                    file.starts_with(path("kept")) || mode == 0o600,
-                    "{name} leaves a secret in a file of mode {mode:o}: {}",
-                    file.display()
-                );
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    for folder in ["bin", "service/secrets", "client", "given"] {
+        std::fs::create_dir_all(path(folder)).unwrap();
+    }
+    for (name, script) in &programs {
+        std::fs::write(path("bin").join(name), format!("#!/bin/sh\necho \"{name} $*\" >> \"$ARGUMENTS\"\n{script}\n")).unwrap();
+        std::fs::set_permissions(path("bin").join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    for (name, text) in files {
+        std::fs::create_dir_all(path(name).parent().unwrap()).unwrap();
+        std::fs::write(path(name), text).unwrap();
+        std::fs::set_permissions(path(name), std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let output = std::process::Command::new("sh")
+        .args(["-e", "-c", &format!("umask 022\n{}", commands.join("\n"))])
+        .current_dir(path("service"))
+        .env("PATH", format!("{}:{}", path("bin").display(), std::env::var("PATH").unwrap()))
+        .envs([("HOME", path("service")), ("CLIENT", path("client")), ("GIVEN", path("given")), ("ARGUMENTS", path("arguments"))])
+        .output()
+        .unwrap();
+    let read = |file: &Path| std::fs::read_to_string(file).unwrap().trim_end().to_owned();
+    let mut given: Vec<PathBuf> = std::fs::read_dir(path("given")).unwrap().map(|entry| entry.unwrap().path()).collect();
+    given.sort();
+    let mut files = BTreeMap::new();
+    let mut folders = vec![path("service"), path("client")];
+    while let Some(folder) = folders.pop() {
+        for file in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+            if file.is_dir() {
+                folders.push(file);
+            } else {
+                let name = file.strip_prefix(dir.path()).unwrap().display().to_string();
+                files.insert(name, (read(&file), file.metadata().unwrap().permissions().mode() & 0o777));
             }
         }
-        run.push((name, copies));
     }
-    // The cookie key and a client's secret in OpenBao, and the secret id that reads them; a client's secret in a file on each side.
-    assert_eq!(run, [("keep-keys-in-openbao".to_owned(), 3), ("run-the-service".to_owned(), 2)]);
+    let ran = Ran {
+        succeeded: output.status.success(),
+        shown: format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)),
+        arguments: std::fs::read_to_string(path("arguments")).unwrap_or_default(),
+        given: given.iter().map(|file| read(file)).collect(),
+        files,
+    };
+    for secret in [FIXTURE_SECRET, OLD_SECRET_ID] {
+        assert!(!ran.shown.contains(secret), "the terminal shows a secret: {}\n{commands:#?}", ran.shown);
+        assert!(!ran.arguments.contains(secret), "a program has a secret as an argument: {}\n{commands:#?}", ran.arguments);
+    }
+    ran
+}
+
+/// The `sh` blocks that create or move a secret, in the part of a page between two headings.
+fn secret_commands(page: &str, from: Option<&str>, to: Option<&str>) -> Vec<String> {
+    let pages = pages();
+    let body = &pages.iter().find(|found| slug(found) == page).unwrap_or_else(|| panic!("no page {page}")).body;
+    let at = |heading: &str| body.find(&format!("\n## {heading}\n")).unwrap_or_else(|| panic!("{page} has no heading {heading:?}"));
+    let part = &body[from.map_or(0, at)..to.map_or(body.len(), at)];
+    code_blocks(part, "sh")
+        .into_iter()
+        .filter(|block| ["openssl rand", "client-secret", "kynes-client-", "secret-id", "healthz"].iter().any(|text| block.contains(text)))
+        .collect()
+}
+
+const CHECK_SECRET_ID: &str = "Check an existing secret id first";
+const WRITE_POLICY: &str = "Write a policy for the service";
+const LET_AGENTS_SUBMIT: &str = "Let agents submit requests";
+
+/// The secret must reach neither the terminal, which a recording or a provisioning job keeps, nor any program's arguments, nor a file that
+/// others can read.
+#[test]
+fn the_documented_commands_that_create_a_secret_show_it_to_nobody() {
+    let made = |mode| (FIXTURE_SECRET.to_owned(), mode);
+    let ran = run_documented(&secret_commands("keep-keys-in-openbao", Some(WRITE_POLICY), None), &[]);
+    assert!(ran.succeeded, "{}", ran.shown);
+    assert_eq!(ran.given, [FIXTURE_SECRET; 2], "the cookie key, and a client's secret");
+    assert_eq!(ran.files, BTreeMap::from([("service/secrets/kynes-openbao-secret-id".to_owned(), made(0o600))]));
+
+    // The files a client's secret is in on each side, whether or not one that others can read is in their place.
+    let commands = secret_commands("run-the-service", Some(LET_AGENTS_SUBMIT), Some("Upgrade"));
+    let (service, client) = ("service/secrets/kynes-client-build-server", "client/.config/kynes/client-secret");
+    for existing in [&[][..], &[(service, "earlier"), (client, "earlier")]] {
+        let ran = run_documented(&commands, existing);
+        assert!(ran.succeeded, "{}", ran.shown);
+        assert_eq!(ran.files, BTreeMap::from([service, client].map(|file| (file.to_owned(), made(0o600)))));
+    }
+
+    // No other page creates one.
+    for page in pages() {
+        let creates =
+            code_blocks(&page.body, "sh").iter().any(|block| block.contains("openssl rand") || block.contains("-field=secret_id"));
+        assert!(!creates || ["keep-keys-in-openbao", "run-the-service"].contains(&slug(&page).as_str()), "{} is not run", slug(&page));
+    }
+}
+
+/// A service set up before its secret id was kept private still signs in with the readable one, and the policy that follows this section
+/// would let whoever read it read every client's secret.
+#[test]
+fn an_upgrading_operator_replaces_a_readable_secret_id_before_widening_the_policy() {
+    let file = "service/secrets/kynes-openbao-secret-id";
+    // Setting up again does not put a new secret id into the readable file: it stops before it creates one.
+    let ran = run_documented(
+        &secret_commands("keep-keys-in-openbao", Some("Let the service sign in to OpenBao"), None),
+        &[(file, OLD_SECRET_ID)],
+    );
+    assert!(!ran.succeeded && !ran.arguments.contains("-field=secret_id"), "{}{}", ran.shown, ran.arguments);
+    assert_eq!(ran.files, BTreeMap::from([(file.to_owned(), (OLD_SECRET_ID.to_owned(), 0o644))]));
+
+    let ran = run_documented(&secret_commands("keep-keys-in-openbao", Some(CHECK_SECRET_ID), Some(WRITE_POLICY)), &[(file, OLD_SECRET_ID)]);
+    assert!(ran.succeeded, "{}", ran.shown);
+    assert!(ran.shown.starts_with("-rw-r--r--"), "the check shows who can read the file: {}", ran.shown);
+    assert_eq!(ran.files, BTreeMap::from([(file.to_owned(), (FIXTURE_SECRET.to_owned(), 0o600))]), "no copy of the old one is left");
+    assert_eq!(ran.given, [OLD_SECRET_ID], "the old one is revoked, and not the new one");
+    let at = |text: &str| ran.arguments.find(text).unwrap_or_else(|| panic!("no {text:?} in {}", ran.arguments));
+    assert!(at("-field=secret_id") < at("healthz") && at("healthz") < at("secret-id/destroy secret_id=-"), "{}", ran.arguments);
+
+    // A revoked secret id's tokens outlive it, by the role's longest lifetime at most.
+    let page = std::fs::read_to_string(user_docs().join("keep-keys-in-openbao.md")).unwrap();
+    assert!(page.contains("token_max_ttl=5m") && page.contains("Wait five minutes"), "the wait is the role's longest token lifetime");
 }
 
 #[test]
