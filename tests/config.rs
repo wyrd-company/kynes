@@ -357,6 +357,35 @@ fn credentials_for_one_service_are_not_used_for_another() {
 }
 
 #[test]
+fn a_repeated_slash_in_a_path_names_another_service() {
+    let fixture = Fixture::new();
+    // The request keeps the slashes, so a proxy can send each of these to a service of its own.
+    let urls = ["https://example.com/a/kynes", "https://example.com/a//kynes", "https://example.com//a/kynes"];
+    fixture.write("etc/credentials.yml", &format!("{}: {{ name: one, secret: {{ file: secret }} }}\n", urls[0]));
+    let credentials = fixture.credentials();
+    assert!(credential(&credentials, urls[0]).is_some());
+    // Slashes at the end are dropped from the request too.
+    assert!(credential(&credentials, "https://example.com/a/kynes//").is_some());
+    for other in &urls[1..] {
+        assert_eq!(credential(&credentials, other), None, "{other}");
+    }
+
+    // Each can have an entry of its own.
+    let entries: String = urls
+        .iter()
+        .zip(["one", "two", "three"])
+        .map(|(url, name)| format!("{url}: {{ name: {name}, secret: {{ file: secret }} }}\n"))
+        .collect();
+    fixture.write("etc/credentials.yml", &entries);
+    let credentials = fixture.credentials();
+    assert_eq!(urls.map(|url| credential(&credentials, url).unwrap().0), ["one", "two", "three"]);
+
+    // OpenBao's address is compared in the same way, so its authentication reaches no other path either.
+    let servers: BTreeSet<String> = urls.iter().map(|url| VaultAddress::parse(url).unwrap().server_id()).collect();
+    assert_eq!(servers.len(), 3, "{servers:?}");
+}
+
+#[test]
 fn the_user_s_entry_for_a_service_replaces_the_system_s_whole_however_its_url_is_written() {
     let fixture = Fixture::new();
     fixture.write(

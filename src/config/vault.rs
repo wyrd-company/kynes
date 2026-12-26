@@ -27,13 +27,12 @@ pub(super) fn hide_userinfo(text: &str) -> String {
 }
 
 /// A server's identity as its URL gives it: the scheme, lower-case host, port
-/// and path without a trailing slash.
+/// and path without a trailing slash. The path is the one a request is sent
+/// to, so `/a//b` and `/a/b` are two servers.
 pub(super) fn server_id(url: &Url) -> String {
     let port = url.port_or_known_default().unwrap_or_default();
     let host = url.host_str().unwrap_or_default().to_lowercase();
-    let path = clean(Path::new(url.path()));
-    let path = path.to_string_lossy();
-    format!("{}://{host}:{port}{}", url.scheme(), path.trim_end_matches('/'))
+    format!("{}://{host}:{port}{}", url.scheme(), url.path().trim_end_matches('/'))
 }
 
 /// Where an OpenBao server listens. Its `Display` and `Debug` hide a URL's
