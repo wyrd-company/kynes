@@ -239,6 +239,8 @@ test("approval is refused when the session changes after the page's check", asyn
   expect(await call(frank.page, "GET", `/api/requests/${id}`)).toMatchObject({ status: "pending" });
   const { tokens } = await call(frank.page, "GET", "/api/tokens?state=all");
   expect(tokens).not.toContainEqual(expect.objectContaining({ label: draft }));
+  // Retire the fixture after verifying the refusal, so later tests begin with an empty pending list.
+  await call(frank.page, "POST", `/api/requests/${id}/deny`);
 });
 
 test("a template revision is refused when the session changes after the page's check", async () => {
