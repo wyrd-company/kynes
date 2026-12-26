@@ -1944,6 +1944,7 @@ fn exported_team_template_can_be_edited_submitted_and_collected_as_the_next_revi
     assert_eq!(result["template"]["id"], exported["id"]);
     assert_eq!(result["template"]["revision"], 2);
     assert_eq!(result["template"]["label"], "Release approved");
+    assert_eq!(result["template"]["operator-choice"], changed["operator-choice"]);
     assert_eq!(result["template"]["directives"], changed["directives"]);
     assert_eq!(result["template"]["grants"], changed["grants"]);
     assert_eq!(result["template"]["limits"], changed["limits"]);

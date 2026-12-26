@@ -23,6 +23,7 @@ test("reviews an agent's revision against the current one and holds the editor w
 }) => {
   test.setTimeout(90_000);
   const { context, page } = await signedIn(browser, baseURL ?? "", "reviewer");
+  const coworker = await signedIn(browser, baseURL ?? "", "revision-colleague");
   const id = await createTemplate(page, "proposal-team");
   const sent = await submitRequest(page.request, baseURL ?? "", {
     ...proposal,
@@ -32,7 +33,7 @@ test("reviews an agent's revision against the current one and holds the editor w
   });
   expect(sent.status()).toBe(201);
   const request = (await sent.json()).id;
-  await revise(page, id, 1, {
+  await revise(coworker.page, id, 1, {
     label: "Changed before review",
     directives: [...CONTENT.directives, "Reviewers must check backups."],
   });
@@ -41,62 +42,134 @@ test("reviews an agent's revision against the current one and holds the editor w
   await expect(row.getByText("Revision of proposal-team", { exact: true })).toBeVisible();
   await checkView(page, "proposal-in-requests");
   await row.getByRole("link", { name: "Review" }).click();
-  await expect(page.getByRole("heading", { name: "Revision proposal for proposal-team" })).toBeVisible();
+  const title = page.getByRole("heading", { name: "Revision proposal for proposal-team" });
+  await expect(title).toBeVisible();
   await expect(page.getByRole("alert").filter({ hasText: "The agent did not see revision 2" })).toBeVisible();
   const fromAgent = section(page, "What the agent proposed for proposal-team");
   await expect(fromAgent.getByText("Publish the change log.", { exact: true })).toBeVisible();
   await expect(fromAgent.getByText("Reviewers must check backups.")).toHaveCount(0);
-  await expect(
-    section(page, "Changes saved to proposal-team since revision 1").getByText("Reviewers must check backups."),
-  ).toBeVisible();
-  const comparison = section(page, "Changes to proposal-team, revision 2");
+  const approve = page.getByRole("button", { name: "Approve revision" });
+  const keep = page.getByRole("button", { name: "Keep these terms and accept the losses" });
+  const label = page.getByLabel("Label", { exact: true });
+  const losses = page.getByRole("region", { name: "Changes approval would undo" });
+  const lostBackup = losses.getByText("Reviewers must check backups.", { exact: true });
+  await expect(approve).toBeDisabled();
+  await keep.scrollIntoViewIfNeeded();
+  await expect(losses.getByText(/Revision 2, saved by revision-colleague/)).toBeVisible();
+  await expect(lostBackup).toBeVisible();
   await checkView(page, "proposal-review");
-  await page.getByLabel("Label", { exact: true }).fill("Approved release");
-  await expect(comparison.getByText("Approved release", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Load revision 2 into the editor" }).click();
+  await expect(label).toHaveValue("Changed before review");
+  await expect(page.getByRole("textbox", { name: "Text" }).last()).toHaveValue("Reviewers must check backups.");
+  await expect(fromAgent.getByText("Publish the change log.", { exact: true })).toBeVisible();
+  await expect(losses).toHaveCount(0);
+  await page.getByRole("button", { name: "Add directive" }).click();
+  await page.getByRole("textbox", { name: "Text" }).last().fill("My addition to their revision.");
+  await expect(approve).toBeEnabled();
+  await expect(keep).toHaveCount(0);
+  await checkView(page, "proposal-loaded-revision");
+  await page.getByRole("button", { name: "Undo loading revision 2" }).click();
+  await expect(label).toHaveValue(proposal.label);
+  await expect(page.getByRole("textbox", { name: "Text" }).last()).toHaveValue("Publish the change log.");
+  await expect(approve).toBeDisabled();
+
+  await keep.click();
+  await expect(approve).toBeEnabled();
+  await expect(lostBackup).toBeInViewport();
+  await expect(approve).toBeInViewport();
+  await label.fill("Approved release");
+  await expect(
+    section(page, "Changes to proposal-team, revision 2").getByText("Approved release", { exact: true }),
+  ).toBeVisible();
+  await expect(approve).toBeDisabled();
+  await keep.click();
+
   await revise(page, id, 2, {
     label: "Changed while reviewing",
     directives: [...CONTENT.directives, "Reviewers must check backups.", "Keep the maintenance window."],
   });
-
   const approvalRoute = new RegExp(`/api/requests/${request}/approve$`);
   const release = await hold(page, approvalRoute);
-  await page.getByRole("button", { name: "Approve revision" }).click();
+  await approve.click();
   await expect(page.getByRole("button", { name: "Saving…" })).toBeDisabled();
   await expect(page.getByLabel("Destination")).toBeDisabled();
-  await expect(page.getByLabel("Label", { exact: true })).toBeDisabled();
+  await expect(label).toBeDisabled();
   await expect(page.getByRole("button", { name: "Deny request" })).toBeDisabled();
   await release();
+
   const warning = page.getByRole("alert").filter({ hasText: "Approval was not saved" });
+  const lostWindow = losses.getByText("Keep the maintenance window.", { exact: true });
   await expect(warning).toBeFocused();
-  await expect(warning).toBeInViewport({ ratio: 0.8 });
-  await expect(page.getByRole("button", { name: "Approve revision" })).toBeDisabled();
-  await expect(section(page, "Changed since revision 2").getByText("Keep the maintenance window.")).toBeVisible();
-  await expect(page.getByLabel("Label", { exact: true })).toHaveValue("Approved release");
+  await expect(warning).toBeInViewport();
+  await expect(approve).toBeInViewport();
+  await expect(approve).toBeDisabled();
+  await expect(losses.getByText(/Revision 2, saved by revision-colleague/)).toBeVisible();
+  await expect(losses.getByText(/Revision 3, saved by reviewer/)).toBeVisible();
+  await expect(lostWindow).toBeVisible();
+  await expect(label).toHaveValue("Approved release");
   expect((await call(page, "GET", `/api/requests/${request}`)).status).toBe("pending");
   await checkView(page, "proposal-stale-revision");
 
-  // A second refusal asks for a new review and focuses the new warning on a phone.
-  await page.getByRole("button", { name: "Review revision 3" }).click();
-  await expect(section(page, "Changed since revision 2").locator("..")).toBeFocused();
-  await expect(section(page, "Changed since revision 2")).toBeInViewport();
-  await page.getByRole("button", { name: "Use revision 3" }).click();
-  await expect(
-    section(page, "Changes to proposal-team, revision 3").getByText("Approved release", { exact: true }),
-  ).toBeVisible();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await revise(page, id, 3, { label: "One more change" });
-  await page.getByRole("button", { name: "Approve revision" }).click();
+  await keep.click();
   await expect(warning).toBeFocused();
-  await expect(warning).toBeInViewport({ ratio: 0.8 });
-  await expect(page.getByRole("button", { name: "Approve revision" })).toBeDisabled();
-  await page.getByRole("button", { name: "Use revision 4" }).click();
-  await page.getByRole("button", { name: "Approve revision" }).click();
+  await expect(lostWindow).toBeInViewport();
+  await expect(approve).toBeInViewport();
+  await checkView(page, "proposal-loss-accepted");
+
+  // Another refusal requires a fresh acknowledgment, with the warning and approval both in view.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await revise(coworker.page, id, 3, { label: "One more change" });
+  await approve.click();
+  await expect(warning).toBeFocused();
+  await expect(warning).toBeInViewport();
+  await expect(approve).toBeInViewport();
+  await expect(approve).toBeDisabled();
+  await keep.click();
+  await expect(losses.getByText("One more change", { exact: true })).toBeInViewport();
+  await expect(approve).toBeInViewport();
+  await approve.click();
+
   await expect(page.getByRole("heading", { name: "Approved terms" })).toBeVisible();
+  await expect(title).toBeVisible();
   await expect(page.getByText(/Saved revision 5 of/)).toBeVisible();
   await expect(section(page, "Approved terms").getByText("Approved release", { exact: true })).toBeVisible();
   expect((await call(page, "GET", `/api/templates/${id}`)).label).toBe("Approved release");
   await expect(page.getByRole("link", { name: "proposal-team" })).toHaveAttribute("href", `/templates/${id}`);
   await checkView(page, "proposal-approved-team");
+  await call(page, "DELETE", `/api/templates/${id}`);
+  await coworker.context.close();
+  await context.close();
+});
+
+test("a newer revision that the draft preserves needs no acceptance of losses", async ({ browser, baseURL }) => {
+  const { context, page } = await signedIn(browser, baseURL ?? "", "preserving-reviewer");
+  const id = await createTemplate(page, "proposal-preserving");
+  const label = "Updated independently";
+  const directives = [...CONTENT.directives, "Publish notes."];
+  const sent = await submitRequest(page.request, baseURL ?? "", {
+    ...proposal,
+    revises: id,
+    replaces: 1,
+    label,
+    directives,
+  });
+  expect(sent.status()).toBe(201);
+  await page.goto(`/requests/${(await sent.json()).id}`);
+  const approve = page.getByRole("button", { name: "Approve revision" });
+  await expect(approve).toBeEnabled();
+  await revise(page, id, 1, { label });
+  await approve.click();
+  await expect(page.getByRole("alert").filter({ hasText: "Approval was not saved" })).toContainText(
+    "Your terms keep its changes.",
+  );
+  await expect(page.getByRole("region", { name: "Changes approval would undo" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Keep these terms and accept the losses" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Load revision/ })).toHaveCount(0);
+  await expect(approve).toBeEnabled();
+  await approve.click();
+  await expect(page.getByText(/Saved revision 3 of/)).toBeVisible();
+  expect((await call(page, "GET", `/api/templates/${id}`)).directives).toEqual(directives);
   await call(page, "DELETE", `/api/templates/${id}`);
   await context.close();
 });
@@ -168,12 +241,14 @@ test("sets the name and scope of a new proposal, or denies it", async ({ browser
   await checkView(page, "proposal-new-personal");
   await page.getByRole("button", { name: "Approve and create" }).click();
   await expect(page.getByRole("link", { name: "proposal-creator/approved-new-template" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "New template proposal for proposed-new-template" })).toBeVisible();
   await checkView(page, "proposal-approved-new");
 
   await submit("proposal-to-deny");
   await page.getByRole("button", { name: "Deny request" }).click();
   const dialog = page.getByRole("alertdialog");
-  await expect(dialog.getByText(/Nothing will be saved/)).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Deny the proposal for proposal-to-deny?" })).toBeVisible();
+  await expect(dialog.getByText("Denying cannot be undone. Nothing will be saved.")).toBeVisible();
   await dialog.getByRole("button", { name: "Deny request" }).click();
   await expect(page.getByText("Denied", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "New template proposal for proposal-to-deny" })).toBeVisible();
@@ -238,6 +313,48 @@ test("a competing decision displays the conflict without a save error toast", as
     await expect(reviewer.page.locator('[data-sonner-toast][data-type="error"]')).toHaveCount(0);
     if (decision === "approve") await call(decider.page, "DELETE", `/api/templates/${result.template.id}`);
   }
+  await reviewer.context.close();
+  await decider.context.close();
+});
+
+test("opening a proposal after same-name recreation keeps the deleted destination", async ({ browser, baseURL }) => {
+  const { context, page } = await signedIn(browser, baseURL ?? "", "deleted-before-review");
+  const original = await createTemplate(page, "proposal-recreated");
+  const sent = await submitRequest(page.request, baseURL ?? "", { ...proposal, revises: original, replaces: 1 });
+  expect(sent.status()).toBe(201);
+  const { id } = await sent.json();
+  await call(page, "DELETE", `/api/templates/${original}`);
+  const replacement = await createTemplate(page, "proposal-recreated", { label: "Replacement" });
+  await page.goto(`/requests/${id}`);
+  await expect(page.getByRole("combobox", { name: "Destination" })).toContainText("Deleted template");
+  await expect(page.getByRole("button", { name: "Approve revision" })).toBeDisabled();
+  expect((await call(page, "GET", `/api/requests/${id}`)).status).toBe("pending");
+  expect((await call(page, "GET", `/api/templates/${replacement}`)).revision).toBe(1);
+  await call(page, "DELETE", `/api/templates/${replacement}`);
+  await context.close();
+});
+
+test("a competing decision is reported after the reviewer leaves the page", async ({ browser, baseURL }) => {
+  const reviewer = await signedIn(browser, baseURL ?? "", "leaving-reviewer");
+  const decider = await signedIn(browser, baseURL ?? "", "later-decider");
+  const sent = await submitRequest(reviewer.page.request, baseURL ?? "", {
+    ...proposal,
+    name: "proposal-after-leaving",
+  });
+  expect(sent.status()).toBe(201);
+  const { id } = await sent.json();
+  await reviewer.page.goto(`/requests/${id}`);
+  const release = await hold(reviewer.page, new RegExp(`/api/requests/${id}/approve$`));
+  await reviewer.page.getByRole("button", { name: "Approve and create" }).click();
+  await expect(reviewer.page.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await reviewer.page.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(reviewer.page.getByRole("heading", { name: "Settings" })).toBeVisible();
+  await call(decider.page, "POST", `/api/requests/${id}/deny`, {});
+  await release();
+  await expect(reviewer.page.locator('[data-sonner-toast][data-type="error"]')).toContainText(
+    "This request has already been decided.",
+  );
+  await expect(reviewer.page).toHaveURL(/\/settings$/);
   await reviewer.context.close();
   await decider.context.close();
 });

@@ -1,15 +1,14 @@
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CircleAlertIcon } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
-import { Asking } from "@/components/asking";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Field } from "@/components/field";
 import { LoadedNow } from "@/components/loaded-now";
 import { PageHeading, Section } from "@/components/page";
 import { RequestClient } from "@/components/request-client";
 import { decisionWord, RequestStatusBadge } from "@/components/request-status";
 import { SetApart } from "@/components/set-apart";
-import { RevisedBy, TermsDifference, TermsSummary } from "@/components/template-contents";
+import { RevisedBy, TermsChanges, TermsDifference, TermsSummary } from "@/components/template-contents";
 import { TemplateEditor } from "@/components/template-editor";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -17,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { VisibleText } from "@/components/visible-text";
 import { ApiError, api, type Template, type TemplateRequestEntry, type TemplateRevision } from "@/lib/api";
 import { requestQuery, useMe } from "@/lib/queries";
+import { revisionLosses } from "@/lib/revision-losses";
 import { differences, formFromTerms, type TemplateForm, templateName, toTerms } from "@/lib/template-form";
 import { subjectKindLabel } from "@/lib/terms";
 import { formatDateTime } from "@/lib/time";
@@ -31,24 +31,28 @@ interface DetailProps {
 
 type Source = Extract<TemplateRequestEntry["requested"], { revises: string }>;
 
+async function historyBetween(template: Template, from: number) {
+  if (template.revision === from) return [template];
+  const revisions = await api.templateRevisions(template.id);
+  return revisions
+    .filter(({ revision }) => from <= revision && revision <= template.revision)
+    .toSorted((a, b) => a.revision - b.revision);
+}
+
 const reviewQuery = (source: Source | null) =>
   queryOptions({
     queryKey: ["templates", "proposal", source?.revises, source?.replaces],
     queryFn: async () => {
       const templates = await api.templates();
       const original = source && templates.find(({ id }) => id === source.revises);
-      let basis: TemplateRevision | undefined = original || undefined;
-      if (source && original && original.revision !== source.replaces) {
-        try {
-          const revisions = await api.templateRevisions(original.id);
-          basis = revisions.find(({ revision }) => revision === source.replaces);
-        } catch (error) {
-          if (!(error instanceof ApiError && error.status === 404)) throw error;
-          // The source was deleted between the list and the history read.
-          return { templates: templates.filter(({ id }) => id !== original.id), basis: undefined };
-        }
+      if (!source || !original) return { templates, history: [] };
+      try {
+        return { templates, history: await historyBetween(original, source.replaces) };
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 404)) throw error;
+        // The source was deleted between the list and the history read.
+        return { templates: templates.filter(({ id }) => id !== original.id), history: [] };
       }
-      return { templates, basis };
     },
   });
 
@@ -73,7 +77,7 @@ export function TemplateRequestDetail(props: DetailProps) {
           action: <Link to="/requests">Back to requests</Link>,
         }}
       >
-        {({ templates, basis }) => <ReviewProposal {...props} templates={templates} basis={basis} />}
+        {({ templates, history }) => <ReviewProposal {...props} templates={templates} originalHistory={history} />}
       </LoadedNow>
     );
   }
@@ -144,8 +148,7 @@ function Proposer({ entry }: { entry: TemplateRequestEntry }) {
   );
 }
 
-/** The target is kept at the revision the operator has seen until they accept the comparison. */
-type ApprovalRefusal = { type: "changed"; seen: Template; latest: Template } | { type: "deleted"; seen: Template };
+type ApprovalRefusal = { type: "changed"; latest: Template } | { type: "deleted"; seen: Template };
 
 function ReviewProposal({
   entry,
@@ -153,19 +156,26 @@ function ReviewProposal({
   denyPending,
   denyButton,
   templates,
-  basis,
-}: DetailProps & { templates: Template[]; basis?: TemplateRevision }) {
+  originalHistory,
+}: DetailProps & { templates: Template[]; originalHistory: TemplateRevision[] }) {
   const queryClient = useQueryClient();
   const operator = useMe().data?.operator ?? "";
   const proposal = entry.requested;
   const source = "revises" in proposal ? proposal : null;
   const [targets, setTargets] = useState(templates);
   const [targetId, setTargetId] = useState(source?.revises ?? "new");
+  const [histories, setHistories] = useState<Record<string, TemplateRevision[]>>(
+    source ? { [source.revises]: originalHistory } : {},
+  );
   const [refusal, setRefusal] = useState<ApprovalRefusal | null>(null);
+  const [acceptedLoss, setAcceptedLoss] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState<{ revision: number; draft: TemplateForm } | null>(null);
+  const [noticeFocus, setNoticeFocus] = useState(0);
   const destinationControl = useRef<HTMLButtonElement>(null);
-  const revisionChanges = useRef<HTMLDivElement>(null);
+  const reviewNotice = useRef<HTMLDivElement>(null);
   const selected = targets.find(({ id }) => id === targetId);
   const original = source && targets.find(({ id }) => id === source.revises);
+  const basis = originalHistory[0];
   const creating = targetId === "new";
   const missing = !creating && !selected;
   const name = "name" in proposal ? proposal.name : proposal["source-name"];
@@ -173,6 +183,24 @@ function ReviewProposal({
   const initial = formFromTerms(proposal, { name, scope });
   const originalHasChanged = source && original && original.revision > source.replaces;
   const destinationName = selected ? templateName(selected, operator) : name;
+
+  useEffect(() => {
+    if (noticeFocus === 0) return;
+    reviewNotice.current?.focus({ preventScroll: true });
+    reviewNotice.current?.scrollIntoView({ block: "end" });
+  }, [noticeFocus]);
+
+  function losses(form: TemplateForm) {
+    return selected ? revisionLosses(histories[selected.id] ?? [], toTerms(form)) : [];
+  }
+
+  function lossKey(changes: ReturnType<typeof revisionLosses>) {
+    return JSON.stringify([
+      selected?.id,
+      selected?.revision,
+      changes.map(({ revision, terms }) => [revision.revision, terms]),
+    ]);
+  }
 
   async function save(form: TemplateForm): Promise<Template> {
     const destination = selected
@@ -185,9 +213,11 @@ function ReviewProposal({
     return result.template;
   }
 
-  function refreshTargets(current: Template[]) {
+  function refreshTargets(current: Template[], refreshed?: Template) {
     // Refresh membership. Keep each known revision fixed until the operator explicitly reviews a change.
-    setTargets((known) => current.map((item) => known.find(({ id }) => id === item.id) ?? item));
+    setTargets((known) =>
+      current.map((item) => (item.id === refreshed?.id ? refreshed : (known.find(({ id }) => id === item.id) ?? item))),
+    );
   }
 
   async function refused(error: ApiError) {
@@ -201,19 +231,30 @@ function ReviewProposal({
     if (!selected || (error.status !== 404 && error.code !== "template-changed")) return false;
     const current = await api.templates();
     const latest = current.find(({ id }) => id === selected.id);
-    refreshTargets(current);
-    setRefusal(latest ? { type: "changed", seen: selected, latest } : { type: "deleted", seen: selected });
+    if (latest && latest.revision <= selected.revision) return false;
+    if (latest) {
+      try {
+        const history = await historyBetween(latest, histories[selected.id]?.[0]?.revision ?? selected.revision);
+        setHistories((known) => ({ ...known, [latest.id]: history }));
+        refreshTargets(current, latest);
+        setRefusal({ type: "changed", latest });
+        setAcceptedLoss(null);
+        setNoticeFocus((previous) => previous + 1);
+        return true;
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 404)) throw error;
+      }
+    }
+    refreshTargets(current.filter(({ id }) => id !== selected.id));
+    setRefusal({ type: "deleted", seen: selected });
+    setNoticeFocus((previous) => previous + 1);
     return true;
-  }
-
-  function acceptRevision(latest: Template) {
-    setTargets((known) => known.map((target) => (target.id === latest.id ? latest : target)));
-    setRefusal(null);
   }
 
   function blocked(form: TemplateForm) {
     if (missing) return "Choose where to save this proposal.";
-    if (refusal?.type === "changed") return "Review the new revision before approving.";
+    const changes = losses(form);
+    if (changes.length && acceptedLoss !== lossKey(changes)) return "Review what approval would undo.";
     if (selected && differences(selected, toTerms(form)).length === 0) {
       return `Revision ${selected.revision} already holds these terms. Edit the proposal or choose another destination.`;
     }
@@ -236,11 +277,14 @@ function ReviewProposal({
         saveLabel={creating ? "Approve and create" : "Approve revision"}
         blocked={blocked}
         secondaryAction={<SetApart>{denyButton}</SetApart>}
-        notice={() => {
-          if (!refusal) return null;
-          if (refusal.type === "deleted") {
+        onFormChange={(form) => {
+          if (acceptedLoss && acceptedLoss !== lossKey(losses(form))) setAcceptedLoss(null);
+        }}
+        notice={(form, replace) => {
+          if (refusal?.type === "deleted") {
             return (
-              <Asking about={refusal.seen.id}>
+              <Alert ref={reviewNotice} tabIndex={-1} variant="warning" className="scroll-mb-36">
+                <CircleAlertIcon aria-hidden />
                 <AlertTitle>Approval was not saved</AlertTitle>
                 <AlertDescription>
                   <p>
@@ -250,35 +294,107 @@ function ReviewProposal({
                     Choose destination
                   </Button>
                 </AlertDescription>
-              </Asking>
+              </Alert>
             );
           }
-          const { seen, latest } = refusal;
+          const changes = losses(form);
+          const losing = changes.length > 0;
+          if (!refusal && !losing && !loaded) return null;
+          const kept = losing && acceptedLoss === lossKey(changes);
           return (
-            <>
-              <div ref={revisionChanges} tabIndex={-1} className="rounded-lg focus-visible:outline-2">
-                <Section title={`Changed since revision ${seen.revision}`}>
-                  <p className="mb-3">
-                    Revision {latest.revision} was saved by <RevisedBy revision={latest} />.
-                  </p>
-                  <TermsDifference before={seen} after={latest} same="The saved revisions hold the same terms." />
-                  <Button type="button" variant="outline" className="mt-3" onClick={() => acceptRevision(latest)}>
-                    Use revision {latest.revision}
-                  </Button>
-                </Section>
-              </div>
-              <Asking about={latest.revision}>
-                <AlertTitle>Approval was not saved</AlertTitle>
-                <AlertDescription>
-                  <p>
-                    Revision {latest.revision} of {templateName(latest, operator)} was saved during your review.
-                  </p>
-                  <Button type="button" variant="outline" onClick={() => revisionChanges.current?.focus()}>
-                    Review revision {latest.revision}
-                  </Button>
-                </AlertDescription>
-              </Asking>
-            </>
+            <Alert
+              ref={reviewNotice}
+              tabIndex={-1}
+              variant={losing || refusal ? "warning" : "info"}
+              className="scroll-mb-36"
+            >
+              <CircleAlertIcon aria-hidden />
+              <AlertTitle>
+                {refusal
+                  ? "Approval was not saved"
+                  : losing
+                    ? "Approval would undo saved changes"
+                    : `Revision ${loaded?.revision} loaded`}
+              </AlertTitle>
+              <AlertDescription className="min-w-0 gap-3">
+                {losing && selected ? (
+                  <>
+                    <p>
+                      Approving these terms would undo the changes below in revision {selected.revision} of{" "}
+                      <VisibleText text={destinationName} />.
+                    </p>
+                    <section
+                      aria-label="Changes approval would undo"
+                      // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users can scroll long comparisons.
+                      tabIndex={0}
+                      className="text-foreground bg-card grid max-h-[32vh] w-full min-w-0 gap-4 overflow-auto rounded-md border p-3"
+                    >
+                      {changes.map(({ revision, terms }) => (
+                        <div key={revision.revision} className="grid min-w-0 gap-2">
+                          <p>
+                            Revision {revision.revision}, saved by <RevisedBy revision={revision} />.
+                          </p>
+                          <TermsChanges changes={terms} />
+                        </div>
+                      ))}
+                    </section>
+                    {kept ? (
+                      <p>You chose to keep these terms. Approval will undo the changes shown above.</p>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="h-auto whitespace-normal text-left"
+                        onClick={() => {
+                          setAcceptedLoss(lossKey(changes));
+                          setNoticeFocus((previous) => previous + 1);
+                        }}
+                      >
+                        Keep these terms and accept the losses
+                      </Button>
+                    )}
+                    <div className="grid gap-1">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="justify-self-start"
+                        onClick={() => {
+                          setAcceptedLoss(null);
+                          setLoaded({ revision: selected.revision, draft: form });
+                          replace(formFromTerms(selected, form));
+                          setNoticeFocus((previous) => previous + 1);
+                        }}
+                      >
+                        Load revision {selected.revision} into the editor
+                      </Button>
+                      <p>This replaces the terms in the editor. You can undo it.</p>
+                    </div>
+                  </>
+                ) : (
+                  refusal && (
+                    <p>Revision {refusal.latest.revision} was saved during your review. Your terms keep its changes.</p>
+                  )
+                )}
+                {loaded && (
+                  <>
+                    <p>
+                      Revision {loaded.revision} replaced the terms in the editor. The agent’s proposal is still above.
+                    </p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        setLoaded(null);
+                        replace(loaded.draft);
+                        setNoticeFocus((previous) => previous + 1);
+                      }}
+                    >
+                      Undo loading revision {loaded.revision}
+                    </Button>
+                  </>
+                )}
+              </AlertDescription>
+            </Alert>
           );
         }}
         destination={(form) => (
@@ -305,6 +421,8 @@ function ReviewProposal({
                     value={targetId}
                     onValueChange={(id) => {
                       setRefusal(null);
+                      setAcceptedLoss(null);
+                      setLoaded(null);
                       setTargetId(id);
                     }}
                   >
@@ -328,18 +446,17 @@ function ReviewProposal({
                 )}
               </Field>
             </Section>
-            {originalHasChanged && basis && (
+            {source && basis && (originalHasChanged || loaded) && (
               <>
-                <Alert variant="warning">
-                  <CircleAlertIcon aria-hidden />
-                  <AlertTitle>The agent did not see revision {original.revision}</AlertTitle>
-                  <AlertDescription>
-                    <p>
-                      They worked from revision {source.replaces}. Approving these terms in {name} can undo changes
-                      saved since then.
-                    </p>
-                  </AlertDescription>
-                </Alert>
+                {originalHasChanged && (
+                  <Alert variant="info">
+                    <CircleAlertIcon aria-hidden />
+                    <AlertTitle>The agent did not see revision {original.revision}</AlertTitle>
+                    <AlertDescription>
+                      <p>They worked from revision {source.replaces}.</p>
+                    </AlertDescription>
+                  </Alert>
+                )}
                 <Section title={`What the agent proposed for ${name}`}>
                   <TermsDifference
                     before={basis}
@@ -347,13 +464,20 @@ function ReviewProposal({
                     same="The proposal matches the revision the agent read."
                   />
                 </Section>
-                <Section title={`Changes saved to ${name} since revision ${source.replaces}`}>
-                  <p className="mb-3">
-                    Revision {original.revision} was saved by <RevisedBy revision={original} />.
-                  </p>
-                  <TermsDifference before={basis} after={original} same="These revisions hold the same terms." />
-                </Section>
+                {originalHasChanged && (
+                  <Section title={`Changes saved to ${name} since revision ${source.replaces}`}>
+                    <p className="mb-3">
+                      Revision {original.revision} was saved by <RevisedBy revision={original} />.
+                    </p>
+                    <TermsDifference before={basis} after={original} same="These revisions hold the same terms." />
+                  </Section>
+                )}
               </>
+            )}
+            {loaded && !basis && (
+              <Section title={`What the agent proposed for ${name}`}>
+                <TermsSummary terms={proposal} />
+              </Section>
             )}
             {selected && (
               <Section

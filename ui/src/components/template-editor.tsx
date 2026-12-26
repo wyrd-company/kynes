@@ -35,6 +35,7 @@ export function TemplateEditor({
   locked = false,
   revisionScope,
   destination,
+  onFormChange,
   keep,
   isNew = false,
   intro,
@@ -56,6 +57,7 @@ export function TemplateEditor({
   revisionScope?: TemplateScope | null;
   /** The destination and comparison for a request, inside the fieldset that the save locks. */
   destination?: (form: TemplateForm) => ReactNode;
+  onFormChange?: (form: TemplateForm) => void;
   intro: ReactNode;
   save: (form: TemplateForm) => Promise<Template>;
   /** What follows a save, unless the operator has gone elsewhere by then. */
@@ -66,7 +68,7 @@ export function TemplateEditor({
   /** Why there is nothing to save, or null when there is. */
   blocked?: (form: TemplateForm) => string | null;
   /** What the operator has to know before they save, beside the button. */
-  notice?: (form: TemplateForm) => ReactNode;
+  notice?: (form: TemplateForm, replace: (form: TemplateForm) => void) => ReactNode;
   secondaryAction?: ReactNode;
 }) {
   const [initialForm] = useState(startsWith);
@@ -92,8 +94,16 @@ export function TemplateEditor({
   }
 
   function update(change: Partial<TemplateForm>, ...keys: string[]) {
-    setForm((old) => ({ ...old, ...change }));
+    const next = { ...form, ...change };
+    setForm(next);
+    onFormChange?.(next);
     fieldErrors.changing(...keys);
+  }
+
+  function replace(next: TemplateForm) {
+    setForm(next);
+    onFormChange?.(next);
+    fieldErrors.clear();
   }
 
   const checked = () => {
@@ -341,7 +351,7 @@ export function TemplateEditor({
         </Section>
 
         <div className="flex flex-col gap-3">
-          {notice?.(form)}
+          {notice?.(form, replace)}
           {errors.form && (
             <div ref={register("form")} tabIndex={-1} className="outline-none">
               <Alert variant="destructive">
