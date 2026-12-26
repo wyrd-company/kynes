@@ -368,6 +368,10 @@ fn the_user_s_entry_for_a_service_replaces_the_system_s_whole_however_its_url_is
     let credentials = fixture.credentials();
     assert_eq!(credential(&credentials, "https://kynes.example.com").unwrap().0, "user");
     assert_eq!(credential(&credentials, "https://other.example.com").unwrap().0, "other", "an entry for another service stays");
+    fixture.write("etc/client.yml", "offline: true\n");
+    let shown = inspect(Mode::Client, &fixture.inputs).unwrap_or_else(|problems| panic!("{problems}")).configuration;
+    let shown: Vec<&String> = shown["credentials"].as_object().unwrap().keys().collect();
+    assert_eq!(shown, ["https://KYNES.example.com", "https://other.example.com"], "the entry it replaced is not shown");
 
     // An entry is complete in its own file: nothing is taken from the lower one's.
     fixture.write("home/.config/kynes/credentials.yml", "https://kynes.example.com/: { name: user }\n");
