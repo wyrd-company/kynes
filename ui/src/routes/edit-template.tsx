@@ -1,15 +1,16 @@
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { CircleAlertIcon, FilePlusIcon } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { FilePlusIcon } from "lucide-react";
+import { useState } from "react";
 import { toast } from "sonner";
+import { Asking } from "@/components/asking";
 import { BackLink } from "@/components/back-link";
 import { LoadedNow } from "@/components/loaded-now";
 import { PageHeading, Section } from "@/components/page";
 import { NewTemplateEditor } from "@/components/save-as-template";
 import { RevisedBy, TermsDifference } from "@/components/template-contents";
 import { TemplateEditor } from "@/components/template-editor";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ApiError, api, type Template, type TemplateRevision } from "@/lib/api";
 import { templateQuery, templateRevisionsQuery, useMe } from "@/lib/queries";
@@ -231,18 +232,5 @@ function ChangedMeanwhile({ meanwhile: { seen, current } }: { meanwhile: Meanwhi
         />
       </Section>
     </>
-  );
-}
-
-/** A notice that needs an answer, so it takes the focus, and takes it again when it is about something else. */
-function Asking({ about, children }: { about: string | number; children: ReactNode }) {
-  const notice = useRef<HTMLDivElement>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only another subject asks again.
-  useEffect(() => notice.current?.focus(), [about]);
-  return (
-    <Alert ref={notice} tabIndex={-1} variant="warning" className="outline-none">
-      <CircleAlertIcon aria-hidden />
-      {children}
-    </Alert>
   );
 }

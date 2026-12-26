@@ -267,7 +267,7 @@ function DenyButton({
           </AlertDialogTitle>
           <AlertDialogDescription>
             {kind === "template"
-              ? "Denying cannot be undone. The template proposal will be closed without saving a revision."
+              ? "Denying closes the proposal. Nothing will be saved."
               : "Denying cannot be undone. No token will be signed for this request, and the agent will need to submit a new request if it still needs authority."}
           </AlertDialogDescription>
         </AlertDialogHeader>
