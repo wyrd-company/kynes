@@ -6,8 +6,8 @@ import { PageHeading } from "@/components/page";
 import { TemplateEditor } from "@/components/template-editor";
 import { Button } from "@/components/ui/button";
 import { api, type Template } from "@/lib/api";
-import { templateQuery, useMe } from "@/lib/queries";
-import { formFromTokenForm, type TemplateForm, templateName, toTerms } from "@/lib/template-form";
+import { templateQuery, templatesQuery, useMe } from "@/lib/queries";
+import { differences, formFromTokenForm, type TemplateForm, templateName, toTerms } from "@/lib/template-form";
 import type { TokenForm } from "@/lib/token-form";
 
 /** The editor for a new template, wherever its content comes from. */
@@ -22,6 +22,7 @@ export function NewTemplateEditor({
 }) {
   const queryClient = useQueryClient();
   const me = useMe();
+  const operator = me.data?.operator ?? "";
   return (
     <TemplateEditor
       isNew
@@ -32,8 +33,19 @@ export function NewTemplateEditor({
         const template = await api.createTemplate(form.scope, form.name, toTerms(form));
         queryClient.setQueryData(templateQuery(template.id).queryKey, template);
         void queryClient.invalidateQueries({ queryKey: ["templates"] });
-        toast.success(`Saved the template ${templateName(template, me.data?.operator ?? "")}.`);
-        onSaved(template);
+        toast.success(`Saved the template ${templateName(template, operator)}.`);
+        return template;
+      }}
+      onSaved={onSaved}
+      onRefused={async (error, form) => {
+        if (error.code !== "template-name-in-use") return false;
+        // It may be this very template, saved before, whose answer was lost.
+        const templates = await queryClient.fetchQuery({ ...templatesQuery, staleTime: 0 }).catch(() => []);
+        const saved = templates.find(({ scope, name }) => scope === form.scope && name === form.name);
+        const mine = saved?.revision === 1 && saved["revised-by"] === operator;
+        if (!mine || differences(saved, toTerms(form)).length > 0) return false;
+        toast.success(`The template ${templateName(saved, operator)} already holds what you wrote.`);
+        return saved;
       }}
     />
   );

@@ -72,16 +72,22 @@ function EditTemplate({
   const replaced = meanwhile?.current ?? current;
   const toTemplate = () => navigate({ to: "/templates/$id", params: { id: template.id } });
 
-  async function save(form: TemplateForm) {
-    const saved = await api.reviseTemplate(template.id, replaced.revision, toTerms(form));
-    queryClient.setQueryData(templateQuery(template.id).queryKey, saved);
+  /** The template was read or saved as `now`. Its list of revisions is older than that, and is read again before it is shown. */
+  function keep(now: Template) {
+    queryClient.setQueryData(templateQuery(template.id).queryKey, now);
+    queryClient.removeQueries({ queryKey: templateRevisionsQuery(template.id).queryKey });
     void queryClient.invalidateQueries({ queryKey: ["templates"] });
+  }
+
+  async function save(form: TemplateForm): Promise<Template> {
+    const saved = await api.reviseTemplate(template.id, replaced.revision, toTerms(form));
+    keep(saved);
     toast.success(`Saved revision ${saved.revision} of ${name}.`);
-    await toTemplate();
+    return saved;
   }
 
   /** Answers a save that came after someone else's change, and says whether it was one. */
-  async function onRefused(error: ApiError, form: TemplateForm): Promise<boolean> {
+  async function onRefused(error: ApiError, form: TemplateForm): Promise<Template | boolean> {
     const gone = () => {
       setDeleted(true);
       void queryClient.invalidateQueries({ queryKey: ["templates"] });
@@ -99,12 +105,13 @@ function EditTemplate({
     }
     if (differences(now, toTerms(form)).length === 0) {
       // This operator's own change, whose answer was lost, or the same change by someone else.
+      const { id, scope, name: ownName } = template;
+      const saved = { id, scope, name: ownName, ...now };
+      keep(saved);
       toast.success(`Revision ${now.revision} of ${name} already holds what you wrote.`);
-      void queryClient.invalidateQueries({ queryKey: ["templates"] });
-      await toTemplate();
-    } else {
-      setMeanwhile({ seen: replaced, current: now });
+      return saved;
     }
+    setMeanwhile({ seen: replaced, current: now });
     return true;
   }
 
@@ -143,6 +150,7 @@ function EditTemplate({
           )
         }
         save={save}
+        onSaved={toTemplate}
         onRefused={onRefused}
         saveLabel={`Save as revision ${replaced.revision + 1}`}
         blocked={(form) => {
@@ -166,8 +174,24 @@ function EditTemplate({
                 </Button>
               </AlertDescription>
             </Asking>
-          ) : meanwhile ? (
-            <ChangedMeanwhile meanwhile={meanwhile} mine={form} />
+          ) : meanwhile || start !== current ? (
+            <div className="flex flex-col gap-4">
+              {meanwhile && <ChangedMeanwhile meanwhile={meanwhile} />}
+              <Section
+                title={`What this changes in revision ${replaced.revision}`}
+                description={
+                  <p>
+                    Saved by <RevisedBy revision={replaced} />.
+                  </p>
+                }
+              >
+                <TermsDifference
+                  before={replaced}
+                  after={toTerms(form)}
+                  same={`Nothing: revision ${replaced.revision} already holds this.`}
+                />
+              </Section>
+            </div>
           ) : null
         }
         secondaryAction={
@@ -182,11 +206,11 @@ function EditTemplate({
   );
 }
 
-/** What someone else changed while the operator was editing, and what the operator's version would change in that. */
-function ChangedMeanwhile({ meanwhile: { seen, current }, mine }: { meanwhile: Meanwhile; mine: TemplateForm }) {
+/** What someone else changed while the operator was editing. */
+function ChangedMeanwhile({ meanwhile: { seen, current } }: { meanwhile: Meanwhile }) {
   const added = current.revision - seen.revision;
   return (
-    <div className="flex flex-col gap-4">
+    <>
       <Asking about={current.revision}>
         <AlertTitle>Your changes are not saved</AlertTitle>
         <AlertDescription>
@@ -194,8 +218,8 @@ function ChangedMeanwhile({ meanwhile: { seen, current }, mine }: { meanwhile: M
             {added > 1
               ? `${added} revisions were saved while you were editing, the last one by `
               : `Revision ${current.revision} was saved while you were editing, by `}
-            <RevisedBy revision={current} />. Compare the two below. Saving yours replaces that content, and every
-            revision is kept.
+            <RevisedBy revision={current} />. See below what changed, and what your version changes in that. Saving
+            yours replaces it, and every revision is kept.
           </p>
         </AlertDescription>
       </Asking>
@@ -206,14 +230,7 @@ function ChangedMeanwhile({ meanwhile: { seen, current }, mine }: { meanwhile: M
           same={`Revision ${current.revision} holds the same as revision ${seen.revision}.`}
         />
       </Section>
-      <Section title={`What yours changes in revision ${current.revision}`}>
-        <TermsDifference
-          before={current}
-          after={toTerms(mine)}
-          same={`Nothing: revision ${current.revision} already holds what you wrote.`}
-        />
-      </Section>
-    </div>
+    </>
   );
 }
 

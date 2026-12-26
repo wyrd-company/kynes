@@ -2,6 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { BookmarkPlusIcon, CircleAlertIcon, FileTextIcon, PenLineIcon } from "lucide-react";
 import { type FocusEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { CopyButton } from "@/components/copy-button";
 import { Field } from "@/components/field";
 import { PageHeading, Section } from "@/components/page";
@@ -33,6 +34,7 @@ import {
   type TokenRequest,
 } from "@/lib/api";
 import { useMe } from "@/lib/queries";
+import { useStillHere } from "@/lib/still-here";
 import { SUBJECT_KINDS, subjectKindLabel } from "@/lib/terms";
 import { DEFAULT_DURATION, formatDateTime, formatDuration, toLocalInput } from "@/lib/time";
 import {
@@ -79,6 +81,8 @@ export interface TokenEditorProps {
   onDecided?: (error: ApiError) => void;
   /** Extra controls placed beside the Preview button (such as Deny request on a pending request). */
   secondaryActions?: ReactNode;
+  /** Something else is being done with what the form is about, such as denying the request. */
+  locked?: boolean;
   signLabel?: string;
   /** Takes what the form holds to the template editor. */
   onSaveAsTemplate: (form: TokenForm) => void;
@@ -107,6 +111,7 @@ export function TokenEditor({
   onSigned,
   onDecided,
   secondaryActions,
+  locked = false,
   signLabel = "Sign token",
   onSaveAsTemplate,
 }: TokenEditorProps) {
@@ -120,6 +125,7 @@ export function TokenEditor({
   const previewHeading = useRef<HTMLHeadingElement>(null);
   const me = useMe();
   const now = useNow();
+  const here = useStillHere();
   const formText = JSON.stringify(form);
   // The form as it is once a template has been fetched, which the operator may have changed meanwhile.
   const latest = useRef(form);
@@ -177,9 +183,18 @@ export function TokenEditor({
   const sign = useMutation({
     mutationFn: signFn,
     onSuccess: (entry) => {
+      if (!here.current) toast.success("The token you left is signed. It is in your tokens.");
       onSigned(entry);
     },
     onError: (error) => {
+      if (!here.current) {
+        // An approval can also have been decided, or its token signed and not stored, which its own message says.
+        const said = error instanceof ApiError && ["request-already-decided", "token-not-stored"].includes(error.code);
+        toast.error(`${said ? "" : "The token you left was not signed. "}${describeError(error)}`, {
+          duration: Infinity,
+        });
+        return;
+      }
       setPreviewed(null);
       serviceError(error);
     },
@@ -209,174 +224,177 @@ export function TokenEditor({
           </AlertDescription>
         </Alert>
       )}
-      <form noValidate onSubmit={onPreview} className="flex flex-col gap-6" aria-describedby="token-editor-intro">
-        <div id="token-editor-intro" className="text-muted-foreground -mt-2 max-w-prose">
-          {intro}
-        </div>
+      <form noValidate onSubmit={onPreview} aria-describedby="token-editor-intro">
+        {/* What is signed is what was previewed, so nothing written meanwhile would be part of it. */}
+        <fieldset disabled={sign.isPending || locked} className="flex min-w-0 flex-col gap-6">
+          <div id="token-editor-intro" className="text-muted-foreground -mt-2 max-w-prose">
+            {intro}
+          </div>
 
-        {offersTemplates && (
-          <TemplatePicker
-            filledIn={filledIn}
-            unchanged={filledIn?.after === formText}
-            operator={me.data?.operator ?? ""}
-            onPick={(template) => {
-              const { form: filled, filledIn } = fillIn(template, latest.current);
-              setForm(filled);
-              setFilledIn(filledIn);
-              fieldErrors.clear();
-            }}
-            onUndo={(before) => {
-              setForm(before);
-              setFilledIn(null);
-              fieldErrors.clear();
-            }}
-          />
-        )}
+          {offersTemplates && (
+            <TemplatePicker
+              filledIn={filledIn}
+              unchanged={filledIn?.after === formText}
+              operator={me.data?.operator ?? ""}
+              onPick={(template) => {
+                const { form: filled, filledIn } = fillIn(template, latest.current);
+                setForm(filled);
+                setFilledIn(filledIn);
+                fieldErrors.clear();
+              }}
+              onUndo={(before) => {
+                setForm(before);
+                setFilledIn(null);
+                fieldErrors.clear();
+              }}
+            />
+          )}
 
-        <Section title="What it is for">
-          <div className="grid max-w-3xl gap-5">
-            <Field
-              label="Label"
-              hint="Your name for the token, shown in your tokens and to every holder."
-              error={errors.label}
-            >
-              {(control) => (
-                <Input
-                  {...control}
-                  ref={register("label")}
-                  value={form.label}
-                  autoComplete="off"
-                  placeholder="Kynes release night"
-                  onChange={(event) => {
-                    update({ label: event.target.value });
-                    fieldErrors.changing("label");
-                  }}
-                  onBlur={(event) => left("label", event)}
-                />
-              )}
-            </Field>
-            <Hidden text={form.label} />
-            <fieldset className="grid gap-4 sm:grid-cols-[14rem_1fr]">
-              <legend className="mb-2 text-sm font-medium">Subject</legend>
-              <Field label="Kind" error={errors["subject.kind"]}>
-                {(control) => (
-                  <Select
-                    value={form.kind}
-                    onValueChange={(kind) => {
-                      update({ kind: kind as SubjectKind });
-                      fieldErrors.changing("subject.kind", "subject.id");
-                    }}
-                  >
-                    <SelectTrigger {...control} ref={register("subject.kind")}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {SUBJECT_KINDS.map((kind) => (
-                        <SelectItem key={kind.value} value={kind.value}>
-                          {kind.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-              </Field>
+          <Section title="What it is for">
+            <div className="grid max-w-3xl gap-5">
               <Field
-                label="Id"
-                hint={SUBJECT_KINDS.find((kind) => kind.value === form.kind)?.hint}
-                error={errors["subject.id"]}
+                label="Label"
+                hint="Your name for the token, shown in your tokens and to every holder."
+                error={errors.label}
               >
                 {(control) => (
                   <Input
                     {...control}
-                    ref={register("subject.id")}
-                    value={form.id}
+                    ref={register("label")}
+                    value={form.label}
                     autoComplete="off"
-                    spellCheck={false}
-                    className="font-mono"
+                    placeholder="Kynes release night"
                     onChange={(event) => {
-                      update(subjectFromInput(form.kind, event.target.value));
-                      fieldErrors.changing("subject.kind", "subject.id");
+                      update({ label: event.target.value });
+                      fieldErrors.changing("label");
                     }}
-                    onBlur={(event) => left("subject.id", event)}
+                    onBlur={(event) => left("label", event)}
                   />
                 )}
               </Field>
-              <Hidden text={form.id} />
-            </fieldset>
-          </div>
-        </Section>
-
-        <Section
-          title="What it grants"
-          description={
-            <p>
-              A holder may pass a delegable grant on to another thread or workflow. A grant that is not delegable counts
-              only for the subject. Directives are rules in prose that bind every holder.
-            </p>
-          }
-        >
-          <OperatorChoice
-            operator={me.data?.operator ?? "your handle"}
-            form={form}
-            update={(change) => {
-              update(change);
-              fieldErrors.changing("operator-choice");
-            }}
-            error={errors["operator-choice"]}
-            register={register}
-          />
-          <TermsRows
-            rows={form.rows}
-            setRows={(change) => setForm((old) => ({ ...old, rows: change(old.rows) }))}
-            errors={errors}
-            register={register}
-            changing={fieldErrors.changing}
-            left={left}
-          />
-        </Section>
-
-        <Section title="How long it lasts">
-          <TimeToLive
-            form={form}
-            update={(change) => {
-              update(change);
-              fieldErrors.changing("expires-at");
-            }}
-            now={now}
-            error={errors["expires-at"]}
-            register={register}
-          />
-        </Section>
-
-        <div className="flex flex-col gap-3">
-          {errors.form && (
-            <div ref={register("form")} tabIndex={-1} className="outline-none">
-              <Alert variant="destructive">
-                <CircleAlertIcon aria-hidden />
-                <AlertTitle>The token was not {current || sign.isError ? "signed" : "previewed"}</AlertTitle>
-                <AlertDescription>
-                  <p>{errors.form}</p>
-                </AlertDescription>
-              </Alert>
+              <Hidden text={form.label} />
+              <fieldset className="grid gap-4 sm:grid-cols-[14rem_1fr]">
+                <legend className="mb-2 text-sm font-medium">Subject</legend>
+                <Field label="Kind" error={errors["subject.kind"]}>
+                  {(control) => (
+                    <Select
+                      value={form.kind}
+                      onValueChange={(kind) => {
+                        update({ kind: kind as SubjectKind });
+                        fieldErrors.changing("subject.kind", "subject.id");
+                      }}
+                    >
+                      <SelectTrigger {...control} ref={register("subject.kind")}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {SUBJECT_KINDS.map((kind) => (
+                          <SelectItem key={kind.value} value={kind.value}>
+                            {kind.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                </Field>
+                <Field
+                  label="Id"
+                  hint={SUBJECT_KINDS.find((kind) => kind.value === form.kind)?.hint}
+                  error={errors["subject.id"]}
+                >
+                  {(control) => (
+                    <Input
+                      {...control}
+                      ref={register("subject.id")}
+                      value={form.id}
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="font-mono"
+                      onChange={(event) => {
+                        update(subjectFromInput(form.kind, event.target.value));
+                        fieldErrors.changing("subject.kind", "subject.id");
+                      }}
+                      onBlur={(event) => left("subject.id", event)}
+                    />
+                  )}
+                </Field>
+                <Hidden text={form.id} />
+              </fieldset>
             </div>
-          )}
-          <div className="flex flex-wrap items-center gap-3">
-            <Button type="submit" variant={current ? "outline" : "default"} disabled={preview.isPending}>
-              <FileTextIcon aria-hidden />
-              {preview.isPending ? "Previewing…" : current ? "Preview again" : "Preview"}
-            </Button>
-            {secondaryActions}
-            <Button type="button" variant="ghost" onClick={() => onSaveAsTemplate(form)}>
-              <BookmarkPlusIcon aria-hidden />
-              Save as template
-            </Button>
-            {previewed && !current && (
-              <p role="status" className="text-warning text-sm">
-                You changed the form since the preview. Preview it again to sign it.
+          </Section>
+
+          <Section
+            title="What it grants"
+            description={
+              <p>
+                A holder may pass a delegable grant on to another thread or workflow. A grant that is not delegable
+                counts only for the subject. Directives are rules in prose that bind every holder.
               </p>
+            }
+          >
+            <OperatorChoice
+              operator={me.data?.operator ?? "your handle"}
+              form={form}
+              update={(change) => {
+                update(change);
+                fieldErrors.changing("operator-choice");
+              }}
+              error={errors["operator-choice"]}
+              register={register}
+            />
+            <TermsRows
+              rows={form.rows}
+              setRows={(change) => setForm((old) => ({ ...old, rows: change(old.rows) }))}
+              errors={errors}
+              register={register}
+              changing={fieldErrors.changing}
+              left={left}
+            />
+          </Section>
+
+          <Section title="How long it lasts">
+            <TimeToLive
+              form={form}
+              update={(change) => {
+                update(change);
+                fieldErrors.changing("expires-at");
+              }}
+              now={now}
+              error={errors["expires-at"]}
+              register={register}
+            />
+          </Section>
+
+          <div className="flex flex-col gap-3">
+            {errors.form && (
+              <div ref={register("form")} tabIndex={-1} className="outline-none">
+                <Alert variant="destructive">
+                  <CircleAlertIcon aria-hidden />
+                  <AlertTitle>The token was not {current || sign.isError ? "signed" : "previewed"}</AlertTitle>
+                  <AlertDescription>
+                    <p>{errors.form}</p>
+                  </AlertDescription>
+                </Alert>
+              </div>
             )}
+            <div className="flex flex-wrap items-center gap-3">
+              <Button type="submit" variant={current ? "outline" : "default"} disabled={preview.isPending}>
+                <FileTextIcon aria-hidden />
+                {preview.isPending ? "Previewing…" : current ? "Preview again" : "Preview"}
+              </Button>
+              {secondaryActions}
+              <Button type="button" variant="ghost" onClick={() => onSaveAsTemplate(form)}>
+                <BookmarkPlusIcon aria-hidden />
+                Save as template
+              </Button>
+              {previewed && !current && (
+                <p role="status" className="text-warning text-sm">
+                  You changed the form since the preview. Preview it again to sign it.
+                </p>
+              )}
+            </div>
           </div>
-        </div>
+        </fieldset>
       </form>
 
       {current && (
@@ -407,7 +425,7 @@ export function TokenEditor({
             </p>
           )}
           <div className="mt-4 flex flex-wrap items-center gap-3">
-            <Button onClick={() => sign.mutate(current.request)} disabled={sign.isPending || !hasKeypair}>
+            <Button onClick={() => sign.mutate(current.request)} disabled={sign.isPending || locked || !hasKeypair}>
               <PenLineIcon aria-hidden />
               {sign.isPending ? "Signing…" : signLabel}
             </Button>
