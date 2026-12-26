@@ -21,7 +21,7 @@ pub struct RequestArgs {
     #[arg(long, value_name = "TEXT", required_unless_present = "template", value_parser = NonEmptyStringValueParser::new())]
     pub label: Option<String>,
     /// Start from a team template (NAME) or a personal template (OPERATOR/NAME).
-    #[arg(long, value_name = "NAME", value_parser = parse_template)]
+    #[arg(long, value_name = "NAME")]
     pub template: Option<String>,
     /// Subject identity to request the token for, written <kind>:<id>, in place of the one detected from the environment.
     #[arg(long = "as", id = "as", value_name = "KIND:ID")]
@@ -56,14 +56,6 @@ pub struct RequestArgs {
     pub agent: AgentArgs,
 }
 
-fn parse_template(text: &str) -> Result<String, String> {
-    let (owner, name) = text.split_once('/').map_or((None, text), |(owner, name)| (Some(owner), name));
-    if !token::is_grant_name(name) || owner.is_some_and(|owner| !token::is_handle(owner)) {
-        return Err("give a template name, or operator/name for a personal template".to_owned());
-    }
-    Ok(text.to_owned())
-}
-
 fn parse_rfc3339(text: &str) -> Result<OffsetDateTime, String> {
     OffsetDateTime::parse(text, &Rfc3339).map_err(|_| format!("{text:?} is not an RFC 3339 timestamp such as 2026-12-25T08:00:00Z"))
 }
@@ -76,6 +68,12 @@ pub async fn run(args: RequestArgs) -> u8 {
 }
 
 async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
+    if let Some(template) = &args.template {
+        let (owner, name) = template.split_once('/').map_or((None, template.as_str()), |(owner, name)| (Some(owner), name));
+        if !token::is_grant_name(name) || owner.is_some_and(|owner| !token::is_handle(owner)) {
+            return Err(usage("give a template name, or operator/name for a personal template"));
+        }
+    }
     if args.label.as_ref().is_some_and(|label| label.chars().count() > LABEL_MAX) {
         return Err(usage(format_args!("the label is longer than {LABEL_MAX} characters")));
     }
