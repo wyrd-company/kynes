@@ -290,7 +290,7 @@ export function TemplateEditor({
           />
           <TermsRows
             rows={form.rows}
-            setRows={(change) => setForm((old) => ({ ...old, rows: change(old.rows) }))}
+            setRows={(change) => update({ rows: change(form.rows) })}
             errors={errors}
             register={register}
             changing={fieldErrors.changing}
