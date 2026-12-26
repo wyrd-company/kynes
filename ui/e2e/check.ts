@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 const SIZES = [
   { name: "desktop", width: 1280, height: 800 },
@@ -38,3 +38,6 @@ export async function checkView(page: Page, name: string) {
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
   if (original) await page.setViewportSize(original);
 }
+
+/** The marks in a part of the page that say `text`, such as `U+0020`. Styles draw what they say, so it is not in the page's own text. */
+export const marks = (part: Page | Locator, text: string) => part.locator(`[data-mark="${text}"]`);

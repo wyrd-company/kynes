@@ -1,6 +1,6 @@
 import { type BrowserContext, expect, type Locator, type Page, test } from "@playwright/test";
 import { submitRequest } from "./agent";
-import { checkView } from "./check";
+import { checkView, marks } from "./check";
 import { call, createTemplate, hold, revise, signedIn } from "./session";
 
 // What a form and a comparison owe whoever uses them: a difference that can be seen, a way back that loses nothing, and buttons that stay where
@@ -44,7 +44,7 @@ test("a change of nothing but spaces shows wherever two revisions are compared",
   const shows = async (comparison: Locator, sides: { [side in "Before" | "After" | "Removed" | "Added"]: boolean }) => {
     const side = (word: string, text: RegExp) =>
       comparison.getByText(word, { exact: true }).locator("..").filter({ hasText: text });
-    for (const [words, marks] of [
+    for (const [words, found] of [
       [["Before", "After"], [[/Kynes/, "U+0020 ×2"]]],
       [
         ["Removed", "Added"],
@@ -55,10 +55,10 @@ test("a change of nothing but spaces shows wherever two revisions are compared",
       ],
     ] as [("Before" | "After" | "Removed" | "Added")[], [RegExp, string][]][])
       for (const word of words)
-        for (const [text, mark] of marks) {
+        for (const [text, mark] of found) {
           await expect(side(word, text)).toBeVisible();
-          if (sides[word]) await expect(side(word, text)).toContainText(mark);
-          else await expect(side(word, text)).not.toContainText("U+");
+          if (sides[word]) await expect(marks(side(word, text), mark)).toBeVisible();
+          else await expect(side(word, text).locator("[data-mark]")).toHaveCount(0);
         }
   };
   await page.goto(`/templates/${id}`);
@@ -86,9 +86,9 @@ test("a letter that looks like another shows as what it is when only that change
   await revise(page, id, 1, { ...grant("wyrd-company/kynes"), label: "Caf\u00E9", directives: ["Wait..."] });
   await page.goto(`/templates/${id}`);
   const comparison = section(page, "Compare revisions");
-  await expect(comparison).toContainText("Removedmerge = wyrd-\u0441U+0441");
+  await expect(comparison).toContainText("Removedmerge = wyrd-\u0441ompany/kynes");
   await expect(comparison).toContainText("Addedmerge = wyrd-company/kynes");
-  for (const mark of ["U+0301", "U+00E9", "U+2026"]) await expect(comparison).toContainText(mark);
+  for (const mark of ["U+0441", "U+0301", "U+00E9", "U+2026"]) await expect(marks(comparison, mark)).toBeVisible();
 });
 
 test("a space that cannot be seen shows before a token is signed, and not while one is typing", async () => {
@@ -102,10 +102,10 @@ test("a space that cannot be seen shows before a token is signed, and not while 
   await expect(page.getByText("This holds characters you cannot see")).toHaveCount(0);
   await page.getByRole("button", { name: "Preview" }).click();
   const summary = page.getByRole("region", { name: "Preview" }).locator("dl");
-  await expect(summary).toContainText("Ends in a spaceU+0020");
-  await expect(summary).toContainText("merge = example/repoU+0020");
+  for (const text of ["Ends in a space", "example/repo"])
+    await expect(marks(summary.locator("bdi").filter({ hasText: text }), "U+0020")).toBeVisible();
   // The facts end in a line feed, which is no part of what is signed.
-  await expect(page.getByTestId("preview")).not.toContainText("U+000A");
+  await expect(marks(page.getByTestId("preview"), "U+000A")).toHaveCount(0);
 });
 
 /** Copies what is selected, with the keys or with the command behind the browser's menu, and returns what the clipboard holds then. */
@@ -125,7 +125,7 @@ test("copying a text that carries marks gives what it holds, wherever it is show
   };
   /** Copies the whole of a part of the page, and finds the texts in it as they are, without a mark. */
   const gives = async (part: Locator, texts: string[]) => {
-    await expect(part).toContainText("U+0020 ×2");
+    await expect(marks(part, "U+0020 ×2").first()).toBeVisible();
     for (const how of ["keys", "menu"] as const) {
       await part.selectText();
       const text = await copied(page, how);
@@ -206,6 +206,57 @@ test("copying a text that carries marks gives what it holds, wherever it is show
   ]);
 });
 
+test("one text that begins or ends in what cannot be seen is copied exactly, however it is selected", async () => {
+  const { page } = grace;
+  const held = {
+    label: "\u200B\u202EBegins and ends unseen  ",
+    ...grant("  example/repo  "),
+    directives: ["Ends in one\n", "Ends in two\n\n"],
+  };
+  const id = await createTemplate(page, unique("alone"), held);
+  await page.goto(`/tokens/new?template=${id}`);
+  await page.getByLabel("Id").fill("x");
+  await page.getByRole("button", { name: "Preview" }).click();
+  const summary = page.getByRole("region", { name: "Preview" }).locator("dl");
+  /** The one text, and nothing beside it whose line break or space could stand for what is missing. */
+  const alone = (text: string) => summary.locator("bdi").filter({ hasText: text });
+
+  for (const [field, text] of [
+    [alone("Begins"), held.label],
+    [alone("example/repo"), "  example/repo  "],
+    [alone("Ends in one"), held.directives[0]],
+    [alone("Ends in two"), held.directives[1]],
+  ] as const)
+    for (const how of ["keys", "menu"] as const) {
+      await field.selectText();
+      expect(await copied(page, how), how).toBe(text);
+    }
+
+  // With the mouse: across the whole text, and from on the mark that it begins with.
+  const drag = async (field: Locator, from: number) => {
+    const box = await field.boundingBox();
+    if (!box) throw new Error("the text is not on the page");
+    const y = box.y + box.height / 2;
+    // A drag that selects nothing would leave what was selected before.
+    await page.evaluate(() => getSelection()?.removeAllRanges());
+    await page.mouse.move(box.x + from, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2, y);
+    await page.mouse.move(box.x + box.width + 8, y);
+    await page.mouse.up();
+  };
+  await alone("Begins").scrollIntoViewIfNeeded();
+  for (const from of [-3, 10]) {
+    await drag(alone("Begins"), from);
+    expect(await copied(page, "keys"), `from ${from} px`).toBe(held.label);
+  }
+  await drag(alone("Ends in two"), -3);
+  expect(await copied(page, "keys")).toBe(held.directives[1]);
+  // Three clicks select the paragraph, and the browser ends one in a line break of its own.
+  await alone("Begins").getByText("Begins and ends unseen", { exact: true }).click({ clickCount: 3 });
+  expect(await copied(page, "keys")).toBe(`${held.label}\n`);
+});
+
 test("a comparison is written in text that can be read", async () => {
   const { page } = grace;
   const id = await createTemplate(page, unique("captions"));
@@ -217,16 +268,18 @@ test("a comparison is written in text that can be read", async () => {
     ...grant("x "),
   });
   await page.goto(`/templates/${id}`);
-  await expect(section(page, "Compare revisions")).toContainText("U+0020");
+  await expect(marks(section(page, "Compare revisions"), "U+0020")).toBeVisible();
   const small = await section(page, "Compare revisions")
     .locator("dl")
     .evaluate((list) =>
       [...list.querySelectorAll("*")]
-        .filter((element) =>
-          [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim()),
+        .filter(
+          (element) =>
+            element.matches("[data-label]") ||
+            [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim()),
         )
         .filter((element) => Number.parseFloat(getComputedStyle(element).fontSize) < 14)
-        .map((element) => `${element.textContent} ${getComputedStyle(element).fontSize}`),
+        .map((element) => `${element.outerHTML} ${getComputedStyle(element).fontSize}`),
     );
   expect(small).toEqual([]);
 });

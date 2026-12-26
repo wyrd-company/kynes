@@ -1,6 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { submitRequest } from "./agent";
-import { checkView } from "./check";
+import { checkView, marks } from "./check";
 
 // One operator's story through every view, in order: the service keeps its state between the tests.
 test.describe.configure({ mode: "serial" });
@@ -59,9 +59,8 @@ test("a visitor without a session is sent to sign in, and a refused sign-in says
   await expect(page.getByRole("alert")).toContainText("Your account has no kynes_operator claim");
   // Anyone can write such a link: the claim is plain text, and its hidden characters show.
   await page.goto("/sign-in?refused=invalid-handle&claim=%3Cb%3E%E2%80%AEevil");
-  await expect(page.getByRole("alert")).toContainText(
-    "Your <b>U+202E (right-to-left override)\u202Eevil claim is not a handle",
-  );
+  await expect(page.getByRole("alert")).toContainText("Your <b>\u202Eevil claim is not a handle");
+  await expect(marks(page.getByRole("alert"), "U+202E").first()).toBeVisible();
   await page.goto("/sign-in?refused=missing-claim&claim=operator");
   await expect(page.getByRole("alert")).toContainText("Your account has no operator claim");
   await expect(page.getByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/auth/login");
@@ -272,7 +271,7 @@ test("characters that would be invisible show as marks", async ({ page, baseURL 
   await signIn(page);
   await page.goto("/tokens/new");
   await page.getByLabel("Label").fill("invoice\u202Etxt.exe");
-  await expect(page.getByText("This holds characters you cannot see")).toContainText("U+202E");
+  await expect(marks(page.getByText("This holds characters you cannot see"), "U+202E")).toBeVisible();
   await page.getByLabel("Id").fill("other-thread");
   const grant = page.getByRole("group", { name: "Grant 1" });
   await grant.getByLabel("Name").fill("deploy");
@@ -280,7 +279,7 @@ test("characters that would be invisible show as marks", async ({ page, baseURL 
   await page.getByRole("button", { name: "Preview" }).click();
 
   const preview = page.getByTestId("preview");
-  for (const mark of ["U+202E", "U+200B"]) await expect(preview).toContainText(mark);
+  for (const mark of ["U+202E", "U+200B"]) await expect(marks(preview, mark)).toBeVisible();
   await checkView(page, "new-token-hidden-characters");
   await page.getByRole("button", { name: "Sign token" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Token signed" })).toBeVisible();
@@ -297,9 +296,8 @@ test("characters that would be invisible show as marks", async ({ page, baseURL 
   const live = page.getByRole("list", { name: "Live tokens" });
   const item = (label: RegExp) =>
     live.getByRole("listitem").filter({ has: page.getByRole("heading", { name: label }) });
-  await expect(item(/^two/)).toContainText("twoU+000D (carriage return)\rlines");
-  await expect(item(/^two/)).toContainText("Line oneU+000D (carriage return)\rLine two");
-  for (const mark of ["U+202E", "U+200B"]) await expect(item(/^invoice/)).toContainText(mark);
+  await expect(marks(item(/^two/), "U+000D")).toHaveCount(2);
+  for (const mark of ["U+202E", "U+200B"]) await expect(marks(item(/^invoice/), mark)).toBeVisible();
   await checkView(page, "tokens-hidden-characters");
 });
 
@@ -351,7 +349,7 @@ test("an agent submits token requests and the operator edits and approves one, d
   await expect(page.getByRole("heading", { level: 1, name: "Requests" })).toBeVisible();
   const list = page.getByRole("list", { name: "Token requests waiting for you" });
   await expect(list).toContainText("Agent requested deploy");
-  await expect(list).toContainText("U+200B");
+  await expect(marks(list, "U+200B").first()).toBeVisible();
   await expect(list.getByText("From client development")).toHaveCount(3);
   await checkView(page, "requests-pending");
 
