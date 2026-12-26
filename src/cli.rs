@@ -108,7 +108,7 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
             (0, "The request is stored; with --wait, the token was collected and its file is named in the output."),
             (
                 1,
-                "The service refused the request, an operator denied it, or the service stopped while it was signing the token; with --wait also when the token has already expired or been revoked. Standard error says which.",
+                "The service refused the request, an operator denied it, or the service stopped while it was signing the token; with --wait also when the token has already expired or been revoked, or the service no longer knows the request. Standard error says which.",
             ),
             (
                 2,

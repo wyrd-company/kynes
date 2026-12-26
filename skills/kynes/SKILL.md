@@ -96,11 +96,13 @@ When your work needs authority you do not hold, ask an operator for it. You prop
 
 2. Give the operator the review URL and say what the token is for. They can change anything before they sign it, or deny it.
 
-3. Collect the token. With `--wait` the command ends once the operator has decided. Give it a `--timeout` below the time your own commands may run, and run it again when it exits `5`:
+3. Collect the token. With `--wait` the command ends once the operator has decided. Give it a `--timeout` below the time your own commands may run:
 
    ```sh
    kynes collect <request id> --wait --timeout 9m
    ```
+
+   When it exits `5` the operator has not decided. Run it again while you have other work to do. When you have none, do not wait on: end your turn with the review URL and the request id, say what is waiting for the token, and collect it when you are resumed.
 
 4. It prints the path of a file that holds the token. Verify that file before you act, because what was signed may differ from what you asked for:
 
@@ -117,13 +119,13 @@ Act on the exit code of `kynes collect`, and of `kynes request`:
 | Exit | Meaning | What you do |
 |---|---|---|
 | `0` | `collect`: the token is in the file. `request`: the request is stored. | Go on with the next step. |
-| `5` | The operator has not decided yet, or the time was up before the token was collected. | Run the same `kynes collect` again. Meanwhile do the work that needs no token. |
-| `1` | There is no token. Standard error says why: the service refused the request, the operator denied it, the service stopped while it was signing, or the token expired or was revoked. | When it was refused, correct what the message names and submit again. When the service stopped, submit it again. When it was denied or revoked, take that as the operator's answer: do the work that needs no token and report the rest. |
+| `5` | The operator has not decided yet, or the time was up before the token was collected. | Make sure the operator has the review URL, which standard error repeats. Do the work that needs no token, and collect again later. |
+| `1` | There is no token. Standard error says why: the service refused the request or no longer knows it, the operator denied it, the service stopped while it was signing, or the token expired or was revoked. | When it was refused, correct what the message names and submit again. When the service stopped or the token expired, submit it again. When the service does not know the request, tell the operator what the message says. When it was denied or revoked, take that as the operator's answer: do the work that needs no token and report the rest. |
 | `3` | The service did not answer, or not in a way that can be shown. | The request stands. Run `kynes collect` with its id again later. Submit a second request only when the message says that nothing was sent. |
 | `2` | The command or its configuration is wrong, or the service refused this machine's credentials. | Fix the command from the message. For credentials, tell the operator what it says. Once they are right, `kynes collect` goes on with the same request. |
 
-`kynes request` prints the id before it sends anything, so when it is stopped at any point, `kynes collect` with that id sends what was not sent, once, and goes on.
+`kynes request` prints the id before it sends anything, so when it is stopped at any point, `kynes collect` with that id sends what was not sent, once, and goes on. It is then the first to print the review URL: whenever `kynes collect` prints one that you have not passed on, after a stopped command or an exit `2` or `3`, give it to the operator.
 
-**For another thread.** Name it with `--as t3-thread:<its thread id>` when you submit. You collect the token, and only the thread it names can use it: your own `kynes verify` says `not-holder`. Send that thread the token as [Delegate part of a token](#delegate-part-of-a-token) says.
+**For another thread.** Name it with `--as t3-thread:<its thread id>` when you submit, and collect the token yourself. It is made out to that thread, so you pass it on as it is: do not run `kynes attenuate`, and expect your own `kynes verify` to say `not-holder`. Read the token file and send its content to the thread in a message, with what the work is and the service's address. Tell it to verify the token before it acts, because the operator may have changed what you asked for, and that `kynes skill` explains how.
 
 **Credentials.** `kynes request` and `kynes collect` send the name and secret of the client you run in, such as this workspace, which whoever set the workspace up keeps in `~/.config/kynes/credentials.yml`. Do not look for a secret elsewhere, and do not read or print the one they use. `kynes verify` and `kynes attenuate` need no credentials.
