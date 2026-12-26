@@ -192,6 +192,7 @@ mod tests {
             "revoked-at": null,
             "state": "live",
             "token": "kynes.alice.AAAA",
+            "voucher-id": null,
         })
     }
 

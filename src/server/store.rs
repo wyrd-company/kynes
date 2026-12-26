@@ -1,8 +1,9 @@
-//! SQLite storage for operators, tokens, requests, templates and grant names: one file, `kynes.db`, in the state directory.
+//! SQLite storage for operators, tokens, requests, templates, vouchers and grant names: one file, `kynes.db`, in the state directory.
 //!
 //! The schema is created when the file is new, and a database an earlier release wrote is upgraded in place. Times are Unix seconds. Every call runs on a blocking thread, one at a time.
 
 pub mod templates;
+pub mod vouchers;
 
 use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -115,6 +116,8 @@ pub struct TokenRecord {
     pub issued: i64,
     pub expires: Option<i64>,
     pub revoked: Option<i64>,
+    /// The voucher that produced it. The request that presented the voucher records it, so storing a token does not.
+    pub voucher_id: Option<String>,
 }
 
 /// What a request asks an operator to approve.
@@ -152,7 +155,7 @@ impl FromSql for RequestKind {
 pub enum RequestStatus {
     /// No operator has decided it.
     Pending,
-    /// An operator approved it, and its token is being signed or could not be stored yet.
+    /// An operator or their voucher approved it, and its token is being signed or could not be stored yet.
     Issuing,
     Approved,
     Denied,
@@ -203,6 +206,8 @@ pub struct RequestRecord {
     pub token_id: Option<String>,
     /// What the operator approved, after any edits, as JSON. It is recorded with the claim, before anything is signed.
     pub final_request: Option<String>,
+    /// The voucher it presented, which approved it for the voucher's operator.
+    pub presented_voucher_id: Option<String>,
 }
 
 /// Outcome of storing a submitted request.
@@ -221,10 +226,19 @@ pub enum ClaimOutcome {
     AlreadyDecided { status: RequestStatus, decided_by: Option<String> },
 }
 
+/// Outcome of storing a signed token with the approval of its request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CompleteOutcome {
+    Approved(RequestRecord),
+    /// The voucher that the request presented was cancelled meanwhile, so the token is not stored and the request is denied.
+    VoucherCancelled(RequestRecord),
+    NotClaimed,
+}
+
 /// Outcome of atomically denying a pending request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DenyOutcome {
-    Denied(RequestRecord),
+    Denied(Box<RequestRecord>),
     NotFound,
     AlreadyDecided { status: RequestStatus, decided_by: Option<String> },
 }
@@ -232,8 +246,7 @@ pub enum DenyOutcome {
 // A private template's owner is part of the immutable submitted snapshot, so deleting the template cannot change who sees the request.
 const TEMPLATE_OWNER: &str = "json_extract(request, '$.template.owner')";
 
-const REQUEST_COLUMNS: &str =
-    "id, kind, status, client, request, pickup_hash, submission_hash, created, decided_by, decided_at, token_id, final_request";
+const REQUEST_COLUMNS: &str = "id, kind, status, client, request, pickup_hash, submission_hash, created, decided_by, decided_at, token_id, final_request, presented_voucher_id";
 
 fn request_record(row: &Row<'_>) -> rusqlite::Result<RequestRecord> {
     Ok(RequestRecord {
@@ -249,6 +262,7 @@ fn request_record(row: &Row<'_>) -> rusqlite::Result<RequestRecord> {
         decided_at: row.get(9)?,
         token_id: row.get(10)?,
         final_request: row.get(11)?,
+        presented_voucher_id: row.get(12)?,
     })
 }
 
@@ -256,7 +270,34 @@ fn request_by_id(connection: &Connection, id: &str) -> rusqlite::Result<Option<R
     connection.query_row(&format!("SELECT {REQUEST_COLUMNS} FROM requests WHERE id = ?1"), [id], request_record).optional()
 }
 
+fn insert_request(connection: &Connection, record: &RequestRecord) -> rusqlite::Result<()> {
+    connection.execute(
+        &format!("INSERT INTO requests ({REQUEST_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"),
+        params![
+            record.id,
+            record.kind.as_str(),
+            record.status.as_str(),
+            record.client,
+            record.request,
+            record.pickup_hash,
+            record.submission_hash,
+            record.created,
+            record.decided_by,
+            record.decided_at,
+            record.token_id,
+            record.final_request,
+            record.presented_voucher_id
+        ],
+    )?;
+    Ok(())
+}
+
 const TOKEN_COLUMNS: &str = "id, operator, label, subject, request, token, revocation_id, issued, expires, revoked";
+
+/// Selects tokens as [`token_record`] reads them.
+fn select_tokens() -> String {
+    format!("SELECT {TOKEN_COLUMNS}, (SELECT presented_voucher_id FROM requests WHERE token_id = tokens.id) FROM tokens")
+}
 
 fn token_record(row: &Row<'_>) -> rusqlite::Result<TokenRecord> {
     Ok(TokenRecord {
@@ -270,7 +311,27 @@ fn token_record(row: &Row<'_>) -> rusqlite::Result<TokenRecord> {
         issued: row.get(7)?,
         expires: row.get(8)?,
         revoked: row.get(9)?,
+        voucher_id: row.get(10)?,
     })
+}
+
+fn insert_token(connection: &Connection, record: &TokenRecord) -> rusqlite::Result<()> {
+    connection.execute(
+        &format!("INSERT INTO tokens ({TOKEN_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"),
+        params![
+            record.id,
+            record.operator,
+            record.label,
+            record.subject,
+            record.request,
+            record.token,
+            record.revocation_id,
+            record.issued,
+            record.expires,
+            record.revoked
+        ],
+    )?;
+    Ok(())
 }
 
 /// The service's database.
@@ -382,25 +443,7 @@ impl Store {
 
     /// Stores a signed token.
     pub async fn add_token(&self, record: TokenRecord) -> Result<(), StoreError> {
-        self.run(move |connection| {
-            connection.execute(
-                &format!("INSERT INTO tokens ({TOKEN_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"),
-                params![
-                    record.id,
-                    record.operator,
-                    record.label,
-                    record.subject,
-                    record.request,
-                    record.token,
-                    record.revocation_id,
-                    record.issued,
-                    record.expires,
-                    record.revoked
-                ],
-            )?;
-            Ok(())
-        })
-        .await
+        self.run(move |connection| insert_token(connection, &record)).await
     }
 
     /// An operator's tokens, the most recently issued first: every one, or with `live_at` only those neither revoked nor expired at that time.
@@ -408,9 +451,10 @@ impl Store {
         let operator = operator.to_owned();
         self.run(move |connection| {
             let mut statement = connection.prepare(&format!(
-                "SELECT {TOKEN_COLUMNS} FROM tokens WHERE operator = ?1 \
+                "{} WHERE operator = ?1 \
                  AND (?2 IS NULL OR (revoked IS NULL AND (expires IS NULL OR expires >= ?2))) \
-                 ORDER BY issued DESC, id"
+                 ORDER BY issued DESC, id",
+                select_tokens()
             ))?;
             let rows = statement.query_map(params![operator, live_at], token_record)?;
             rows.collect()
@@ -423,11 +467,7 @@ impl Store {
         let (operator, id) = (operator.to_owned(), id.to_owned());
         self.run(move |connection| {
             connection
-                .query_row(
-                    &format!("SELECT {TOKEN_COLUMNS} FROM tokens WHERE operator = ?1 AND id = ?2"),
-                    params![operator, id],
-                    token_record,
-                )
+                .query_row(&format!("{} WHERE operator = ?1 AND id = ?2", select_tokens()), params![operator, id], token_record)
                 .optional()
         })
         .await
@@ -441,11 +481,7 @@ impl Store {
             transaction
                 .execute("UPDATE tokens SET revoked = ?3 WHERE operator = ?1 AND id = ?2 AND revoked IS NULL", params![operator, id, at])?;
             let record = transaction
-                .query_row(
-                    &format!("SELECT {TOKEN_COLUMNS} FROM tokens WHERE operator = ?1 AND id = ?2"),
-                    params![operator, id],
-                    token_record,
-                )
+                .query_row(&format!("{} WHERE operator = ?1 AND id = ?2", select_tokens()), params![operator, id], token_record)
                 .optional()?;
             transaction.commit()?;
             Ok(record)
@@ -492,23 +528,7 @@ impl Store {
             if let Some(known) = request_by_id(&transaction, &record.id)? {
                 return Ok(AddOutcome::Known(Box::new(known)));
             }
-            transaction.execute(
-                &format!("INSERT INTO requests ({REQUEST_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"),
-                params![
-                    record.id,
-                    record.kind.as_str(),
-                    record.status.as_str(),
-                    record.client,
-                    record.request,
-                    record.pickup_hash,
-                    record.submission_hash,
-                    record.created,
-                    record.decided_by,
-                    record.decided_at,
-                    record.token_id,
-                    record.final_request
-                ],
-            )?;
+            insert_request(&transaction, &record)?;
             transaction.commit()?;
             Ok(AddOutcome::Added)
         })
@@ -533,9 +553,7 @@ impl Store {
                 .optional()?;
             let Some((status, token_id)) = found else { return Ok(None) };
             let token = match token_id {
-                Some(id) => {
-                    transaction.query_row(&format!("SELECT {TOKEN_COLUMNS} FROM tokens WHERE id = ?1"), [id], token_record).optional()?
-                }
+                Some(id) => transaction.query_row(&format!("{} WHERE id = ?1", select_tokens()), [id], token_record).optional()?,
                 None => None,
             };
             Ok(Some((status, token)))
@@ -628,50 +646,58 @@ impl Store {
         .await
     }
 
-    /// Releases an `issuing` claim back to `pending` when signing failed before any token was issued.
+    /// Undoes an `issuing` claim when signing failed before any token was issued: an operator's request is `pending` again, and one that presented a voucher is deleted, so that it uses nothing of it.
     pub async fn release_request_claim(&self, id: &str, operator: &str) -> Result<(), StoreError> {
         let (id, operator) = (id.to_owned(), operator.to_owned());
         self.run(move |connection| {
-            connection.execute(
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            transaction.execute(
+                "DELETE FROM requests WHERE id = ?1 AND status = 'issuing' AND decided_by = ?2 AND presented_voucher_id IS NOT NULL",
+                params![id, operator],
+            )?;
+            transaction.execute(
                 "UPDATE requests SET status = 'pending', decided_by = NULL, decided_at = NULL, final_request = NULL \
                  WHERE id = ?1 AND status = 'issuing' AND decided_by = ?2",
                 params![id, operator],
             )?;
-            Ok(())
+            transaction.commit()
         })
         .await
     }
 
-    /// Stores the signed token and marks the claimed request `approved` in one atomic transaction.
-    pub async fn complete_approval(&self, id: &str, token: TokenRecord) -> Result<Option<RequestRecord>, StoreError> {
+    /// Stores the signed token and marks the claimed request `approved` in one atomic transaction. When the request presented a voucher that has been cancelled since, it stores no token and marks the request `denied`, as of the cancelling.
+    pub async fn complete_approval(&self, id: &str, token: TokenRecord) -> Result<CompleteOutcome, StoreError> {
         let id = id.to_owned();
         self.run(move |connection| {
             let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            transaction.execute(
-                &format!("INSERT INTO tokens ({TOKEN_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"),
-                params![
-                    token.id,
-                    token.operator,
-                    token.label,
-                    token.subject,
-                    token.request,
-                    token.token,
-                    token.revocation_id,
-                    token.issued,
-                    token.expires,
-                    token.revoked
-                ],
-            )?;
-            let changed = transaction.execute(
-                "UPDATE requests SET status = 'approved', token_id = ?3 WHERE id = ?1 AND status = 'issuing' AND decided_by = ?2",
-                params![id, token.operator, token.id],
-            )?;
+            let cancelled: Option<i64> = transaction
+                .query_row(
+                    "SELECT cancelled FROM requests JOIN vouchers ON vouchers.id = presented_voucher_id WHERE requests.id = ?1",
+                    [&id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            let changed = match cancelled {
+                Some(at) => transaction.execute(
+                    "UPDATE requests SET status = 'denied', decided_at = ?3, final_request = NULL \
+                     WHERE id = ?1 AND status = 'issuing' AND decided_by = ?2",
+                    params![id, token.operator, at],
+                )?,
+                None => {
+                    insert_token(&transaction, &token)?;
+                    transaction.execute(
+                        "UPDATE requests SET status = 'approved', token_id = ?3 WHERE id = ?1 AND status = 'issuing' AND decided_by = ?2",
+                        params![id, token.operator, token.id],
+                    )?
+                }
+            };
             if changed != 1 {
-                return Ok(None);
+                return Ok(CompleteOutcome::NotClaimed);
             }
-            let record = request_by_id(&transaction, &id)?;
+            let record = transaction.query_row(&format!("SELECT {REQUEST_COLUMNS} FROM requests WHERE id = ?1"), [&id], request_record)?;
             transaction.commit()?;
-            Ok(record)
+            Ok(if cancelled.is_some() { CompleteOutcome::VoucherCancelled(record) } else { CompleteOutcome::Approved(record) })
         })
         .await
     }
@@ -689,7 +715,7 @@ impl Store {
                 let record =
                     transaction.query_row(&format!("SELECT {REQUEST_COLUMNS} FROM requests WHERE id = ?1"), [&id], request_record)?;
                 transaction.commit()?;
-                return Ok(DenyOutcome::Denied(record));
+                return Ok(DenyOutcome::Denied(Box::new(record)));
             }
             let existing: Option<(RequestStatus, Option<String>)> = transaction
                 .query_row(
@@ -743,6 +769,7 @@ fn prepare(connection: &mut Connection) -> Result<(), String> {
     }
     if version < 4 {
         transaction.execute_batch(templates::SCHEMA).map_err(|error| error.to_string())?;
+        transaction.execute_batch(vouchers::SCHEMA).map_err(|error| error.to_string())?;
     }
     // A token may have been signed for each of these, and it was neither stored nor delivered. Opening one again could sign a second.
     transaction.execute("UPDATE requests SET status = 'interrupted' WHERE status = 'issuing'", []).map_err(|error| error.to_string())?;
@@ -766,6 +793,7 @@ mod tests {
             issued,
             expires,
             revoked: None,
+            voucher_id: None,
         }
     }
 
@@ -784,6 +812,7 @@ mod tests {
             decided_at: None,
             token_id: None,
             final_request: None,
+            presented_voucher_id: None,
         }
     }
 
@@ -997,7 +1026,9 @@ mod tests {
         store.release_request_claim("req1", "alice").await.unwrap();
         assert_eq!(store.request("bob", "req1").await.unwrap(), Some(request()));
         assert_eq!(store.claim_request("req1", "alice", 20, "{}").await.unwrap(), ClaimOutcome::Claimed);
-        let approved = store.complete_approval("req1", token("t1", "alice", 20, None)).await.unwrap().unwrap();
+        let CompleteOutcome::Approved(approved) = store.complete_approval("req1", token("t1", "alice", 20, None)).await.unwrap() else {
+            panic!("it is claimed");
+        };
         assert_eq!((approved.status, approved.token_id.as_deref()), (RequestStatus::Approved, Some("t1")));
         assert_eq!(store.claim_request("req1", "alice", 21, "{}").await.unwrap(), issuing(RequestStatus::Approved));
         assert_eq!(store.request("bob", "req1").await.unwrap(), None, "another operator cannot read alice's decided request");
