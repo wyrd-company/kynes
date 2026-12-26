@@ -350,6 +350,7 @@ test("an agent submits token requests and the operator edits and approves one, d
   const list = page.getByRole("list", { name: "Pending token requests" });
   await expect(list).toContainText("Agent requested deploy");
   await expect(list).toContainText("U+200B");
+  await expect(list.getByText("From client development")).toHaveCount(3);
   await checkView(page, "requests-pending");
 
   // Operator reviews the first request, edits label and removes the second grant, previews, and signs.
@@ -358,6 +359,7 @@ test("an agent submits token requests and the operator edits and approves one, d
   await expect(page).toHaveURL(new RegExp(`/requests/${firstReq.id}$`));
   await expect(page.getByRole("heading", { level: 1, name: "Review token request" })).toBeVisible();
   await expect(page.getByLabel("Label")).toHaveValue("Agent requested deploy");
+  await expect(page.getByText("From client development")).toBeVisible();
   await checkView(page, "request-review");
 
   await page.getByLabel("Label").fill("Agent deploy (edited)");
@@ -385,6 +387,7 @@ test("an agent submits token requests and the operator edits and approves one, d
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
   await dialog.getByRole("button", { name: "Deny request" }).click();
   await expect(page.getByText("No token was signed for this request.")).toBeVisible();
+  await expect(page.getByText("From client development")).toBeVisible();
   await checkView(page, "request-denied");
 
   // Simulate a concurrent decision on the third request before the operator clicks Approve.
@@ -399,6 +402,40 @@ test("an agent submits token requests and the operator edits and approves one, d
   await page.getByRole("button", { name: "Approve and sign token" }).click();
   await expect(page.getByText("This request was already decided")).toBeVisible();
   await expect(page.getByText("No token was signed for this request.")).toBeVisible();
+});
+
+test("a request from before clients had credentials is shown as not authenticated", async ({
+  page,
+  request,
+  baseURL,
+}) => {
+  const submitted = await submitRequest(request, baseURL ?? "", {
+    label: "Sent before the upgrade",
+    subject: { kind: "t3-thread", id: "earlier" },
+  });
+  const { id } = await submitted.json();
+  // The development service starts with an empty database, so its answers are given the null that such a request has.
+  await page.route(/\/api\/requests(\?|\/)/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const entry of body.requests ?? [body]) entry.client = null;
+    await route.fulfill({ response, json: body });
+  });
+
+  await signIn(page);
+  await page.goto("/requests");
+  const item = page.getByRole("listitem").filter({ hasText: "Sent before the upgrade" });
+  await expect(item).toContainText("Client not authenticated");
+  await expect(page.getByText("From client")).toHaveCount(0);
+  await checkView(page, "requests-not-authenticated");
+  await item.getByRole("link", { name: "Review" }).click();
+  await expect(page.getByText("Client not authenticated")).toBeVisible();
+  await expect(page.getByText("anyone who could reach Kynes may have sent it")).toBeVisible();
+  await checkView(page, "request-review-not-authenticated");
+
+  await page.unroute(/\/api\/requests(\?|\/)/);
+  const denied = await page.request.post(`/api/requests/${id}/deny`, { headers: { Origin: baseURL ?? "" }, data: {} });
+  expect(denied.status()).toBe(200);
 });
 
 test("untouched request expiry round-trips, cross-operator conflicts stay visible, and long labels fit mobile dialogs", async ({

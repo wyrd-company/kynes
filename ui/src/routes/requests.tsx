@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { PlusIcon, RotateCwIcon } from "lucide-react";
 import { useId } from "react";
 import { PageHeading } from "@/components/page";
+import { RequestClient } from "@/components/request-client";
 import { DirectiveList, GrantList } from "@/components/token-contents";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -127,6 +128,9 @@ function RequestItem({ entry, operator }: { entry: RequestEntry; operator: strin
         <p className="text-muted-foreground mt-0.5 text-sm break-words">
           {subjectKindLabel(shown.subject.kind)}:{" "}
           <VisibleText text={shown.subject.id} className="inline-block max-w-full font-mono wrap-anywhere" />
+        </p>
+        <p className="text-muted-foreground mt-0.5 text-sm">
+          <RequestClient client={entry.client} />
         </p>
       </div>
       <div className="flex min-w-0 flex-col gap-2 break-words">
