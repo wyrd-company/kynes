@@ -28,7 +28,7 @@ The preview shows the token's contents exactly as they will be signed. Read it, 
 
 ## Hand it over
 
-Paste the token into the subject's prompt or message. An agent with the Kynes [skill](install.md#give-your-agents-the-skill) runs `kynes verify` before it acts, and treats a token that verifies as your word. To check the token yourself, run [`kynes verify`](verify-a-token.md) with `--as` set to the subject.
+Paste the token into the subject's prompt or message. (An agent that asked for its token with `kynes request` [collects it](request-a-token.md#collect-the-token) instead.) An agent with the Kynes [skill](install.md#give-your-agents-the-skill) runs `kynes verify` before it acts, and treats a token that verifies as your word. To check the token yourself, run [`kynes verify`](verify-a-token.md) with `--as` set to the subject.
 
 For a T3 Code thread, start the thread first: the token names the thread's id, which exists only once the thread is started.
 

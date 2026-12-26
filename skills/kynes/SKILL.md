@@ -1,7 +1,7 @@
 ---
 name: kynes
 description: >-
-  Use when you are given a Kynes token (text starting `kynes.`), when you are asked to act on authority an operator granted, when you request a token from an operator, or when you pass part of that authority to another thread or workflow. Covers what a valid token means, verifying one, grants and directives, what to do when a grant is not held or a token is invalid, requesting a token, and delegating to a T3 Code thread or a Dagu workflow. Not for running the Kynes service or signing tokens, which an operator does in its web interface.
+  Use when you are given a Kynes token (text starting `kynes.`), when you are asked to act on authority an operator granted, when you need authority from an operator and request a token, or when you pass part of that authority to another thread or workflow. Covers what a valid token means, verifying one, grants and directives, what to do when a grant is not held or a token is invalid, requesting a token and collecting it, and delegating to a T3 Code thread or a Dagu workflow. Not for running the Kynes service or signing tokens, which an operator does in its web interface.
 ---
 
 A Kynes token is an operator's signed statement of what one thread or workflow may do on their behalf. It names the operator, the holder it was issued to, each grant (an authority such as `merge` for `wyrd-company/kynes`), and each directive (a rule in prose). Any holder can pass on a narrower copy. `kynes verify` checks the signature against the operator's public key and tells you, in plain sentences, what the token says.
@@ -84,14 +84,46 @@ You can pass on a grant only when you hold it and it is marked "may be passed on
 
 ## Request a token
 
-When your work needs authority you do not hold, propose a token request for an operator to review in the Kynes web interface:
+When your work needs authority you do not hold, ask an operator for it. You propose the token, an operator reviews it in the Kynes web interface, and you collect what they signed. The operator gives you nothing by hand, so never ask them to paste a token.
 
-```sh
-kynes request --label 'Release kynes 0.2.0' --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h
-```
+1. Submit the request. It returns as soon as the request is stored, and prints its id and the review URL (`--json` prints them as one object):
 
-`kynes request` sends the name and secret of the client you run in, such as this workspace, which whoever set the workspace up keeps in `~/.config/kynes/credentials.yml`. When it exits `2` because there are no credentials for the service or the service refused them, tell the operator what the message says. Do not look for a secret elsewhere, and do not read or print the one it uses. `kynes verify` and `kynes attenuate` need no credentials.
+   ```sh
+   kynes request --label 'Release kynes 0.2.0' --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --ttl 24h
+   ```
 
-`kynes request` detects your holder identity from the environment (or takes `--as <kind>:<id>`), sends the proposal to the Kynes service, and prints the request id and review URL (pass `--json` for machine-readable output). Send the review URL to the operator so they can review, edit, approve and sign, or deny the request.
+   Ask only for what the work needs. The label says what it is for, `--grant` asks for a grant you will not pass on, and `--directive` proposes a rule.
 
-A submitted request grants no authority until an operator signs it and gives you the signed token. Wait for the signed token and verify it with `kynes verify` before acting. `kynes request` exits `0` when stored, `1` when the service rejects the proposal, `2` on usage or configuration errors (including offline mode, and credentials that are missing or refused), and `3` when the service cannot be reached.
+2. Give the operator the review URL and say what the token is for. They can change anything before they sign it, or deny it.
+
+3. Collect the token. With `--wait` the command ends once the operator has decided. Give it a `--timeout` below the time your own commands may run, and run it again when it exits `5`:
+
+   ```sh
+   kynes collect <request id> --wait --timeout 9m
+   ```
+
+4. It prints the path of a file that holds the token. Verify that file before you act, because what was signed may differ from what you asked for:
+
+   ```sh
+   kynes verify --token-file <path>
+   ```
+
+The file stays yours to read with `--token-file` for as long as you work under the token. When you have lost it, run `kynes collect <request id>` again: it returns the same token until it expires or is revoked. Only this machine can collect it, because the secret that does is kept here, in the directory that holds the token file. Leave that directory alone, and never print or send what is in it, apart from a token you pass on.
+
+`kynes request --wait` does all of it in one command, for a script or a command that you run in the background: it writes the review URL to standard error once the request is stored, and ends with the path of the token file.
+
+Act on the exit code of `kynes collect`, and of `kynes request`:
+
+| Exit | Meaning | What you do |
+|---|---|---|
+| `0` | `collect`: the token is in the file. `request`: the request is stored. | Go on with the next step. |
+| `5` | The operator has not decided yet, or the time was up before the token was collected. | Run the same `kynes collect` again. Meanwhile do the work that needs no token. |
+| `1` | There is no token. Standard error says why: the service refused the request, the operator denied it, the service stopped while it was signing, or the token expired or was revoked. | When it was refused, correct what the message names and submit again. When the service stopped, submit it again. When it was denied or revoked, take that as the operator's answer: do the work that needs no token and report the rest. |
+| `3` | The service did not answer, or not in a way that can be shown. | The request stands. Run `kynes collect` with its id again later. Submit a second request only when the message says that nothing was sent. |
+| `2` | The command or its configuration is wrong, or the service refused this machine's credentials. | Fix the command from the message. For credentials, tell the operator what it says. Once they are right, `kynes collect` goes on with the same request. |
+
+`kynes request` prints the id before it sends anything, so when it is stopped at any point, `kynes collect` with that id sends what was not sent, once, and goes on.
+
+**For another thread.** Name it with `--as t3-thread:<its thread id>` when you submit. You collect the token, and only the thread it names can use it: your own `kynes verify` says `not-holder`. Send that thread the token as [Delegate part of a token](#delegate-part-of-a-token) says.
+
+**Credentials.** `kynes request` and `kynes collect` send the name and secret of the client you run in, such as this workspace, which whoever set the workspace up keeps in `~/.config/kynes/credentials.yml`. Do not look for a secret elsewhere, and do not read or print the one they use. `kynes verify` and `kynes attenuate` need no credentials.

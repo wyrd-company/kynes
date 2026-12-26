@@ -11,7 +11,7 @@ Require python3
 Set Shell "bash"
 Set FontSize 15
 Set Width 1400
-Set Height 520
+Set Height 680
 Set Theme "Catppuccin Mocha"
 Set Padding 24
 Set Margin 12
@@ -29,8 +29,11 @@ Sleep 500ms
 Type "kynes request --label 'Kynes release night' --operator-choice-delegable --delegable-grant merge=wyrd-company/kynes --grant release=wyrd-company/kynes --directive 'Do not merge until CI is green' --ttl 24h" Enter
 Sleep 4s
 
-Type "kynes request --label 'Dry-run check' --grant merge=wyrd-company/kynes --json" Enter
-Sleep 4s
+Type "kynes collect $id --wait" Enter
+Sleep 7s
+
+Type "kynes verify --token-file $XDG_STATE_HOME/kynes/requests/$id/token" Enter
+Sleep 7s
 
 Hide
 Type "kynes_request_demo_down" Enter

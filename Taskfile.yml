@@ -193,7 +193,7 @@ tasks:
     desc: Record the token-request CLI demo, docs/user/assets/request-demo.gif, with VHS
     deps: [build:ui]
     cmds:
-      - cargo build --locked --bin kynes
+      - cargo build --locked --bin kynes --example demo_token
       - vhs docs/demo/request-demo.tape
 
   docs:capture:request:
