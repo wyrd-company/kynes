@@ -35,7 +35,7 @@ Return one operator's public key.
 |---|---|
 | `200` | The operator and their public key. |
 | `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
-| `404` | `not-found`: there is no such operator, token or request, or it is another operator's. |
+| `404` | `not-found`: there is no such operator, token, request or template, or it is another operator's. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `GET /api/public/revocations`
@@ -149,7 +149,7 @@ Request body: No input. The body is empty or `{}`, sent as `application/json`.
 
 ## Session endpoints
 
-The signed-in operator's key and tokens, the requests to review and the shared grant names, for the web interface.
+The signed-in operator's key and tokens, the requests to review, the templates and the shared grant names, for the web interface.
 
 ### `GET /api/grant-names`
 
@@ -246,7 +246,7 @@ Needs a session.
 | `200` | The request. |
 | `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
 | `401` | `signed-out`: there is no valid session. |
-| `404` | `not-found`: there is no such operator, token or request, or it is another operator's. |
+| `404` | `not-found`: there is no such operator, token, request or template, or it is another operator's. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `POST /api/requests/{id}/approve`
@@ -267,7 +267,7 @@ Needs a session.
 | `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
 | `401` | `signed-out`: there is no valid session. |
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
-| `404` | `not-found`: there is no such operator, token or request, or it is another operator's. |
+| `404` | `not-found`: there is no such operator, token, request or template, or it is another operator's. |
 | `409` | `no-keypair` when the operator has no keypair yet, or `request-already-decided` when the request is no longer pending and this is not the same approval sent again for a token that could not be stored. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
@@ -293,9 +293,124 @@ Request body: No input. The body is empty or `{}`, sent as `application/json`.
 | `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
 | `401` | `signed-out`: there is no valid session. |
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
-| `404` | `not-found`: there is no such operator, token or request, or it is another operator's. |
+| `404` | `not-found`: there is no such operator, token, request or template, or it is another operator's. |
 | `409` | `request-already-decided`: the request was already approved, denied or claimed. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
+
+### `GET /api/templates`
+
+List the operator's personal templates and the team's.
+
+Needs a session.
+
+| Status | Response |
+|---|---|
+| `200` | The operator's own templates and every team template, by name, each with its current revision. Another operator's personal templates are not among them. |
+| `401` | `signed-out`: there is no valid session. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
+
+### `POST /api/templates`
+
+Create a template at revision 1.
+
+Stores terms and optionally a voucher's limits under a name, for the operator alone or for the team. It needs no keypair, because a template carries no authority. Neither the scope nor the name changes afterwards.
+
+Needs a session.
+
+| Status | Response |
+|---|---|
+| `201` | The template, at revision 1. |
+| `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
+| `401` | `signed-out`: there is no valid session. |
+| `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
+| `409` | `template-name-in-use`: the team has a template of that name, or for a personal one the operator does. Another operator's personal template takes no name. |
+| `415` | `not-json`: the `Content-Type` is not `application/json`. |
+| `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
+
+### `GET /api/templates/{id}`
+
+Return one template with its current revision.
+
+Needs a session.
+
+| Parameter | In | Description |
+|---|---|---|
+| `id` | path | The template's id. Another operator's personal template is not found, as one that does not exist. |
+
+| Status | Response |
+|---|---|
+| `200` | The template. |
+| `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
+| `401` | `signed-out`: there is no valid session. |
+| `404` | `not-found`: there is no such operator, token, request or template, or it is another operator's. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
+
+### `DELETE /api/templates/{id}`
+
+Delete a template with its revisions.
+
+Any operator deletes a team template. It is deleted whatever its current revision is. Its id is never used again, and its name is free. No token or request made from it changes.
+
+Needs a session.
+
+| Parameter | In | Description |
+|---|---|---|
+| `id` | path | The template's id. Another operator's personal template is not found, as one that does not exist. |
+
+Request body: No input. The body is empty or `{}`, sent as `application/json`.
+
+| Status | Response |
+|---|---|
+| `204` | The template is deleted. |
+| `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
+| `401` | `signed-out`: there is no valid session. |
+| `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
+| `404` | `not-found`: there is no such operator, token, request or template, or it is another operator's. |
+| `415` | `not-json`: the `Content-Type` is not `application/json`. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
+
+### `GET /api/templates/{id}/revisions`
+
+List every revision of a template.
+
+Needs a session.
+
+| Parameter | In | Description |
+|---|---|---|
+| `id` | path | The template's id. Another operator's personal template is not found, as one that does not exist. |
+
+| Status | Response |
+|---|---|
+| `200` | The revisions, the current one first. |
+| `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
+| `401` | `signed-out`: there is no valid session. |
+| `404` | `not-found`: there is no such operator, token, request or template, or it is another operator's. |
+| other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
+
+### `POST /api/templates/{id}/revisions`
+
+Add a revision to a template.
+
+Takes the whole new content and the number of the revision it replaces, which has to be the current one, so that nobody overwrites a change they have not seen. An earlier revision is restored by sending its content again. Any operator revises a team template.
+
+Needs a session.
+
+| Parameter | In | Description |
+|---|---|---|
+| `id` | path | The template's id. Another operator's personal template is not found, as one that does not exist. |
+
+| Status | Response |
+|---|---|
+| `201` | The template, at the new revision. |
+| `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
+| `401` | `signed-out`: there is no valid session. |
+| `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
+| `404` | `not-found`: there is no such operator, token, request or template, or it is another operator's. |
+| `409` | `template-changed`: `replaces` is not the current revision, and nothing was added. Read the revisions, and send the content again with the number of the current one. |
+| `415` | `not-json`: the `Content-Type` is not `application/json`. |
+| `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `GET /api/tokens`
@@ -367,7 +482,7 @@ Needs a session.
 | `200` | The token. |
 | `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
 | `401` | `signed-out`: there is no valid session. |
-| `404` | `not-found`: there is no such operator, token or request, or it is another operator's. |
+| `404` | `not-found`: there is no such operator, token, request or template, or it is another operator's. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |
 
 ### `POST /api/tokens/{id}/revoke`
@@ -390,6 +505,6 @@ Request body: No input. The body is empty or `{}`, sent as `application/json`.
 | `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
 | `401` | `signed-out`: there is no valid session. |
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
-| `404` | `not-found`: there is no such operator, token or request, or it is another operator's. |
+| `404` | `not-found`: there is no such operator, token, request or template, or it is another operator's. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | other | `custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request or submitting it again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes. |

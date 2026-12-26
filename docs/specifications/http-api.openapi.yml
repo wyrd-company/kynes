@@ -24,7 +24,7 @@ tags:
   - name: sign-in
     description: Signing in through the configured OpenID Connect provider and signing out.
   - name: session
-    description: The signed-in operator's key and tokens, the requests to review and the shared grant names, for the web interface.
+    description: The signed-in operator's key and tokens, the requests to review, the templates and the shared grant names, for the web interface.
 paths:
   /healthz:
     get:
@@ -600,6 +600,186 @@ paths:
           $ref: "#/components/responses/NotJson"
         default:
           $ref: "#/components/responses/Unavailable"
+  /api/templates:
+    get:
+      operationId: listTemplates
+      tags: [session]
+      summary: List the operator's personal templates and the team's.
+      security:
+        - session: []
+      responses:
+        "200":
+          description: The operator's own templates and every team template, by name, each with its current revision. Another operator's personal templates are not among them.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplateList"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        default:
+          $ref: "#/components/responses/Unavailable"
+    post:
+      operationId: createTemplate
+      tags: [session]
+      summary: Create a template at revision 1.
+      description: Stores terms and optionally a voucher's limits under a name, for the operator alone or for the team. It needs no keypair, because a template carries no authority. Neither the scope nor the name changes afterwards.
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewTemplate"
+      responses:
+        "201":
+          description: The template, at revision 1.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Template"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "409":
+          description: "`template-name-in-use`: the team has a template of that name, or for a personal one the operator does. Another operator's personal template takes no name."
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      code:
+                        const: template-name-in-use
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/templates/{id}:
+    get:
+      operationId: getTemplate
+      tags: [session]
+      summary: Return one template with its current revision.
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/TemplateId"
+      responses:
+        "200":
+          description: The template.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Template"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Unavailable"
+    delete:
+      operationId: deleteTemplate
+      tags: [session]
+      summary: Delete a template with its revisions.
+      description: Any operator deletes a team template. It is deleted whatever its current revision is. Its id is never used again, and its name is free. No token or request made from it changes.
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/TemplateId"
+      requestBody:
+        $ref: "#/components/requestBodies/Empty"
+      responses:
+        "204":
+          description: The template is deleted.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/templates/{id}/revisions:
+    get:
+      operationId: listTemplateRevisions
+      tags: [session]
+      summary: List every revision of a template.
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/TemplateId"
+      responses:
+        "200":
+          description: The revisions, the current one first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplateRevisionList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Unavailable"
+    post:
+      operationId: reviseTemplate
+      tags: [session]
+      summary: Add a revision to a template.
+      description: Takes the whole new content and the number of the revision it replaces, which has to be the current one, so that nobody overwrites a change they have not seen. An earlier revision is restored by sending its content again. Any operator revises a team template.
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/TemplateId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewTemplateRevision"
+      responses:
+        "201":
+          description: The template, at the new revision.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Template"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`template-changed`: `replaces` is not the current revision, and nothing was added. Read the revisions, and send the content again with the number of the current one."
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      code:
+                        const: template-changed
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        default:
+          $ref: "#/components/responses/Unavailable"
   /api/grant-names:
     get:
       operationId: getGrantNames
@@ -667,6 +847,13 @@ components:
       in: path
       required: true
       description: The token's id. A token of another operator is not found.
+      schema:
+        type: string
+    TemplateId:
+      name: id
+      in: path
+      required: true
+      description: The template's id. Another operator's personal template is not found, as one that does not exist.
       schema:
         type: string
     RequestId:
@@ -738,7 +925,7 @@ components:
                   code:
                     const: cross-origin
     NotFound:
-      description: "`not-found`: there is no such operator, token or request, or it is another operator's."
+      description: "`not-found`: there is no such operator, token, request or template, or it is another operator's."
       content:
         application/json:
           schema:
@@ -1016,6 +1203,171 @@ components:
             - type: integer
               minimum: 1
             - type: "null"
+    Terms:
+      description: What a token states apart from its subject, with a lifetime in place of an expiry, and a voucher's limits. Besides this schema, a grant that has a value may not be given twice.
+      type: object
+      required: [label]
+      properties:
+        label:
+          $ref: "#/components/schemas/TokenRequest/properties/label"
+        operator-choice:
+          description: The operator choice, which stands for whoever signs, or absent or null to leave it out.
+          oneOf:
+            - $ref: "#/components/schemas/OperatorChoice"
+            - type: "null"
+        grants:
+          description: The grants, none when absent.
+          type: array
+          items:
+            $ref: "#/components/schemas/TemplateGrant"
+        directives:
+          $ref: "#/components/schemas/TokenRequest/properties/directives"
+        lifetime-seconds:
+          description: How long each token lasts, in seconds from its signing, or absent or null for no expiry.
+          oneOf:
+            - type: integer
+              minimum: 1
+            - type: "null"
+        limits:
+          description: The limits of a voucher made from the template, or absent or null for none. A token made from it ignores them.
+          oneOf:
+            - $ref: "#/components/schemas/TemplateLimits"
+            - type: "null"
+    TemplateGrant:
+      type: object
+      additionalProperties: false
+      required: [name, value, delegable]
+      properties:
+        name:
+          $ref: "#/components/schemas/GrantName"
+        value:
+          description: The grant's value, or null where it is left blank for whoever uses the template. Blank grants of the same name may repeat.
+          oneOf:
+            - type: string
+              minLength: 1
+            - type: "null"
+        delegable:
+          type: boolean
+    TemplateLimits:
+      description: At least one of the two. A date is not among them, because it would have passed by the time the template is used.
+      type: object
+      additionalProperties: false
+      properties:
+        valid-for-seconds:
+          description: How long the voucher can be used, in seconds from its creation.
+          oneOf:
+            - type: integer
+              minimum: 1
+            - type: "null"
+        max-tokens:
+          description: How many tokens the voucher yields.
+          oneOf:
+            - type: integer
+              minimum: 1
+            - type: "null"
+      anyOf:
+        - required: [valid-for-seconds]
+          properties:
+            valid-for-seconds:
+              type: integer
+        - required: [max-tokens]
+          properties:
+            max-tokens:
+              type: integer
+    TemplateScope:
+      description: "`personal`: its owner alone sees it. `team`: every operator reads, revises and deletes it, and every configured client reads it."
+      enum: [personal, team]
+    TemplateName:
+      description: A name in the form of a grant name. It is unique among the team's templates, and among one operator's personal ones.
+      type: string
+      pattern: "^[a-z0-9][a-z0-9-]*$"
+    NewTemplate:
+      type: object
+      unevaluatedProperties: false
+      required: [scope, name]
+      allOf:
+        - $ref: "#/components/schemas/Terms"
+      properties:
+        scope:
+          $ref: "#/components/schemas/TemplateScope"
+        name:
+          $ref: "#/components/schemas/TemplateName"
+    NewTemplateRevision:
+      description: The whole content of the revision.
+      type: object
+      unevaluatedProperties: false
+      required: [replaces]
+      allOf:
+        - $ref: "#/components/schemas/Terms"
+      properties:
+        replaces:
+          description: The number of the revision its author last saw as the current one.
+          type: integer
+          minimum: 1
+    TemplateRevision:
+      type: object
+      unevaluatedProperties: false
+      required: [revision, label, operator-choice, grants, directives, lifetime-seconds, limits, revised-by, revised-at, request-id]
+      allOf:
+        - $ref: "#/components/schemas/Terms"
+      properties:
+        revision:
+          description: The revision's number, from 1. The highest is the current one.
+          type: integer
+          minimum: 1
+        revised-by:
+          description: The operator who created or approved the revision.
+          $ref: "#/components/schemas/Handle"
+        revised-at:
+          type: string
+          format: date-time
+        request-id:
+          description: The id of the request that proposed the revision, or null when an operator wrote it.
+          oneOf:
+            - $ref: "#/components/schemas/RequestEntry/properties/id"
+            - type: "null"
+    Template:
+      description: A template with its current revision, which every use of it takes.
+      type: object
+      unevaluatedProperties: false
+      required: [id, scope, name, revision, label, operator-choice, grants, directives, lifetime-seconds, limits, revised-by, revised-at, request-id]
+      allOf:
+        - $ref: "#/components/schemas/Terms"
+      properties:
+        id:
+          type: string
+          pattern: "^[0-9a-f]{32}$"
+        scope:
+          $ref: "#/components/schemas/TemplateScope"
+        name:
+          $ref: "#/components/schemas/TemplateName"
+        revision:
+          $ref: "#/components/schemas/TemplateRevision/properties/revision"
+        revised-by:
+          $ref: "#/components/schemas/TemplateRevision/properties/revised-by"
+        revised-at:
+          $ref: "#/components/schemas/TemplateRevision/properties/revised-at"
+        request-id:
+          $ref: "#/components/schemas/TemplateRevision/properties/request-id"
+    TemplateList:
+      type: object
+      additionalProperties: false
+      required: [templates]
+      properties:
+        templates:
+          type: array
+          items:
+            $ref: "#/components/schemas/Template"
+    TemplateRevisionList:
+      type: object
+      additionalProperties: false
+      required: [revisions]
+      properties:
+        revisions:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/TemplateRevision"
     GrantNames:
       type: object
       additionalProperties: false
