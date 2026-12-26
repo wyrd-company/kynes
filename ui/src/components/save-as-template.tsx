@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { CircleAlertIcon } from "lucide-react";
-import { type ReactNode, type RefObject, useRef, useState } from "react";
+import { createContext, type ReactNode, useContext, useRef, useState } from "react";
 import { toast } from "sonner";
 import { FormBackButton } from "@/components/back-link";
 import { PageHeading } from "@/components/page";
@@ -17,14 +17,14 @@ import { differences, formFromTokenForm, type TemplateForm, templateName, toTerm
 export function NewTemplateEditor({
   initialForm,
   written,
-  keep,
+  onFormChange,
   intro,
   notice,
   onSaved,
 }: {
   initialForm: TemplateForm;
   written?: TemplateForm;
-  keep?: RefObject<TemplateForm | null>;
+  onFormChange?: (form: TemplateForm) => void;
   intro: ReactNode;
   notice?: (form: TemplateForm, replace: (form: TemplateForm) => void) => ReactNode;
   onSaved: (template: Template) => void;
@@ -37,7 +37,7 @@ export function NewTemplateEditor({
       isNew
       initialForm={initialForm}
       written={written}
-      keep={keep}
+      onFormChange={onFormChange}
       intro={intro}
       notice={notice}
       saveLabel="Save template"
@@ -79,7 +79,7 @@ export function useSaveAsTemplate(back: string, onSaved?: (template: Template) =
     draft,
     onSaveAsTemplate(next: TokenDraft) {
       setDraft(next);
-      template.start(formFromTokenForm(next.form), draftContent(next.form));
+      template.start(formFromTokenForm(next.form));
     },
     reset() {
       setDraft(undefined);
@@ -88,89 +88,171 @@ export function useSaveAsTemplate(back: string, onSaved?: (template: Template) =
   };
 }
 
+type DraftAction = "restore" | "undo" | "restore-again";
+
+const DRAFT_NOTICE = {
+  restore: "Newer terms from the form replaced your template edits",
+  undo: "Earlier template terms restored",
+  "restore-again": "Restore undone",
+};
+
 interface TemplateDraft {
-  source: string;
   initial: TemplateForm;
   written: TemplateForm;
-  earlier?: TemplateForm;
-  restored?: boolean;
-  open: boolean;
+  alternative?: { form: TemplateForm; action: DraftAction };
 }
 
-/** Starts from the current form and keeps the name, scope and any template edits made independently. */
-export function useTemplateDraft(back: string, intro: ReactNode, onSaved?: (template: Template) => void) {
-  const [session, setSession] = useState<TemplateDraft>();
-  const keep = useRef<TemplateForm | null>(null);
-  const notice = useRef<HTMLDivElement>(null);
+function termsContent(form: TemplateForm) {
+  return draftContent({ ...form, name: "", scope: "personal" });
+}
+
+/** Opens a copy using the current source terms and keeps the identity of the template being written. */
+function openDraft(initial: TemplateForm, old?: TemplateDraft): TemplateDraft {
+  if (!old) return { initial, written: initial };
+  if (termsContent(old.initial) === termsContent(initial)) return old;
+  const { name, scope } = old.written;
+  const earlier =
+    termsContent(old.written) !== termsContent(old.initial)
+      ? old.written
+      : old.alternative && old.alternative.action !== "undo"
+        ? old.alternative.form
+        : undefined;
   return {
-    hasWritten: session !== undefined,
-    start(initial: TemplateForm, source = draftContent(initial)) {
-      setSession((old) => {
-        if (!old) return { source, initial, written: initial, open: true };
-        if (old.source === source) return { ...old, open: true };
-        const { name, scope } = old.written;
-        const changedTerms = draftContent({ ...old.written, name: old.initial.name, scope: old.initial.scope });
-        const earlier = changedTerms !== draftContent(old.initial) ? old.written : old.earlier;
-        return { source, initial, written: { ...initial, name, scope }, open: true, earlier };
-      });
+    initial,
+    written: { ...initial, name, scope },
+    alternative: earlier && { form: earlier, action: "restore" },
+  };
+}
+
+function TemplateDraftEditor({
+  draft,
+  intro,
+  onChange,
+  onSaved,
+}: {
+  draft: TemplateDraft;
+  intro: ReactNode;
+  onChange: (draft: TemplateDraft) => void;
+  onSaved: (template: Template) => void;
+}) {
+  const [alternative, setAlternative] = useState(draft.alternative);
+  const notice = useRef<HTMLDivElement>(null);
+  return (
+    <NewTemplateEditor
+      initialForm={draft.initial}
+      written={draft.written}
+      intro={intro}
+      onFormChange={(written) => onChange({ ...draft, written, alternative })}
+      notice={(form, replace) => {
+        if (!alternative) return null;
+        const restoring = alternative.action !== "undo";
+        return (
+          <Alert ref={notice} tabIndex={-1} variant={alternative.action === "restore" ? "warning" : "info"}>
+            <CircleAlertIcon aria-hidden />
+            <AlertTitle>{DRAFT_NOTICE[alternative.action]}</AlertTitle>
+            <AlertDescription>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  const written = { ...alternative.form, name: form.name, scope: form.scope };
+                  const next: TemplateDraft["alternative"] = { form, action: restoring ? "undo" : "restore-again" };
+                  replace(written);
+                  setAlternative(next);
+                  onChange({ ...draft, written, alternative: next });
+                  requestAnimationFrame(() => notice.current?.focus());
+                }}
+              >
+                {restoring ? "Restore earlier template terms" : "Undo restore"}
+              </Button>
+            </AlertDescription>
+          </Alert>
+        );
+      }}
+      onSaved={onSaved}
+    />
+  );
+}
+
+/** Keeps a template draft while the operator goes between the two forms on one page. */
+export function useTemplateDraft(back: string, intro: ReactNode, onSaved?: (template: Template) => void) {
+  const [open, setOpen] = useState<TemplateDraft>();
+  const latest = useRef<TemplateDraft | undefined>(undefined);
+
+  function reset() {
+    latest.current = undefined;
+    setOpen(undefined);
+  }
+
+  return {
+    hasWritten: latest.current !== undefined,
+    start(initial: TemplateForm) {
+      const next = openDraft(initial, latest.current);
+      latest.current = next;
+      setOpen(next);
     },
-    resume: () => setSession((old) => old && { ...old, open: true }),
-    reset: () => setSession(undefined),
-    editor: session?.open ? (
+    reset,
+    editor: open ? (
       <>
         <FormBackButton
           onClick={() => {
-            const written = keep.current ?? session.written;
-            setSession(
-              !session.earlier && draftContent(session.initial) === draftContent(written)
-                ? undefined
-                : { ...session, written, restored: false, open: false },
-            );
+            const draft = latest.current;
+            if (draft && !draft.alternative && draftContent(draft.initial) === draftContent(draft.written)) {
+              reset();
+            } else {
+              setOpen(undefined);
+            }
           }}
         >
           {back}
         </FormBackButton>
         <PageHeading title="Save as template" />
-        <NewTemplateEditor
-          initialForm={session.initial}
-          written={session.written}
-          keep={keep}
+        <TemplateDraftEditor
+          draft={open}
           intro={intro}
-          notice={(form, replace) => {
-            const earlier = session.earlier;
-            if (!earlier && !session.restored) return null;
-            return (
-              <Alert ref={notice} tabIndex={-1} variant={earlier ? "warning" : "info"}>
-                <CircleAlertIcon aria-hidden />
-                <AlertTitle>
-                  {earlier
-                    ? "Newer terms from the form replaced your template edits"
-                    : "Earlier template terms restored"}
-                </AlertTitle>
-                {earlier && (
-                  <AlertDescription>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => {
-                        replace({ ...earlier, name: form.name, scope: form.scope });
-                        setSession((old) => old && { ...old, earlier: undefined, restored: true });
-                        requestAnimationFrame(() => notice.current?.focus());
-                      }}
-                    >
-                      Restore earlier template terms
-                    </Button>
-                  </AlertDescription>
-                )}
-              </Alert>
-            );
+          onChange={(next) => {
+            latest.current = next;
           }}
           onSaved={(saved) => {
             onSaved?.(saved);
-            setSession(undefined);
+            reset();
           }}
         />
       </>
     ) : null,
   };
+}
+
+const LinkedDrafts = createContext<Map<string, TemplateDraft> | null>(null);
+
+/** Keeps copies opened through links within this signed-in operator's browser tab. */
+export function LinkedTemplateDrafts({ children }: { children: ReactNode }) {
+  const [drafts] = useState(() => new Map<string, TemplateDraft>());
+  return <LinkedDrafts.Provider value={drafts}>{children}</LinkedDrafts.Provider>;
+}
+
+export function LinkedTemplateEditor({
+  source,
+  initial,
+  intro,
+  onSaved,
+}: {
+  source: string;
+  initial: TemplateForm;
+  intro: ReactNode;
+  onSaved: (template: Template) => void;
+}) {
+  const drafts = useContext(LinkedDrafts);
+  const [draft] = useState(() => openDraft(initial, drafts?.get(source)));
+  return (
+    <TemplateDraftEditor
+      draft={draft}
+      intro={intro}
+      onChange={(next) => drafts?.set(source, next)}
+      onSaved={(saved) => {
+        drafts?.delete(source);
+        onSaved(saved);
+      }}
+    />
+  );
 }

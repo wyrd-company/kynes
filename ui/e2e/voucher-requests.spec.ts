@@ -798,6 +798,14 @@ for (const kind of ["token", "voucher"] as const) {
         await name.fill(templateName);
         await scope.check();
         await label.fill("Earlier terms written in the template");
+        if (kind === "token") {
+          await backToForm();
+          await page.getByRole("textbox", { name: "Id", exact: true }).fill("different-subject");
+          await open();
+          await expect(label).toHaveValue("Earlier terms written in the template");
+          await expect(name).toHaveValue(templateName);
+          await expect(warning).toHaveCount(0);
+        }
         await backToForm();
         await label.fill("Latest terms from the form");
         await open();
@@ -806,12 +814,21 @@ for (const kind of ["token", "voucher"] as const) {
         await expect(scope).toBeChecked();
         await expect(warning).toBeVisible();
         await checked(page, `template-reopening-${suffix}-newer-terms`);
+        await label.fill("Terms edited since reopening");
         await restore.click();
         await expect(label).toHaveValue("Earlier terms written in the template");
         await expect(name).toHaveValue(templateName);
         await expect(scope).toBeChecked();
         await expect(page.getByRole("alert").filter({ hasText: "Earlier template terms restored" })).toBeFocused();
         await checked(page, `template-reopening-${suffix}-restored-terms`);
+        await page.getByRole("button", { name: "Undo restore", exact: true }).click();
+        await expect(label).toHaveValue("Terms edited since reopening");
+        await expect(page.getByRole("alert").filter({ hasText: "Restore undone" })).toBeFocused();
+        await expect(name).toHaveValue(templateName);
+        await expect(scope).toBeChecked();
+        await checked(page, `template-reopening-${suffix}-undo-restore`);
+        await restore.click();
+        await expect(label).toHaveValue("Earlier terms written in the template");
         await save(templateName, "Earlier terms written in the template");
         await expect(label).toHaveValue("Latest terms from the form");
       });
@@ -832,6 +849,117 @@ for (const kind of ["token", "voucher"] as const) {
     });
   }
 }
+
+for (const kind of ["token", "voucher"] as const) {
+  for (const decision of draftDecisions) {
+    test(`template reopening after ${decision} on a ${kind} request uses the latest form`, async ({
+      page,
+      context,
+      browser,
+      baseURL,
+    }) => {
+      const operator = `template-reopen-${kind}-${decision}`;
+      await signInAs(page, operator);
+      if (decision === "approve-here") await call(page, "POST", "/api/key");
+      const id = await requestForDraft(page, kind, "Before the decision");
+      await page.goto(`/requests/${id}`);
+
+      const label = page.getByRole("textbox", { name: /^Label/ });
+      const name = page.getByRole("textbox", { name: "Name", exact: true });
+      const open = () => page.getByRole("button", { name: "Save as template", exact: true }).click();
+      await expect(label).toHaveValue("Before the decision");
+      await open();
+      await name.fill(operator);
+      await label.fill("Earlier independent template terms");
+      await page.getByRole("button", { name: "Back to the request", exact: true }).click();
+      await label.fill("After, the terms I decided on");
+
+      if (decision === "approve-here") {
+        await pressDecision(page, kind, "approve");
+        await expect(
+          page.getByRole("heading", { name: kind === "token" ? "Token signed" : "Voucher approved" }),
+        ).toBeVisible();
+      } else if (decision === "deny-here") {
+        await pressDecision(page, kind, "deny");
+        await expect(page.getByText(`Denied by ${operator}`, { exact: false })).toBeVisible();
+      } else {
+        const colleague =
+          decision === "colleague" ? await signedIn(browser, baseURL ?? "", `template-reopen-${kind}-peer`) : undefined;
+        const other = colleague?.page ?? (await context.newPage());
+        try {
+          await other.goto(`/requests/${id}`);
+          await call(other, "POST", `/api/requests/${id}/deny`);
+          await comeBack(page);
+          await expect(page.getByRole("heading", { name: "Your draft" })).toBeVisible();
+          await expect(label).toHaveValue("After, the terms I decided on");
+        } finally {
+          if (colleague) await colleague.context.close();
+          else await other.close();
+        }
+      }
+
+      await checked(page, `template-entry-${kind}-${decision}`, [page.getByTestId("signed-token")]);
+      await open();
+      await expect(name).toHaveValue(operator);
+      await expect(label).toHaveValue("After, the terms I decided on");
+      await expect(page.getByRole("button", { name: "Restore earlier template terms", exact: true })).toBeVisible();
+      await checked(page, `template-opened-${kind}-${decision}`);
+      if (decision === "same-operator") {
+        await page.getByRole("button", { name: "Back to the request", exact: true }).click();
+        await label.fill("Before the decision");
+        await expect(page.getByRole("heading", { name: "Your draft" })).toHaveCount(0);
+        await open();
+        await expect(name).toHaveValue(operator);
+        await expect(label).toHaveValue("Before the decision");
+        await checked(page, `template-opened-${kind}-last-form`);
+      }
+      await page.getByRole("button", { name: "Save template", exact: true }).click();
+      await expect(page.getByRole("heading", { name: "Save as template" })).toHaveCount(0);
+      const { templates } = await call(page, "GET", "/api/templates");
+      const saved = templates.find((entry: { name: string }) => entry.name === operator);
+      expect(saved?.label).toBe(decision === "same-operator" ? "Before the decision" : "After, the terms I decided on");
+      await call(page, "DELETE", `/api/templates/${saved.id}`);
+    });
+  }
+}
+
+test("template reopening from a decided proposal uses the remaining draft or its last form", async ({
+  page,
+  context,
+}) => {
+  await signInAs(page, "template-reopen-proposal");
+  const id = await requestForDraft(page, "template", "Original proposal");
+  const route = `/requests/${id}`;
+  await page.goto(route);
+  const label = page.getByRole("textbox", { name: /^Label/ });
+  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  const open = () => page.getByRole("button", { name: "Save as template", exact: true }).click();
+  const back = () => page.getByRole("button", { name: "Back to the request", exact: true }).click();
+  await label.fill("First draft terms");
+  const other = await context.newPage();
+  await other.goto(route);
+  await call(other, "POST", `/api/requests/${id}/deny`);
+  await comeBack(page);
+  await other.close();
+
+  await open();
+  await name.fill("proposal-draft");
+  await label.fill("Independent template terms");
+  await back();
+  await label.fill("Newer proposal draft terms");
+  await open();
+  await expect(label).toHaveValue("Newer proposal draft terms");
+  await expect(name).toHaveValue("proposal-draft");
+  await checked(page, "template-opened-proposal-draft");
+
+  await back();
+  await label.fill("Original proposal");
+  await expect(page.getByRole("heading", { name: "Your draft" })).toHaveCount(0);
+  await open();
+  await expect(label).toHaveValue("Original proposal");
+  await expect(name).toHaveValue("proposal-draft");
+  await checked(page, "template-opened-proposal-last-form");
+});
 
 test("a signed token remains mentioned through a failed read and leaves no draft after another tab stores it", async ({
   page,

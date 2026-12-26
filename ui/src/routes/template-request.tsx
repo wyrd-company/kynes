@@ -1,7 +1,7 @@
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CircleAlertIcon } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { ApprovalLosses } from "@/components/approval-losses";
 import { Field } from "@/components/field";
 import { LoadedNow } from "@/components/loaded-now";
@@ -26,7 +26,7 @@ import {
   type TemplateRevision,
 } from "@/lib/api";
 import { requestQuery, useMe } from "@/lib/queries";
-import { draftContent, type RequestDraft } from "@/lib/request-draft";
+import type { RequestDraft } from "@/lib/request-draft";
 import { revisionLosses } from "@/lib/revision-losses";
 import { differences, formFromTerms, type TemplateForm, templateName, toTerms } from "@/lib/template-form";
 import { subjectKindLabel } from "@/lib/terms";
@@ -85,6 +85,10 @@ export function TemplateRequestDetail(props: DetailProps) {
     <p>Save your draft as a separate template.</p>,
     draft.saved,
   );
+  const latest = useRef<TemplateForm | null>(null);
+  function saveAsTemplate() {
+    if (latest.current) asTemplate.start({ ...latest.current, name: "", scope: "personal" });
+  }
   const title = proposalTitle(entry.requested);
   const source = "revises" in entry.requested ? entry.requested : null;
   const closed = Boolean(decisionNotice) || entry.status !== "pending";
@@ -95,7 +99,7 @@ export function TemplateRequestDetail(props: DetailProps) {
       <>
         {decision}
         {asTemplate.hasWritten && (
-          <Button variant="outline" className="mt-4" onClick={asTemplate.resume}>
+          <Button variant="outline" className="mt-4" onClick={saveAsTemplate}>
             Save as template
           </Button>
         )}
@@ -117,6 +121,8 @@ export function TemplateRequestDetail(props: DetailProps) {
           closed={closed}
           decision={decision}
           asTemplate={asTemplate}
+          proposalDraft={latest}
+          saveAsTemplate={saveAsTemplate}
           templates={templates}
           originalHistory={history}
         />
@@ -204,6 +210,8 @@ function ReviewProposal({
   onFailure,
   clearFailure,
   asTemplate,
+  proposalDraft,
+  saveAsTemplate,
   denyPending,
   denyButton,
   templates,
@@ -212,6 +220,8 @@ function ReviewProposal({
   closed: boolean;
   decision: ReactNode;
   asTemplate: ReturnType<typeof useTemplateDraft>;
+  proposalDraft: RefObject<TemplateForm | null>;
+  saveAsTemplate: () => void;
   templates: Template[];
   originalHistory: TemplateRevision[];
 }) {
@@ -239,7 +249,6 @@ function ReviewProposal({
   const name = "name" in proposal ? proposal.name : proposal["source-name"];
   const scope = "scope" in proposal ? proposal.scope : "team";
   const [initial] = useState(() => formFromTerms(proposal, { name, scope }));
-  const proposalDraft = useRef(initial);
   const observeDraft = draft.observe;
   const onDraftChange = useCallback(
     (before: TemplateForm, after: TemplateForm) => observeDraft(before, after, initialTargetId, targetId),
@@ -360,7 +369,7 @@ function ReviewProposal({
       {readNotice}
       <TemplateEditor
         initialForm={initial}
-        written={proposalDraft.current}
+        written={proposalDraft.current ?? undefined}
         keep={proposalDraft}
         intro={closed ? null : <Proposer entry={entry} />}
         isNew={creating}
@@ -374,16 +383,7 @@ function ReviewProposal({
         blocked={closed ? undefined : blocked}
         secondaryAction={
           closed ? (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() =>
-                asTemplate.start(
-                  { ...proposalDraft.current, name: "", scope: "personal" },
-                  draftContent(proposalDraft.current, targetId),
-                )
-              }
-            >
+            <Button type="button" variant="outline" onClick={saveAsTemplate}>
               Save as template
             </Button>
           ) : (

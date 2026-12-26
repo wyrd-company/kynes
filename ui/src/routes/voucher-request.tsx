@@ -29,7 +29,7 @@ import {
   type VoucherTerms,
 } from "@/lib/api";
 import { requestQuery, useMe } from "@/lib/queries";
-import { draftContent, type RequestDraft } from "@/lib/request-draft";
+import type { RequestDraft } from "@/lib/request-draft";
 import { sessionEnded } from "@/lib/session";
 import { lifetimeText } from "@/lib/template-form";
 import { subjectKindLabel } from "@/lib/terms";
@@ -114,6 +114,7 @@ export function VoucherRequestDetail({
     if (preview) previewHeading.current?.focus();
   }, [preview]);
   const editingTemplate = Boolean(asTemplate.editor);
+  const saveAsTemplate = () => asTemplate.start(voucherTemplate(form));
   useEffect(() => {
     if (editingTemplate || entry.status === "pending") return;
     const focus = conflict ? resultNotice.current : heading.current;
@@ -298,7 +299,7 @@ export function VoucherRequestDetail({
           </Section>
         )}
         {!reviewing && !draft.hasDraft && asTemplate.hasWritten && (
-          <Button variant="outline" className="justify-self-start" onClick={asTemplate.resume}>
+          <Button variant="outline" className="justify-self-start" onClick={saveAsTemplate}>
             Save as template
           </Button>
         )}
@@ -451,11 +452,7 @@ export function VoucherRequestDetail({
                     />
                   </Button>
                 )}
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => asTemplate.start(voucherTemplate(form), draftContent(form))}
-                >
+                <Button type="button" variant="outline" onClick={saveAsTemplate}>
                   Save as template
                 </Button>
                 {reviewing && (

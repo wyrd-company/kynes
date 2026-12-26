@@ -473,7 +473,7 @@ test("deleting a template says what goes, and one that is gone already is no err
   await expect(page.getByText("The template deleted-twice was already deleted.")).toBeVisible();
 });
 
-test("a token is saved as a template with its lifetime, and a fixed expiry is not converted", async () => {
+test("a token row reopens its template draft with its lifetime, and a fixed expiry is not converted", async () => {
   const { page } = carol;
   const sign = (label: string, time: object) =>
     call(page, "POST", "/api/tokens", {
@@ -487,18 +487,28 @@ test("a token is saved as a template with its lifetime, and a fixed expiry is no
   await page.goto("/tokens");
   await checkView(page, "tokens-save-as-template");
   await fitsAPhone(page);
-  const open = async (label: string) => {
+  const open = (label: string) => {
     const item = page.getByRole("listitem").filter({ has: page.getByRole("heading", { name: label, exact: true }) });
-    await item.getByRole("link", { name: "Save as template" }).click();
-    await expect(page.getByLabel("Label")).toHaveValue(label);
+    return item.getByRole("link", { name: "Save as template" }).click();
   };
   const ttl = page.getByRole("group", { name: "Time to live" });
+  const name = page.getByRole("textbox", { name: "Name", exact: true });
   await open("Eight hours");
+  await expect(page.getByLabel("Label")).toHaveValue("Eight hours");
   await expect(ttl.getByRole("radio", { name: "8 hours" })).toBeChecked();
   await expect(page.getByText("someone")).toHaveCount(0);
+  await name.fill("from-eight-hours");
+  await page.getByLabel("Label", { exact: true }).fill("Edited terms from the token row");
+  await page.goBack();
+  await open("Eight hours");
+  await expect(name).toHaveValue("from-eight-hours");
+  await expect(page.getByLabel("Label", { exact: true })).toHaveValue("Edited terms from the token row");
+  await checkView(page, "template-reopened-from-token-row");
 
-  await page.goto("/tokens");
+  await page.goBack();
   await open("Until a date");
+  await expect(page.getByLabel("Label")).toHaveValue("Until a date");
+  await expect(name).toHaveValue("");
   await expect(ttl.getByRole("radio", { checked: true })).toHaveCount(0);
   await expect(ttl).toContainText("ends at a fixed time");
   await page.getByLabel("Name").first().fill("from-a-token");
