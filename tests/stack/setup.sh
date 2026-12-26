@@ -11,6 +11,10 @@ path "secret/data/kynes/operators/*" {
 path "secret/data/kynes/service" {
   capabilities = ["read"]
 }
+
+path "secret/data/kynes/clients/local-workspace" {
+  capabilities = ["read"]
+}
 EOF
 
 if ! bao auth list -format=json | grep -q '"approle/"'; then
@@ -20,14 +24,30 @@ fi
 bao write auth/approle/role/kynes token_policies=kynes token_ttl=1m token_max_ttl=5m
 # A fixed role id, so server.yml can name it.
 bao write auth/approle/role/kynes/role-id role_id=kynes-stack
+umask 077
 bao write -f -field=secret_id auth/approle/role/kynes/secret-id > /secrets/openbao-secret-id
-chmod 0444 /secrets/openbao-secret-id
+chown 65532:65532 /secrets/openbao-secret-id
+chmod 0600 /secrets/openbao-secret-id
 
 # Keep the cookie key when it is there, so sessions survive `task stack:up` again.
 if ! bao kv get -mount=secret -field=cookie-key kynes/service > /dev/null 2>&1; then
   bao kv put -mount=secret kynes/service cookie-key="$(head -c 48 /dev/urandom | base64 | tr -d '\n')"
 fi
 
+# The local client may read only its own secret. Keep it when the stack is started again.
+bao policy write kynes-stack-client - <<'EOF'
+path "secret/data/kynes/clients/local-workspace" {
+  capabilities = ["read"]
+}
+EOF
+bao write auth/approle/role/kynes-stack-client token_policies=kynes-stack-client token_ttl=1m token_max_ttl=5m
+bao write auth/approle/role/kynes-stack-client/role-id role_id=kynes-stack-client
+bao write -f -field=secret_id auth/approle/role/kynes-stack-client/secret-id > /secrets/client-secret-id
+if ! bao kv get -mount=secret -field=secret kynes/clients/local-workspace > /dev/null 2>&1; then
+  head -c 48 /dev/urandom | base64 | tr -d '\n' | bao kv put -mount=secret kynes/clients/local-workspace secret=-
+fi
+
 # The image's user, nonroot.
 chown 65532:65532 /data
+chmod 0700 /data
 echo "OpenBao is set up for Kynes."
