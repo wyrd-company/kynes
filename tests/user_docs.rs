@@ -668,7 +668,8 @@ fn http_api() -> String {
     page.push_str(
         "The Kynes service answers JSON over HTTP, with kebab-case field names and every time in RFC 3339, in UTC. The public endpoints \
          need no credentials: `kynes verify` and `kynes attenuate` read operators' public keys and the revoked list from them, and any \
-         other client may too. The other endpoints serve the web interface for a signed-in operator, whose session is the \
+         other client may too. The agent endpoints take a [client's credentials](configuration.md#client-credentials), and `kynes request` submits \
+         requests to them. The other endpoints serve the web interface for a signed-in operator, whose session is the \
          `kynes_session` cookie that signing in sets; a request that changes state is accepted only from the service's own origin, with \
          `Content-Type: application/json`.\n\nEvery error is a JSON object with a `code` that names the kind of error and a `message` a \
          person can act on. The OpenAPI document, [`http-api.openapi.yml`](schemas/http-api.openapi.yml), defines every request and \
@@ -679,6 +680,7 @@ fn http_api() -> String {
         let name = tag["name"].as_str().unwrap();
         let title = match name {
             "public" => "Public endpoints",
+            "agent" => "Agent endpoints",
             "sign-in" => "Signing in",
             "session" => "Session endpoints",
             other => other,
@@ -700,9 +702,13 @@ fn http_api() -> String {
                 if let Some(description) = operation["description"].as_str() {
                     write!(page, "\n{}\n", prose(description)).unwrap();
                 }
-                if operation.get("security").is_some() {
-                    page.push_str("\nNeeds a session.\n");
-                }
+                let needs = match operation["security"][0].as_object().and_then(|scheme| scheme.keys().next()).map(String::as_str) {
+                    Some("session") => "\nNeeds a session.\n",
+                    Some("client") => "\nNeeds a client's credentials.\n",
+                    Some(other) => panic!("the page does not describe the security scheme {other}"),
+                    None => "",
+                };
+                page.push_str(needs);
                 let parameters: Vec<Value> =
                     operation["parameters"].as_array().into_iter().flatten().map(|parameter| resolve(&root, parameter).clone()).collect();
                 if !parameters.is_empty() {

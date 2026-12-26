@@ -1,6 +1,6 @@
 //! `kynes config validate` and `kynes config show`, and the command-line
-//! flags derived from the configuration schemas, which `kynes serve`,
-//! `kynes verify` and `kynes attenuate` flatten into their own arguments.
+//! flags derived from the configuration schemas, which `kynes serve` and the
+//! client's commands flatten into their own arguments.
 
 use std::marker::PhantomData;
 use std::path::PathBuf;

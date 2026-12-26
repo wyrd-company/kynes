@@ -1,11 +1,12 @@
-//! Sign-in with OpenID Connect, and sessions.
+//! Sign-in with OpenID Connect, sessions, and clients' credentials.
 //!
 //! A session is a cookie that holds the operator's handle and its expiry, sealed with AES-256-GCM under a key derived from the configured cookie key, so the service keeps no session state. The cookie key is read each time it is needed, so a rotated key takes effect without a restart and signs every operator out.
 //!
-//! Signing in through the OpenID Connect provider is in [`sign_in`].
+//! Signing in through the OpenID Connect provider is in [`sign_in`], and the credentials that agents call with are in [`clients`].
 //!
 //! [`Sessions::start`] is the one way a session begins: the sign-in callback calls it once the provider has named the operator, and tests call it to act as a signed-in operator. The extractors [`Operator`] and [`Changing`] give a handler the signed-in operator's handle.
 
+pub mod clients;
 pub mod sign_in;
 
 use std::fmt;

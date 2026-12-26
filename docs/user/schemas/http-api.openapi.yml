@@ -11,12 +11,16 @@ info:
 
     Signing in. A sign-in in progress is kept in the browser too: `/auth/login` sets the cookie `kynes_sign_in`, HTTP-only, `SameSite=Lax`, `Path=/auth/callback`, `Secure` when the public URL is HTTPS, and valid for 10 minutes. It holds the PKCE verifier, the `state` and the nonce of that sign-in, sealed with the cookie key for that cookie alone, so it cannot stand in for a session. `/auth/callback` clears it whatever the outcome. A sign-in that is refused or fails sends the browser to `/sign-in?refused=<reason>`, where the web interface says why. The reason is one of `missing-claim` (the provider sent no value for the configured claim), `invalid-handle` (the value is not a valid operator handle) and `failed` (anything else: the provider could not be reached or did not authorize, the sign-in expired or was started in another browser, or a check on the provider's answer failed). For `missing-claim` and `invalid-handle` the query also holds `claim`, the name of the configured claim. No other text reaches the page, and the web interface shows `claim` as text, since anyone can write such a link. The details go to the service's log.
 
-    Changing requests. A session request to `/api/` or `/auth/logout` whose method is not GET is accepted only from the service's own origin and only with a JSON body: its `Origin` header must equal the origin of the configured public URL, or it answers 403 `cross-origin`, and its `Content-Type` must be `application/json`, or it answers 415 `not-json`. A request that changes state but takes no input sends `Content-Type: application/json` with an empty body or `{}`. On a session endpoint these checks follow the session check, so a request without a session answers 401 first. The single public exception is `POST /api/public/token-requests`, which accepts an agent's proposed request without a session or `Origin` header, still requires `Content-Type: application/json`, and enforces a 64 KiB body limit and at most 100 grants and 100 directives.
+    Changing requests. A session request to `/api/` or `/auth/logout` whose method is not GET is accepted only from the service's own origin and only with a JSON body: its `Origin` header must equal the origin of the configured public URL, or it answers 403 `cross-origin`, and its `Content-Type` must be `application/json`, or it answers 415 `not-json`. A request that changes state but takes no input sends `Content-Type: application/json` with an empty body or `{}`. On a session endpoint these checks follow the session check, so a request without a session answers 401 first.
+
+    Agents. A path under `/api/agent/` takes HTTP Basic credentials: the name of a client in the service's `clients` setting, and its secret. They are checked before anything else about the request, for a path or a method that does not exist too. Without them it answers 401 `client-unauthorized` with a `WWW-Authenticate` header, and the answer is the same when the header is missing, the name is unknown and the secret is wrong. When the service cannot read the client's secret it answers 503 `client-secret-unavailable`. A session does not open an agent endpoint, and a client's credentials open nothing else. An agent endpoint needs no `Origin` header, and a request that sends a body needs `Content-Type: application/json`.
 servers:
   - url: /
 tags:
   - name: public
     description: Public data, for any client and without credentials.
+  - name: agent
+    description: Requests from agents, with the credentials of the client they run in.
   - name: sign-in
     description: Signing in through the configured OpenID Connect provider and signing out.
   - name: session
@@ -89,24 +93,32 @@ paths:
                 $ref: "#/components/schemas/Revocations"
         default:
           $ref: "#/components/responses/Unavailable"
-  /api/public/token-requests:
+  /api/agent/requests:
     post:
-      operationId: submitTokenRequest
-      tags: [public]
-      summary: Submit a token request for an operator to review.
+      operationId: submitRequest
+      tags: [agent]
+      summary: Submit a request for an operator to review.
       description: >-
-        Accepts a proposed token request from an agent without a session or `Origin` header and stores it as pending. Requires `Content-Type: application/json`, rejects bodies larger than 64 KiB with 400 `bad-request`, and rejects proposals with more than 100 grants or 100 directives with 422 `invalid-request`. The response holds only the request id, status, creation time and review URL, with no token string or label.
+        Stores what an agent asks an operator to approve as pending, with the name of the client it came from. The `kind` says what it is, and a field that does not belong to that kind is refused. This release takes the kind `token` alone, and answers any other with 422 `invalid-request` for `kind`. A body larger than 64 KiB answers 400 `bad-request`, and more than 100 grants or 100 directives answer 422 `invalid-request`. The response holds the request's id, status, creation time and review URL, and nothing of its content.
+      security:
+        - client: []
       requestBody:
-        $ref: "#/components/requestBodies/TokenRequest"
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SubmittedRequest"
       responses:
         "201":
-          description: The token request was stored as pending.
+          description: The request was stored as pending.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/SubmittedTokenRequest"
+                $ref: "#/components/schemas/RequestReceipt"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/ClientUnauthorized"
         "415":
           $ref: "#/components/responses/NotJson"
         "422":
@@ -573,6 +585,10 @@ components:
       in: cookie
       name: kynes_session
       description: The session cookie that signing in sets.
+    client:
+      type: http
+      scheme: basic
+      description: A client's name and secret, as the service's `clients` setting defines them.
   parameters:
     TokenId:
       name: id
@@ -616,6 +632,17 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
+    ClientUnauthorized:
+      description: "`client-unauthorized`: the credentials are missing, name no client, or hold the wrong secret."
+      headers:
+        WWW-Authenticate:
+          description: Asks for HTTP Basic credentials.
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
     CrossOrigin:
       description: "`cross-origin`: the `Origin` header is missing or is not the service's own origin."
       content:
@@ -641,7 +668,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     Unavailable:
-      description: "`custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `internal` (500): a fault in Kynes."
+      description: "`custody-unavailable` (503): OpenBao could not be reached or refused the request. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `internal` (500): a fault in Kynes."
       content:
         application/json:
           schema:
@@ -869,8 +896,29 @@ components:
           uniqueItems: true
           items:
             $ref: "#/components/schemas/GrantName"
-    SubmittedTokenRequest:
-      description: The public acknowledgement returned when an agent submits a token request.
+    SubmittedRequest:
+      description: What an agent submits. It is a token request with its `kind`, and follows the same rules.
+      type: object
+      additionalProperties: false
+      required: [kind, label, subject]
+      properties:
+        kind:
+          description: What the request asks for.
+          enum: [token]
+        label:
+          $ref: "#/components/schemas/TokenRequest/properties/label"
+        subject:
+          $ref: "#/components/schemas/TokenRequest/properties/subject"
+        operator-choice:
+          $ref: "#/components/schemas/TokenRequest/properties/operator-choice"
+        grants:
+          $ref: "#/components/schemas/TokenRequest/properties/grants"
+        directives:
+          $ref: "#/components/schemas/TokenRequest/properties/directives"
+        expires-at:
+          $ref: "#/components/schemas/TokenRequest/properties/expires-at"
+    RequestReceipt:
+      description: What an agent gets back when it submits a request.
       type: object
       additionalProperties: false
       required: [id, status, created-at, review-url]

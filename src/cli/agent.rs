@@ -1,0 +1,191 @@
+//! How the agent commands call the service: with the client's name and
+//! secret, over `https` or to a loopback address only.
+//!
+//! The rules are those of "The client's credentials" in
+//! `docs/specifications/command-line.yml`. Everything that stops a command
+//! with exit code 2 is checked before the secret is read, and the secret is
+//! read before anything is sent.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use clap::Args;
+use reqwest::{StatusCode, Url};
+use serde::Deserialize;
+
+use super::holder::{self, ClientArgs, Stop, usage};
+use crate::config::load_credentials;
+use crate::config::secret::SecretString;
+
+/// How long one request to the service may take.
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The client's configuration and credentials, for a command that calls the
+/// service's agent endpoints.
+#[derive(Debug, Args)]
+pub struct AgentArgs {
+    #[command(flatten)]
+    pub client: ClientArgs,
+    /// Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS.
+    #[arg(long, value_name = "PATH")]
+    pub credentials: Option<PathBuf>,
+}
+
+/// The body of an answer that is an error.
+#[derive(Default, Deserialize)]
+pub(super) struct ServiceError {
+    pub code: Option<String>,
+    pub message: Option<String>,
+    pub field: Option<String>,
+}
+
+/// The service's agent endpoints, and what this client calls them with.
+pub(super) struct AgentService {
+    http: reqwest::Client,
+    base: Url,
+    name: String,
+    secret: SecretString,
+}
+
+impl AgentService {
+    /// Finds the service and this client's credentials for it, and reads the
+    /// secret. Sends nothing.
+    pub async fn open(args: &AgentArgs) -> Result<AgentService, Stop> {
+        let mut inputs = holder::inputs(&args.client)?;
+        inputs.credentials_path = args.credentials.clone();
+        let config = holder::load_config(&inputs)?;
+        if config.offline {
+            return Err(usage("this command calls the service, which offline mode rules out: drop --offline or set offline: false"));
+        }
+        let Some(base) = config.service_url else {
+            return Err(usage("service-url is not set: set it in client.yml, KYNES_SERVICE_URL or --service-url"));
+        };
+        let shown = without_userinfo(&base);
+        let plain = base.scheme() != "https";
+        if plain && !is_loopback(&base) {
+            return Err(usage(format_args!(
+                "the client's secret is not sent to {shown}, because it is neither https nor on a loopback address: set service-url to the \
+                 service's https address"
+            )));
+        }
+        let credentials = load_credentials(&inputs).map_err(|problems| {
+            for problem in &problems.0 {
+                eprintln!("error: {problem}");
+            }
+            usage("the client's credentials are not valid; `kynes config validate --mode client` checks them")
+        })?;
+        let Some(credential) = credentials.for_service(&base) else {
+            return Err(usage(format_args!(
+                "there are no credentials for the service at {shown}: add an entry for that URL to ~/.config/kynes/credentials.yml, with the \
+                 name and secret of a client that the service is configured with"
+            )));
+        };
+        let secret = credential.secret.resolve_client_secret().await.map_err(|error| {
+            usage(format_args!("the secret of the client {} for the service at {shown} cannot be used: {error}", credential.name))
+        })?;
+
+        crate::config::vault::ensure_tls_provider();
+        let mut builder = reqwest::Client::builder()
+            .timeout(TIMEOUT)
+            .user_agent(concat!("kynes/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none());
+        if plain {
+            // Nothing but this machine sees the secret: no proxy, and `localhost` is a loopback address whatever a resolver says.
+            let loopback = [IpAddr::from(Ipv4Addr::LOCALHOST), IpAddr::from(Ipv6Addr::LOCALHOST)].map(|ip| SocketAddr::new(ip, 0));
+            builder = builder.no_proxy().resolve_to_addrs("localhost", &loopback);
+        }
+        let http = builder.build().map_err(|error| {
+            eprintln!("error: cannot build the HTTP client: {}", error.without_url());
+            Stop(3)
+        })?;
+        Ok(AgentService { http, base, name: credential.name.clone(), secret })
+    }
+
+    /// Sends `body` to the agent endpoint at `path`, and returns the status
+    /// and body of an answer that is about the request itself. Refused
+    /// credentials, a server error, a redirect and no answer stop the command.
+    pub async fn post(&self, path: &str, body: String) -> Result<(StatusCode, Vec<u8>), Stop> {
+        // A user name and password in the URL would be sent as credentials of their own, beside the client's.
+        let mut url = without_userinfo(&self.base);
+        let prefix = url.path().trim_end_matches('/').to_owned();
+        url.set_path(&format!("{prefix}/api/agent/{path}"));
+        let shown = url.clone();
+        let unreachable = |what: &str, error: reqwest::Error| {
+            eprintln!("error: {what} {shown}: {}", error.without_url());
+            Stop(3)
+        };
+        let response = self
+            .http
+            .post(url)
+            .basic_auth(&self.name, Some(self.secret.expose()))
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .map_err(|error| unreachable("could not reach the service at", error))?;
+        let status = response.status();
+        if status == StatusCode::UNAUTHORIZED {
+            return Err(usage(format_args!(
+                "the service at {shown} refused the credentials of the client {}: check that the service is configured with that client, and \
+                 that both read the same secret",
+                self.name
+            )));
+        }
+        if status.is_redirection() {
+            eprintln!("error: the service at {shown} answered {status}, and a redirect is not followed: set service-url to where it leads");
+            return Err(Stop(3));
+        }
+        let body = response.bytes().await.map_err(|error| unreachable("could not read the answer from", error))?;
+        if status.is_server_error() {
+            let said = serde_json::from_slice::<ServiceError>(&body).ok().and_then(|error| error.message).unwrap_or_default();
+            eprintln!("error: the service at {shown} answered {status}{}{said}", if said.is_empty() { "" } else { ": " });
+            return Err(Stop(3));
+        }
+        Ok((status, body.to_vec()))
+    }
+}
+
+/// `url` without its user name, password, query and fragment: the service it
+/// names, as a message may show it.
+fn without_userinfo(url: &Url) -> Url {
+    let mut url = url.clone();
+    // Neither setter fails on an http or https URL.
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+    url
+}
+
+/// Whether `url`'s host is a loopback address, or `localhost`.
+fn is_loopback(url: &Url) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    let host = host.strip_prefix('[').and_then(|host| host.strip_suffix(']')).unwrap_or(host);
+    host == "localhost" || host.parse::<IpAddr>().is_ok_and(|address| address.is_loopback())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_loopback_address_and_localhost_are_on_this_machine() {
+        let loopback = |url: &str| is_loopback(&Url::parse(url).unwrap());
+        for here in ["http://127.0.0.1:8080", "http://127.9.9.9", "http://[::1]:8080/kynes", "http://LOCALHOST:8080", "http://2130706433"] {
+            assert!(loopback(here), "{here}");
+        }
+        for elsewhere in [
+            "http://kynes.internal",
+            "http://10.0.0.1",
+            "http://0.0.0.0:8080",
+            "http://[::]",
+            "http://localhost.example.com",
+            "http://127.0.0.1.example.com",
+            "http://127.0.0.1@example.com",
+        ] {
+            assert!(!loopback(elsewhere), "{elsewhere}");
+        }
+    }
+}

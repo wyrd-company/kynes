@@ -148,11 +148,16 @@ fn read_token(source: &TokenSource, env: &HashMap<String, String>) -> Result<Str
     Ok(text.trim().to_owned())
 }
 
-pub(super) fn load_config(args: &ClientArgs) -> Result<ClientConfig, Stop> {
+/// The process's environment with what `args` names.
+pub(super) fn inputs(args: &ClientArgs) -> Result<Inputs, Stop> {
     let mut inputs = Inputs::from_process().map_err(|error| usage(format_args!("cannot read the working directory: {error}")))?;
     inputs.config_path = args.config.clone();
     inputs.flags = args.settings.given.clone();
-    match config::load_client(&inputs) {
+    Ok(inputs)
+}
+
+pub(super) fn load_config(inputs: &Inputs) -> Result<ClientConfig, Stop> {
+    match config::load_client(inputs) {
         Ok((config, _)) => Ok(config),
         Err(problems) => {
             for problem in &problems.0 {
@@ -206,7 +211,7 @@ pub async fn verify(args: VerifyArgs) -> u8 {
 async fn run_verify(args: VerifyArgs) -> Result<u8, Stop> {
     let env = environment();
     let token = read_token(&args.token, &env)?;
-    let config = load_config(&args.client)?;
+    let config = load_config(&inputs(&args.client)?)?;
     let holder = if args.no_holder { None } else { holder(&args.holder, &env) };
     let (keys, lookup) = look_up(&token, &config).await?;
     let context = Context { now: OffsetDateTime::now_utc(), keys: &keys, revoked: lookup.revoked, holder, asked: args.grant };
@@ -245,7 +250,7 @@ pub async fn attenuate(args: AttenuateArgs) -> u8 {
 async fn run_attenuate(args: AttenuateArgs) -> Result<u8, Stop> {
     let env = environment();
     let token = read_token(&args.token, &env)?;
-    let config = load_config(&args.client)?;
+    let config = load_config(&inputs(&args.client)?)?;
     let Some(holder) = holder(&args.holder, &env) else {
         return Err(usage(
             "no holder identity was detected (T3CODE_THREAD_ID, or DAG_NAME and DAG_RUN_ID), so the delegation cannot name who makes it: \

@@ -226,6 +226,44 @@ fn a_cookie_key_that_is_too_short_exits_1_and_says_so() {
 }
 
 #[test]
+fn the_service_accepts_the_agents_of_its_clients_and_no_log_line_holds_a_secret() {
+    const SECRET: &str = "the-workspace-secret-of-at-least-32-characters";
+    const WRONG: &str = "another-secret-that-has-at-least-32-characters";
+    let setup = Setup::new("200 OK");
+    std::fs::write(setup.path("workspace.secret"), format!("{SECRET}\n")).unwrap();
+    let clients = "clients: { workspace: { file: workspace.secret }, broken: { file: missing.secret } }\ncookie-key:";
+    setup.configure(&[("cookie-key:", clients)]);
+    let service = Running::start(&setup);
+    let url = format!("http://{}", service.address);
+    let request = |name: &str, secret: &str| {
+        let credentials = format!("{url}: {{ name: {name}, secret: {{ value: {secret} }} }}\n");
+        std::fs::write(setup.path("credentials.yml"), credentials).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_kynes"))
+            .env_clear()
+            .env("HOME", setup.dir.path())
+            .current_dir(setup.dir.path())
+            .args(["request", "--as", "other:x", "--label", "demo", "--service-url", &url, "--credentials", "credentials.yml"])
+            .output()
+            .unwrap();
+        (output.status.code(), String::from_utf8(output.stderr).unwrap())
+    };
+    let (code, stderr) = request("workspace", SECRET);
+    assert_eq!(code, Some(0), "{stderr}");
+    for (name, secret) in [("workspace", WRONG), ("unknown", SECRET)] {
+        let (code, stderr) = request(name, secret);
+        assert_eq!(code, Some(2), "{name}: {stderr}");
+    }
+    let (code, stderr) = request("broken", SECRET);
+    assert_eq!(code, Some(3), "{stderr}");
+    assert!(stderr.contains("The client's secret could not be read."), "{stderr}");
+    assert!(!stderr.contains("missing.secret"), "{stderr}");
+
+    let log = service.stop_and_read_stderr();
+    assert!(log.contains("error: 503 client-secret-unavailable: the secret of client broken") && log.contains("missing.secret"), "{log}");
+    assert!(!log.contains(SECRET) && !log.contains(WRONG), "{log}");
+}
+
+#[test]
 fn five_xx_responses_redact_internal_paths_while_logging_diagnostics_to_stderr() {
     let setup = Setup::new("200 OK");
     let cookie_key_file = setup.path("cookie.key");

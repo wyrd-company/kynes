@@ -9,9 +9,12 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt;
 use kynes::config::secret::{Secret, SecretSource, SecretString};
 use kynes::server::auth::Sessions;
+use kynes::server::auth::clients::Clients;
 use kynes::server::custody::{BoxFuture, Custody, CustodyError, Memory, SignError};
 use kynes::server::store::{FILE_NAME, Store};
 use kynes::server::{Service, api, router};
@@ -56,6 +59,18 @@ impl Answer {
 #[derive(Clone)]
 struct Session(String);
 
+/// The clients of the services under test, and the secret each has.
+const WORKSPACE: (&str, &str) = ("workspace", "the-workspace-client-secret-at-least-32-characters");
+const OTHER: (&str, &str) = ("other", "the-other-client-secret-of-at-least-32-characters");
+
+fn clients() -> Clients {
+    Clients::new([WORKSPACE, OTHER].map(|(name, secret)| (name.to_owned(), key_secret(secret))).into())
+}
+
+fn basic((name, secret): (&str, &str)) -> String {
+    format!("Basic {}", STANDARD.encode(format!("{name}:{secret}")))
+}
+
 fn key_secret(text: &str) -> Secret {
     Secret { source: SecretSource::Value(SecretString::new(text.to_owned())), dir: Default::default() }
 }
@@ -72,7 +87,9 @@ impl Harness {
         let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap());
         let clock = Arc::new(Mutex::new(datetime!(2026-12-16 08:00 UTC)));
         let read = clock.clone();
-        let service = Arc::new(Service::new(store, custody.clone(), sessions).with_clock(Arc::new(move || *read.lock().unwrap())));
+        let service = Arc::new(
+            Service::new(store, custody.clone(), sessions).with_clients(clients()).with_clock(Arc::new(move || *read.lock().unwrap())),
+        );
         Harness { router: router(service.clone()), service, custody, clock, openapi: OpenApi::load(), state_dir }
     }
 
@@ -109,6 +126,21 @@ impl Harness {
 
     async fn post(&self, uri: &str, session: &Session, body: Value) -> Answer {
         self.call(Method::POST, uri, Some(session), Some(body)).await
+    }
+
+    /// Calls an agent endpoint with an `Authorization` header, as the command line does.
+    async fn agent_call(&self, method: Method, uri: &str, authorization: Option<&str>, body: Option<Value>) -> Answer {
+        let mut request = Request::builder().method(method).uri(uri).header(header::CONTENT_TYPE, "application/json");
+        if let Some(authorization) = authorization {
+            request = request.header(header::AUTHORIZATION, authorization);
+        }
+        let body_text = body.as_ref().map(Value::to_string).unwrap_or_default();
+        self.send(request.body(Body::from(body_text)).unwrap(), body.as_ref()).await
+    }
+
+    /// Submits a request for the token that `proposed` describes, from the client `workspace`.
+    async fn submit(&self, proposed: &Value) -> Answer {
+        self.agent_call(Method::POST, "/api/agent/requests", Some(&basic(WORKSPACE)), Some(submission(proposed))).await
     }
 
     /// Sends any request and checks the exchange against the OpenAPI document.
@@ -174,6 +206,13 @@ fn release_night(expires_at: &str) -> Value {
     })
 }
 
+/// A token request as an agent submits it.
+fn submission(proposed: &Value) -> Value {
+    let mut submission = proposed.clone();
+    submission["kind"] = json!("token");
+    submission
+}
+
 fn public_key(text: &str) -> PublicKey {
     text.parse().unwrap()
 }
@@ -192,7 +231,11 @@ async fn the_service_serves_the_routes_of_the_openapi_document() {
     for endpoint in &served {
         let (method, path) = endpoint.split_once(' ').unwrap();
         let uri = path.replace("{operator}", "alice").replace("{id}", "0123456789abcdef0123456789abcdef");
-        let answer = harness.call(method.parse().unwrap(), &uri, Some(&session), None).await;
+        let answer = if uri.starts_with("/api/agent/") {
+            harness.agent_call(method.parse().unwrap(), &uri, Some(&basic(WORKSPACE)), None).await
+        } else {
+            harness.call(method.parse().unwrap(), &uri, Some(&session), None).await
+        };
         assert_ne!(answer.status, StatusCode::METHOD_NOT_ALLOWED, "{endpoint}");
         assert!(!answer.text.contains("no such endpoint"), "{endpoint}: {}", answer.text);
     }
@@ -204,13 +247,19 @@ async fn an_unknown_path_or_method_is_answered_with_an_error_body() {
     let session = harness.sign_in("alice").await;
     let unknown = harness.get("/api/nothing/here", Some(&session)).await;
     assert_eq!((unknown.status, unknown.code()), (StatusCode::NOT_FOUND, "not-found"));
+    let unknown = harness.agent_call(Method::GET, "/api/agent/nothing/here", Some(&basic(WORKSPACE)), None).await;
+    assert_eq!((unknown.status, unknown.code()), (StatusCode::NOT_FOUND, "not-found"));
     for path in harness.openapi.path_templates() {
         let uri = path.replace("{operator}", "alice").replace("{id}", "x");
         for method in [Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::PATCH] {
             if harness.openapi.endpoints().contains(&format!("{method} {path}")) {
                 continue;
             }
-            let answer = harness.call(method.clone(), &uri, Some(&session), None).await;
+            let answer = if uri.starts_with("/api/agent/") {
+                harness.agent_call(method.clone(), &uri, Some(&basic(WORKSPACE)), None).await
+            } else {
+                harness.call(method.clone(), &uri, Some(&session), None).await
+            };
             assert_eq!((answer.status, answer.code()), (StatusCode::METHOD_NOT_ALLOWED, "method-not-allowed"), "{method} {uri}");
         }
     }
@@ -251,21 +300,13 @@ async fn every_public_endpoint_answers_without_a_session_and_holds_no_private_ke
     let endpoints = harness.openapi.endpoints();
     let public: Vec<&String> =
         endpoints.iter().filter(|endpoint| endpoint.contains("/api/public/") || endpoint.ends_with("/healthz")).collect();
-    assert_eq!(public.len(), 5, "{public:?}");
+    assert_eq!(public.len(), 4, "{public:?}");
     for endpoint in public {
         let (method, path) = endpoint.split_once(' ').unwrap();
         let path = path.replace("{operator}", "alice");
-        let answer = if method == "POST" {
-            let body = release_night("2026-12-17T08:00:00Z");
-            let request = Request::post(&path).header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string())).unwrap();
-            let answer = harness.send(request, Some(&body)).await;
-            assert_eq!(answer.status, StatusCode::CREATED, "{endpoint}: {}", answer.text);
-            answer
-        } else {
-            let answer = harness.get(&path, None).await;
-            assert_eq!(answer.status, StatusCode::OK, "{endpoint}: {}", answer.text);
-            answer
-        };
+        assert_eq!(method, "GET", "no public endpoint takes anything");
+        let answer = harness.get(&path, None).await;
+        assert_eq!(answer.status, StatusCode::OK, "{endpoint}: {}", answer.text);
         let headers = format!("{:?}", answer.headers);
         for secret in &secrets {
             assert!(
@@ -363,6 +404,149 @@ async fn a_changing_request_is_accepted_only_from_the_service_s_origin_with_a_js
     assert_eq!(harness.get("/api/public/operators", None).await.body, json!({ "operators": [] }), "nothing was created");
     let answer = harness.send(request(Some(PUBLIC_URL), Some("application/json")), None).await;
     assert_eq!(answer.status, StatusCode::CREATED);
+}
+
+// Clients' credentials.
+
+#[tokio::test]
+async fn every_agent_endpoint_answers_401_without_a_client_s_credentials_and_stores_nothing() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    let endpoints = harness.openapi.agent_endpoints();
+    let served = api::endpoints().iter().filter(|(_, path)| path.starts_with("/api/agent/")).count();
+    assert_eq!((endpoints.len(), served), (1, 1), "{endpoints:?}");
+
+    let (name, secret) = WORKSPACE;
+    let refused = [
+        None,
+        Some("".to_owned()),
+        Some("Basic".to_owned()),
+        Some("Basic not-base64!".to_owned()),
+        Some(format!("Basic {}", STANDARD.encode(format!("{name}{secret}")))),
+        Some(format!("Bearer {}", STANDARD.encode(format!("{name}:{secret}")))),
+        Some(basic((name, ""))),
+        Some(basic(("", secret))),
+        Some(basic(("unknown", secret))),
+        Some(basic(("Workspace", secret))),
+        Some(basic((name, "a-wrong-secret-that-has-at-least-32-characters"))),
+        Some(basic((name, &secret[..secret.len() - 1]))),
+        Some(basic((name, &format!("{secret} ")))),
+        Some(basic((name, OTHER.1))),
+    ];
+    let mut bodies = BTreeSet::new();
+    // Paths and methods that do not exist are refused in the same way, so the answer says nothing about what does.
+    let unknown = ["GET /api/agent/requests", "DELETE /api/agent/requests", "GET /api/agent/nothing", "POST /api/agent/requests/x/pickup"];
+    for endpoint in endpoints.iter().map(String::as_str).chain(unknown) {
+        let (method, uri) = endpoint.split_once(' ').unwrap();
+        for authorization in &refused {
+            let body = (method == "POST").then(|| submission(&release_night("2026-12-17T08:00:00Z")));
+            let answer = harness.agent_call(method.parse().unwrap(), uri, authorization.as_deref(), body).await;
+            assert_eq!((answer.status, answer.code()), (StatusCode::UNAUTHORIZED, "client-unauthorized"), "{endpoint} {authorization:?}");
+            assert!(answer.headers[header::WWW_AUTHENTICATE].to_str().unwrap().starts_with("Basic "), "{:?}", answer.headers);
+            bodies.insert(answer.text);
+        }
+        // A session is no credential, even from the service's own origin.
+        let answer = harness.call(method.parse().unwrap(), uri, Some(&alice), None).await;
+        assert_eq!((answer.status, answer.code()), (StatusCode::UNAUTHORIZED, "client-unauthorized"), "{endpoint} with a session");
+        bodies.insert(answer.text);
+    }
+    assert_eq!(bodies.len(), 1, "every refusal reads the same: {bodies:?}");
+
+    // The credentials are checked before anything else about the request.
+    let oversized = Request::post("/api/agent/requests").header(header::CONTENT_TYPE, "text/plain").body(Body::from(vec![b' '; 70_000]));
+    assert_eq!(harness.send(oversized.unwrap(), None).await.code(), "client-unauthorized");
+
+    assert_eq!(harness.get("/api/requests?state=all", Some(&alice)).await.body, json!({ "requests": [] }), "nothing was stored");
+    let accepted = harness.submit(&release_night("2026-12-17T08:00:00Z")).await;
+    assert_eq!(accepted.status, StatusCode::CREATED, "{}", accepted.text);
+}
+
+#[tokio::test]
+async fn a_service_with_no_clients_accepts_no_agent() {
+    let state_dir = tempfile::tempdir().unwrap();
+    let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap());
+    let app = router(Arc::new(Service::new(Store::open(state_dir.path()).unwrap(), Arc::new(Memory::new()), sessions)));
+    let request = Request::post("/api/agent/requests").header(header::AUTHORIZATION, basic(WORKSPACE)).body(Body::empty()).unwrap();
+    assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn no_credentials_of_a_client_open_a_session_endpoint() {
+    let harness = Harness::new();
+    for endpoint in harness.openapi.session_endpoints() {
+        let (method, path) = endpoint.split_once(' ').unwrap();
+        let request = Request::builder()
+            .method(method)
+            .uri(path.replace("{id}", "x"))
+            .header(header::AUTHORIZATION, basic(WORKSPACE))
+            .header(header::ORIGIN, PUBLIC_URL)
+            .header(header::CONTENT_TYPE, "application/json");
+        let answer = harness.send(request.body(Body::empty()).unwrap(), None).await;
+        assert_eq!((answer.status, answer.code()), (StatusCode::UNAUTHORIZED, "signed-out"), "{endpoint}");
+    }
+}
+
+#[tokio::test]
+async fn a_client_s_secret_is_read_for_each_request_and_one_that_cannot_be_read_is_answered_503() {
+    let secrets = tempfile::tempdir().unwrap();
+    let path = |name: &str| secrets.path().join(name);
+    let file = |name: &str| (name.to_owned(), Secret { source: SecretSource::File(path(name)), dir: Default::default() });
+    let mut harness = Harness::new();
+    let state_dir = tempfile::tempdir().unwrap();
+    let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap());
+    let service = Service::new(Store::open(state_dir.path()).unwrap(), Arc::new(Memory::new()), sessions)
+        .with_clients(Clients::new([file("workspace"), file("other")].into()));
+    harness.router = router(Arc::new(service));
+    std::fs::write(path("workspace"), format!("{}\n", WORKSPACE.1)).unwrap();
+    std::fs::write(path("other"), OTHER.1).unwrap();
+    let proposed = json!({ "kind": "token", "label": "x", "subject": { "kind": "other", "id": "x" } });
+    let submit = |client| {
+        let authorization = basic(client);
+        let (harness, proposed) = (&harness, proposed.clone());
+        async move { harness.agent_call(Method::POST, "/api/agent/requests", Some(&authorization), Some(proposed)).await }
+    };
+    assert_eq!(submit(WORKSPACE).await.status, StatusCode::CREATED);
+
+    // A new secret works at once, the old one no longer does, and the other client is not affected.
+    let renewed = ("workspace", "the-renewed-client-secret-of-at-least-32-characters");
+    std::fs::write(path("workspace"), renewed.1).unwrap();
+    assert_eq!(submit(WORKSPACE).await.code(), "client-unauthorized");
+    assert_eq!(submit(renewed).await.status, StatusCode::CREATED);
+    assert_eq!(submit(OTHER).await.status, StatusCode::CREATED);
+
+    // One that is too short, or gone, accepts nothing and says so without saying where it is kept.
+    std::fs::write(path("workspace"), "short").unwrap();
+    let short = submit(("workspace", "short")).await;
+    std::fs::remove_file(path("workspace")).unwrap();
+    let gone = submit(renewed).await;
+    for answer in [short, gone] {
+        assert_eq!((answer.status, answer.code()), (StatusCode::SERVICE_UNAVAILABLE, "client-secret-unavailable"), "{}", answer.text);
+        assert!(!answer.text.contains(&*secrets.path().to_string_lossy()), "{}", answer.text);
+    }
+    assert_eq!(submit(OTHER).await.status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn each_request_has_the_name_of_its_client_and_no_stored_record_has_a_secret() {
+    let harness = Harness::new();
+    let alice = harness.operator_with_keypair("alice").await;
+    let proposed = release_night("2026-12-17T08:00:00Z");
+    let mut ids = Vec::new();
+    for client in [WORKSPACE, OTHER] {
+        let answer = harness.agent_call(Method::POST, "/api/agent/requests", Some(&basic(client)), Some(submission(&proposed))).await;
+        assert_eq!(answer.status, StatusCode::CREATED, "{}", answer.text);
+        ids.push((answer.body["id"].as_str().unwrap().to_owned(), client.0));
+    }
+    for (id, client) in &ids {
+        assert_eq!(harness.get(&format!("/api/requests/{id}"), Some(&alice)).await.body["client"], *client);
+    }
+    let denied = harness.call(Method::POST, &format!("/api/requests/{}/deny", ids[1].0), Some(&alice), None).await;
+    assert_eq!(denied.body["client"], "other");
+    let rows = harness.database_text();
+    assert!(rows.contains("workspace"), "the database holds the name, so the search reads it");
+    for (_, secret) in [WORKSPACE, OTHER] {
+        assert!(!rows.contains(secret) && !rows.contains(&STANDARD.encode(secret)), "{rows}");
+    }
 }
 
 // The keypair.
@@ -640,8 +824,11 @@ async fn health_and_5xx_errors_check_dependencies_and_redact_internal_paths() {
     let clock = Arc::new(Mutex::new(datetime!(2026-12-16 08:00 UTC)));
     let read = clock.clone();
     let openbao_addr = "http://10.20.30.40:8200";
-    let service =
-        Arc::new(Service::new(store, Arc::new(FailingCustody(openbao_addr)), sessions).with_clock(Arc::new(move || *read.lock().unwrap())));
+    let service = Arc::new(
+        Service::new(store, Arc::new(FailingCustody(openbao_addr)), sessions)
+            .with_clients(clients())
+            .with_clock(Arc::new(move || *read.lock().unwrap())),
+    );
     let harness =
         Harness { router: router(service.clone()), service, custody: Arc::new(Memory::new()), clock, openapi: OpenApi::load(), state_dir };
 
@@ -726,29 +913,27 @@ async fn requests_stored_by_0_1_4_can_be_listed_approved_and_denied_after_the_up
 // Requests.
 
 #[tokio::test]
-async fn token_request_submission_review_edit_approval_and_verification() {
+async fn a_token_request_is_submitted_reviewed_edited_approved_and_verified() {
     let harness = Harness::new();
     let alice = harness.operator_with_keypair("alice").await;
     let bob = harness.operator_with_keypair("bob").await;
 
-    // An agent submits a token request without a session or Origin header.
+    // An agent submits a token request with its client's credentials.
     let proposed = release_night("2026-12-17T08:00:00Z");
-    let submit = Request::post("/api/public/token-requests")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(proposed.to_string()))
-        .unwrap();
-    let submitted = harness.send(submit, Some(&proposed)).await;
+    let submitted = harness.submit(&proposed).await;
     assert_eq!(submitted.status, StatusCode::CREATED, "{}", submitted.text);
     let id = submitted.body["id"].as_str().unwrap().to_owned();
     assert_eq!(submitted.body["status"], "pending");
     assert_eq!(submitted.body["review-url"], format!("{PUBLIC_URL}/requests/{id}"));
-    assert!(!submitted.text.contains("Kynes release night"), "public response must not echo label");
+    assert!(!submitted.text.contains("Kynes release night"), "the answer holds nothing of the content");
 
     // Both operators see the pending request.
     let pending = harness.get("/api/requests", Some(&alice)).await;
     assert_eq!(pending.status, StatusCode::OK);
     assert_eq!(pending.body["requests"].as_array().unwrap().len(), 1);
-    assert_eq!(pending.body["requests"][0]["id"], id);
+    let entry = &pending.body["requests"][0];
+    assert_eq!((&entry["id"], &entry["kind"], &entry["client"]), (&json!(id), &json!("token"), &json!("workspace")));
+    assert_eq!(entry["requested"].get("kind"), None, "the kind is not part of the content");
     assert_eq!(harness.get("/api/requests", Some(&bob)).await.body["requests"].as_array().unwrap().len(), 1);
 
     // Operator alice edits the request before approving and signing it.
@@ -765,6 +950,7 @@ async fn token_request_submission_review_edit_approval_and_verification() {
     assert_eq!(approved.status, StatusCode::CREATED, "{}", approved.text);
     assert_eq!(approved.body["request"]["status"], "approved");
     assert_eq!(approved.body["request"]["decided-by"], "alice");
+    assert_eq!(approved.body["request"]["client"], "workspace");
     assert_eq!(approved.body["request"]["requested"]["label"], "Kynes release night");
     assert_eq!(approved.body["request"]["approved"]["label"], "Kynes release night (narrowed)");
     let token_id = approved.body["token"]["id"].as_str().unwrap().to_owned();
@@ -803,18 +989,14 @@ async fn token_request_submission_review_edit_approval_and_verification() {
 }
 
 #[tokio::test]
-async fn token_request_denial_and_repeat_decisions_refuse_duplicates() {
+async fn a_denied_request_and_repeat_decisions_refuse_duplicates() {
     let harness = Harness::new();
     // An operator without a keypair can still deny a pending request.
     let alice = harness.sign_in("alice").await;
     let bob = harness.operator_with_keypair("bob").await;
 
     let proposed = release_night("2026-12-17T08:00:00Z");
-    let submit = Request::post("/api/public/token-requests")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(proposed.to_string()))
-        .unwrap();
-    let submitted = harness.send(submit, Some(&proposed)).await;
+    let submitted = harness.submit(&proposed).await;
     let id = submitted.body["id"].as_str().unwrap().to_owned();
 
     // Approving without a keypair returns 409 no-keypair and keeps the request pending.
@@ -862,25 +1044,23 @@ impl Custody for DelayedCountingCustody {
 }
 
 #[tokio::test]
-async fn concurrent_token_request_decisions_issue_at_most_one_token() {
+async fn concurrent_decisions_issue_at_most_one_token() {
     let state_dir = tempfile::tempdir().unwrap();
     let store = Store::open(state_dir.path()).unwrap();
     let custody = Arc::new(DelayedCountingCustody { inner: Memory::new(), sign_calls: AtomicUsize::new(0) });
     let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap());
     let clock = Arc::new(Mutex::new(datetime!(2026-12-16 08:00 UTC)));
     let read = clock.clone();
-    let service = Arc::new(Service::new(store, custody.clone(), sessions).with_clock(Arc::new(move || *read.lock().unwrap())));
+    let service = Arc::new(
+        Service::new(store, custody.clone(), sessions).with_clients(clients()).with_clock(Arc::new(move || *read.lock().unwrap())),
+    );
     let harness =
         Harness { router: router(service.clone()), service, custody: Arc::new(Memory::new()), clock, openapi: OpenApi::load(), state_dir };
 
     let alice = harness.operator_with_keypair("alice").await;
     let bob = harness.operator_with_keypair("bob").await;
     let proposed = release_night("2026-12-17T08:00:00Z");
-    let submit = Request::post("/api/public/token-requests")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(proposed.to_string()))
-        .unwrap();
-    let id = harness.send(submit, Some(&proposed)).await.body["id"].as_str().unwrap().to_owned();
+    let id = harness.submit(&proposed).await.body["id"].as_str().unwrap().to_owned();
 
     // Race two concurrent approvals and a concurrent denial against the same pending request.
     let approve_url = format!("/api/requests/{id}/approve");
@@ -904,53 +1084,71 @@ async fn concurrent_token_request_decisions_issue_at_most_one_token() {
 }
 
 #[tokio::test]
-async fn public_token_request_submission_requires_json_and_validates_fields() {
+async fn a_submission_needs_json_and_its_fields_are_validated() {
     let harness = Harness::new();
-    let not_json = Request::post("/api/public/token-requests").header(header::CONTENT_TYPE, "text/plain").body(Body::from("{}")).unwrap();
-    let answer = harness.send(not_json, None).await;
+    let alice = harness.sign_in("alice").await;
+    let credentials = basic(WORKSPACE);
+    let send = |content_type: &'static str, body: Vec<u8>| {
+        let request = Request::post("/api/agent/requests").header(header::AUTHORIZATION, &credentials);
+        harness.send(request.header(header::CONTENT_TYPE, content_type).body(Body::from(body)).unwrap(), None)
+    };
+    let answer = send("text/plain", b"{}".to_vec()).await;
     assert_eq!((answer.status, answer.code()), (StatusCode::UNSUPPORTED_MEDIA_TYPE, "not-json"));
-
-    let bad = json!({
-        "label": "Bad grant",
-        "subject": { "kind": "other", "id": "x" },
-        "grants": [{ "name": "operator", "value": "alice", "delegable": false }]
-    });
-    let invalid = Request::post("/api/public/token-requests")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(bad.to_string()))
-        .unwrap();
-    let answer = harness.send(invalid, Some(&bad)).await;
-    assert_eq!((answer.status, answer.code()), (StatusCode::UNPROCESSABLE_ENTITY, "invalid-request"));
-    assert_eq!(answer.body["field"], "grants[0]");
-
+    for body in ["", "{", "{} {}"] {
+        let answer = send("application/json", body.as_bytes().to_vec()).await;
+        assert!([StatusCode::BAD_REQUEST, StatusCode::UNPROCESSABLE_ENTITY].contains(&answer.status), "{body:?}: {}", answer.text);
+    }
     // Bodies above 64 KiB and beyond Axum's 2 MiB default both return documented JSON 400 bad-request.
     for size in [65_537_usize, 2_097_153_usize] {
-        let oversized = Request::post("/api/public/token-requests")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(vec![b' '; size]))
-            .unwrap();
-        let answer = harness.send(oversized, None).await;
+        let answer = send("application/json", vec![b' '; size]).await;
         assert_eq!((answer.status, answer.code()), (StatusCode::BAD_REQUEST, "bad-request"), "size {size}: {}", answer.text);
     }
+
+    let proposed = json!({ "kind": "token", "label": "Fine", "subject": { "kind": "other", "id": "x" } });
+    let with = |field: &str, value: Value| {
+        let mut body = proposed.clone();
+        body[field] = value;
+        body
+    };
+    let mut without_kind = proposed.clone();
+    without_kind.as_object_mut().unwrap().remove("kind");
+    for (body, field) in [
+        // A kind that is not built yet is refused, as one that does not exist is.
+        (without_kind, "kind"),
+        (with("kind", json!("voucher")), "kind"),
+        (with("kind", json!("template")), "kind"),
+        (with("kind", json!("grant")), "kind"),
+        // A field of another kind, or of none.
+        (with("requested-by", json!({ "kind": "other", "id": "x" })), "requested-by"),
+        (with("voucher", json!("kynes-voucher.x")), "voucher"),
+        (with("client", json!("other")), "client"),
+        (with("grants", json!([{ "name": "operator", "value": "alice", "delegable": false }])), "grants[0]"),
+        (with("grants", json!(vec![json!({ "name": "merge", "value": "x", "delegable": false }); 101])), "grants"),
+        (with("directives", json!(vec!["x"; 101])), "directives"),
+        (with("subject", json!({ "kind": "person", "id": "x" })), "subject.kind"),
+    ] {
+        let answer = harness.agent_call(Method::POST, "/api/agent/requests", Some(&credentials), Some(body.clone())).await;
+        let refused = (answer.status, answer.code(), answer.body["field"].as_str());
+        assert_eq!(refused, (StatusCode::UNPROCESSABLE_ENTITY, "invalid-request", Some(field)), "{body}: {}", answer.text);
+    }
+    assert_eq!(harness.get("/api/requests", Some(&alice)).await.body, json!({ "requests": [] }), "nothing was stored");
 }
 
 #[tokio::test]
-async fn public_review_url_never_exposes_credentials_from_public_url() {
+async fn the_review_url_never_exposes_credentials_from_public_url() {
     let state_dir = tempfile::tempdir().unwrap();
     let store = Store::open(state_dir.path()).unwrap();
     let custody = Arc::new(Memory::new());
     let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse("https://fixture:fake-password@kynes.example.com/").unwrap());
     let clock = Arc::new(Mutex::new(datetime!(2026-12-16 08:00 UTC)));
     let read = clock.clone();
-    let service = Arc::new(Service::new(store, custody.clone(), sessions).with_clock(Arc::new(move || *read.lock().unwrap())));
+    let service = Arc::new(
+        Service::new(store, custody.clone(), sessions).with_clients(clients()).with_clock(Arc::new(move || *read.lock().unwrap())),
+    );
     let harness = Harness { router: router(service.clone()), service, custody, clock, openapi: OpenApi::load(), state_dir };
 
     let proposed = release_night("2026-12-17T08:00:00Z");
-    let submit = Request::post("/api/public/token-requests")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(proposed.to_string()))
-        .unwrap();
-    let submitted = harness.send(submit, Some(&proposed)).await;
+    let submitted = harness.submit(&proposed).await;
     assert_eq!(submitted.status, StatusCode::CREATED, "{}", submitted.text);
     let review_url = submitted.body["review-url"].as_str().unwrap();
     assert!(review_url.starts_with("https://kynes.example.com/requests/"), "{review_url}");
@@ -964,13 +1162,7 @@ async fn non_decider_cannot_distinguish_approved_from_denied_in_conflict_respons
     let bob = harness.operator_with_keypair("bob").await;
     let proposed = release_night("2026-12-17T08:00:00Z");
 
-    let submit_one = || async {
-        let req = Request::post("/api/public/token-requests")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(proposed.to_string()))
-            .unwrap();
-        harness.send(req, Some(&proposed)).await.body["id"].as_str().unwrap().to_owned()
-    };
+    let submit_one = || async { harness.submit(&proposed).await.body["id"].as_str().unwrap().to_owned() };
     let approved_id = submit_one().await;
     let denied_id = submit_one().await;
 
@@ -1023,17 +1215,15 @@ async fn failure_before_signing_allows_retry_and_failure_after_signing_never_re_
     let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap());
     let clock = Arc::new(Mutex::new(datetime!(2026-12-16 08:00 UTC)));
     let read = clock.clone();
-    let service = Arc::new(Service::new(store, custody.clone(), sessions).with_clock(Arc::new(move || *read.lock().unwrap())));
+    let service = Arc::new(
+        Service::new(store, custody.clone(), sessions).with_clients(clients()).with_clock(Arc::new(move || *read.lock().unwrap())),
+    );
     let harness =
         Harness { router: router(service.clone()), service, custody: Arc::new(Memory::new()), clock, openapi: OpenApi::load(), state_dir };
 
     let alice = harness.operator_with_keypair("alice").await;
     let proposed = release_night("2026-12-17T08:00:00Z");
-    let submit = Request::post("/api/public/token-requests")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(proposed.to_string()))
-        .unwrap();
-    let id1 = harness.send(submit, Some(&proposed)).await.body["id"].as_str().unwrap().to_owned();
+    let id1 = harness.submit(&proposed).await.body["id"].as_str().unwrap().to_owned();
 
     let failed = harness.post(&format!("/api/requests/{id1}/approve"), &alice, proposed.clone()).await;
     assert_eq!((failed.status, failed.code()), (StatusCode::SERVICE_UNAVAILABLE, "custody-unavailable"));
@@ -1045,11 +1235,7 @@ async fn failure_before_signing_allows_retry_and_failure_after_signing_never_re_
 
     // Stage 2: signing succeeds, then SQLite token insert fails once -> request is NOT reopened to pending,
     // and retry persists the already-signed token without invoking custody.sign again.
-    let submit2 = Request::post("/api/public/token-requests")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(proposed.to_string()))
-        .unwrap();
-    let id2 = harness.send(submit2, Some(&proposed)).await.body["id"].as_str().unwrap().to_owned();
+    let id2 = harness.submit(&proposed).await.body["id"].as_str().unwrap().to_owned();
     let calls_before = custody.sign_calls.load(Ordering::SeqCst);
 
     let db_path = harness.state_dir.path().join(FILE_NAME);
@@ -1090,11 +1276,7 @@ async fn failure_before_signing_allows_retry_and_failure_after_signing_never_re_
 
     // Stage 3: post-sign storage failure followed by a full service restart keeps the uncertain/signed claim closed
     // so retrying after restart returns 409 and never invokes custody.sign a second time.
-    let submit3 = Request::post("/api/public/token-requests")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(proposed.to_string()))
-        .unwrap();
-    let id3 = harness.send(submit3, Some(&proposed)).await.body["id"].as_str().unwrap().to_owned();
+    let id3 = harness.submit(&proposed).await.body["id"].as_str().unwrap().to_owned();
     let calls_before_restart = custody.sign_calls.load(Ordering::SeqCst);
     {
         let conn = rusqlite::Connection::open(&db_path).unwrap();
@@ -1118,6 +1300,7 @@ async fn failure_before_signing_allows_retry_and_failure_after_signing_never_re_
     let read2 = clock2.clone();
     let service2 = Arc::new(
         Service::new(reopened_store, custody.clone(), Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap()))
+            .with_clients(clients())
             .with_clock(Arc::new(move || *read2.lock().unwrap())),
     );
     let restarted = Harness {
@@ -1181,7 +1364,9 @@ async fn client_disconnect_during_signing_completes_without_stranding_request() 
     let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap());
     let clock = Arc::new(Mutex::new(datetime!(2026-12-16 08:00 UTC)));
     let read = clock.clone();
-    let service = Arc::new(Service::new(store, custody.clone(), sessions).with_clock(Arc::new(move || *read.lock().unwrap())));
+    let service = Arc::new(
+        Service::new(store, custody.clone(), sessions).with_clients(clients()).with_clock(Arc::new(move || *read.lock().unwrap())),
+    );
     let app = router(service.clone());
     let harness = Harness {
         router: app.clone(),
@@ -1194,11 +1379,7 @@ async fn client_disconnect_during_signing_completes_without_stranding_request() 
 
     let alice = harness.operator_with_keypair("alice").await;
     let proposed = release_night("2026-12-17T08:00:00Z");
-    let submit = Request::post("/api/public/token-requests")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(proposed.to_string()))
-        .unwrap();
-    let id = harness.send(submit, Some(&proposed)).await.body["id"].as_str().unwrap().to_owned();
+    let id = harness.submit(&proposed).await.body["id"].as_str().unwrap().to_owned();
 
     // Serve over real TCP, send the approve request, wait until signing begins, then drop the TCP socket while signing is paused.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
