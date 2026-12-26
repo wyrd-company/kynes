@@ -720,12 +720,20 @@ fn a_command_killed_after_the_service_stored_the_request_is_resumed_from_the_id_
     agent.run(&["collect", &id], 0);
     assert_eq!(world.gate.submissions().len(), 2, "it is not sent again once it is known to be stored");
 
+    // One that was killed while it waited for the decision is collected as if it had not been.
+    let mut waiting = agent.start(&with(REQUEST, &["--wait"]));
+    waiting.await_line("An operator reviews it at");
+    let id = waiting.kill();
+    assert_eq!(agent.files(&id), SENT);
+    assert_eq!(world.approve(&id).0, 201);
+    agent.run(&["collect", &id], 0);
+
     // One that was killed before its request arrived anywhere is stored by the command that resumes.
     world.gate.then([At::HoldRequest]);
     let running = agent.start(REQUEST);
     world.gate.await_arrival("/requests");
     let id = running.kill();
-    assert_eq!(world.requests().len(), 1);
+    assert_eq!(world.requests().len(), 2);
     agent.run(&["collect", &id], 5);
     assert_eq!(world.requests()[&id], "pending");
 }
