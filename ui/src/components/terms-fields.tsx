@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ListPlusIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { type FocusEvent, type ReactNode, useId, useRef, useState } from "react";
 import { Field, FieldError } from "@/components/field";
+import { SourceMark } from "@/components/source-mark";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -11,7 +12,15 @@ import { Textarea } from "@/components/ui/textarea";
 import { VisibleText } from "@/components/visible-text";
 import { grantNamesQuery } from "@/lib/queries";
 import { DURATIONS, formatDuration } from "@/lib/time";
-import { type Errors, emptyDirective, emptyGrant, type Row, rowField, type TermsForm } from "@/lib/token-form";
+import {
+  type Errors,
+  emptyDirective,
+  emptyGrant,
+  type Row,
+  rowField,
+  type TermSource,
+  type TermsForm,
+} from "@/lib/token-form";
 import { hasHidden } from "@/lib/visible";
 
 // The fields of a token's terms, which the token editor and the template editor share.
@@ -84,6 +93,7 @@ export function OperatorChoice({
   update,
   error,
   register,
+  source,
 }: {
   /** Whose handle the grant holds, in words when it is not known yet. */
   operator: string;
@@ -91,11 +101,14 @@ export function OperatorChoice({
   update: (change: Partial<TermsForm>) => void;
   error?: string;
   register: Register;
+  source?: TermSource;
 }) {
   const id = useId();
   return (
     <fieldset className="mb-6 rounded-md border p-4">
-      <legend className="px-1 text-sm font-medium">Operator choice</legend>
+      <legend className="px-1 text-sm font-medium">
+        Operator choice <SourceMark source={source} />
+      </legend>
       <div className="flex flex-wrap items-center gap-x-8 gap-y-3">
         <div className="flex items-center gap-2">
           <Checkbox
@@ -159,7 +172,19 @@ export function TermsRows({
   let directiveNumber = 0;
 
   function updateRow(key: string, change: Partial<Row>) {
-    setRows((old) => old.map((row) => (row.key === key ? ({ ...row, ...change } as Row) : row)));
+    setRows((old) =>
+      old.map((row) => {
+        if (row.key !== key) return row;
+        const updated = { ...row, ...change } as Row;
+        if (row.source) {
+          updated.source = { ...row.source };
+          for (const field of ["name", "value", "delegable", "text"] as const) {
+            if (field in change) delete updated.source[field];
+          }
+        }
+        return updated;
+      }),
+    );
     changing(rowField(key, "name"), rowField(key, "value"), rowField(key, "text"));
   }
 
@@ -192,18 +217,16 @@ export function TermsRows({
                   Remove
                 </Button>
                 <div className="clear-both" />
-                {row.source && (
-                  <p className="text-muted-foreground mb-3 text-sm">
-                    {row.source === "value"
-                      ? "Value from agent. Name and delegability from template."
-                      : row.source === "agent"
-                        ? "From agent"
-                        : "From template"}
-                  </p>
-                )}
                 {row.type === "grant" ? (
                   <div className="grid items-start gap-4 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto]">
-                    <Field label="Name" error={errors[rowField(row.key, "name")]}>
+                    <Field
+                      label={
+                        <>
+                          Name <SourceMark source={row.source?.name} />
+                        </>
+                      }
+                      error={errors[rowField(row.key, "name")]}
+                    >
                       {(control) => (
                         <Input
                           {...control}
@@ -220,7 +243,11 @@ export function TermsRows({
                       )}
                     </Field>
                     <Field
-                      label="Value"
+                      label={
+                        <>
+                          Value{!blanks && row.leftBlank && " (required)"} <SourceMark source={row.source?.value} />
+                        </>
+                      }
                       error={errors[rowField(row.key, "value")]}
                       hint={
                         row.value
@@ -245,10 +272,21 @@ export function TermsRows({
                         />
                       )}
                     </Field>
-                    <DelegableBox checked={row.delegable} onChange={(delegable) => updateRow(row.key, { delegable })} />
+                    <DelegableBox
+                      checked={row.delegable}
+                      onChange={(delegable) => updateRow(row.key, { delegable })}
+                      source={row.source?.delegable}
+                    />
                   </div>
                 ) : (
-                  <Field label="Text" error={errors[rowField(row.key, "text")]}>
+                  <Field
+                    label={
+                      <>
+                        Text <SourceMark source={row.source?.text} />
+                      </>
+                    }
+                    error={errors[rowField(row.key, "text")]}
+                  >
                     {(control) => (
                       <Textarea
                         {...control}
@@ -283,13 +321,21 @@ export function TermsRows({
   );
 }
 
-function DelegableBox({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
+function DelegableBox({
+  checked,
+  onChange,
+  source,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  source?: TermSource;
+}) {
   const id = useId();
   return (
     <div className="flex h-10 items-center gap-2 sm:mt-6">
       <Checkbox id={id} className="size-5" checked={checked} onCheckedChange={(value) => onChange(value === true)} />
       <Label htmlFor={id} className="text-base font-normal">
-        Delegable
+        Delegable <SourceMark source={source} />
       </Label>
     </div>
   );
@@ -307,7 +353,7 @@ export function DurationChoice<Other extends string>({
   hint,
   children,
 }: {
-  legend: string;
+  legend: ReactNode;
   value: number | Other | null;
   /** A duration on offer besides the usual ones. */
   other?: number;

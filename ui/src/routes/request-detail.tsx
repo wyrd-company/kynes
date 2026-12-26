@@ -166,7 +166,6 @@ export function RequestDetailView({ id }: { id: string }) {
           <TokenEditor
             key={query.data.id}
             initialForm={initialForm}
-            requestTemplate={query.data.requested.template}
             draft={asTemplate.draft}
             onSaveAsTemplate={asTemplate.onSaveAsTemplate}
             intro={
@@ -184,7 +183,6 @@ export function RequestDetailView({ id }: { id: string }) {
                 {query.data.requested.template && (
                   <>
                     <RequestSource template={query.data.requested.template} />
-                    <p className="mt-2">Source labels describe the request as submitted.</p>
                     {query.data.requested.template.owner && (
                       <p className="mt-2">
                         If you approve, the agent can collect the token and read the terms you signed, including any
@@ -412,6 +410,7 @@ function DecidedRequest({
         )}
 
         <Section title="Original request">
+          {entry.requested.template && <RequestSource template={entry.requested.template} />}
           <PreviewSummary request={entry.requested} operator={decidedBy} />
         </Section>
       </div>
@@ -421,7 +420,7 @@ function DecidedRequest({
 
 function RequestSource({ template }: { template: RequestTemplate }) {
   return (
-    <p className="my-2">
+    <p className="my-2 wrap-anywhere">
       Started from <VisibleText text={template.name} className="font-mono" />, revision {template.revision}.
     </p>
   );

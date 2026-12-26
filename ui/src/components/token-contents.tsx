@@ -1,3 +1,4 @@
+import { SourceMark } from "@/components/source-mark";
 import { VisibleText } from "@/components/visible-text";
 import type { OperatorChoice, TermsGrant } from "@/lib/api";
 import type { Stretch } from "@/lib/visible";
@@ -8,12 +9,14 @@ export function GrantList({
   choice,
   grants,
   exact,
+  supplied,
 }: {
   operator: string;
   choice: OperatorChoice | null;
   grants: TermsGrant[];
   /** The values that are beside one that can look the same, and where they differ. */
   exact?: Map<string, Stretch>;
+  supplied?: ReadonlySet<string>;
 }) {
   const rows = [...(choice ? [{ name: "operator", value: operator, delegable: choice.delegable }] : []), ...grants];
   if (rows.length === 0) return <p className="text-muted-foreground text-sm">No grants</p>;
@@ -34,13 +37,26 @@ export function GrantList({
           <span className={grant.delegable ? "text-success text-sm font-medium" : "text-muted-foreground text-sm"}>
             {grant.delegable ? "delegable" : "not delegable"}
           </span>
+          {supplied?.has(choice && index === 0 ? "operator-choice" : `grants[${index - Number(Boolean(choice))}]`) ? (
+            <SourceMark source="agent" />
+          ) : supplied?.has(`grants[${index - Number(Boolean(choice))}].value`) ? (
+            <SourceMark source="agent" label="Value from agent" />
+          ) : null}
         </li>
       ))}
     </ul>
   );
 }
 
-export function DirectiveList({ directives, exact }: { directives: string[]; exact?: Map<string, Stretch> }) {
+export function DirectiveList({
+  directives,
+  exact,
+  supplied,
+}: {
+  directives: string[];
+  exact?: Map<string, Stretch>;
+  supplied?: ReadonlySet<string>;
+}) {
   if (directives.length === 0) return null;
   return (
     <ul className="flex list-disc flex-col gap-1 pl-5 text-sm">
@@ -48,6 +64,7 @@ export function DirectiveList({ directives, exact }: { directives: string[]; exa
         // biome-ignore lint/suspicious/noArrayIndexKey: a token's directives never reorder, and two may be the same.
         <li key={index}>
           <VisibleText text={directive} multiline exact={exact?.get(directive)} />
+          {supplied?.has(`directives[${index}]`) && <SourceMark source="agent" />}
         </li>
       ))}
     </ul>
