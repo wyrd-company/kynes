@@ -1787,16 +1787,6 @@ async fn a_token_revoked_while_a_waited_pickup_checks_the_credentials_again_is_n
     assert_eq!(collected.body, json!({ "status": "revoked" }), "{}", collected.text);
 }
 
-#[test]
-fn the_command_line_takes_only_the_documented_refusals_for_refusals() {
-    use kynes::cli::pickup::{PICKUP_REFUSALS, SUBMISSION_REFUSALS};
-    let openapi = OpenApi::load();
-    for (path, known) in [("/api/agent/requests", SUBMISSION_REFUSALS), ("/api/agent/requests/{id}/pickup", PICKUP_REFUSALS)] {
-        let known: BTreeSet<(u16, String)> = known.iter().map(|(status, code)| (*status, code.to_string())).collect();
-        assert_eq!(openapi.refusals("post", path), known, "{path}");
-    }
-}
-
 // Signing, step by step.
 
 #[tokio::test]

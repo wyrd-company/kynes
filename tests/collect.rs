@@ -2,6 +2,8 @@
 //!
 //! Each test covers ways these commands can end: the exit code, what is left in the state directory and what the database holds.
 
+mod support;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -21,6 +23,7 @@ use kynes::server::{Service, router};
 use kynes::token::{PublicKey, Token, TokenRequest};
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
+use support::OpenApi;
 use tempfile::TempDir;
 use time::OffsetDateTime;
 use tokio::runtime::Runtime;
@@ -1328,6 +1331,127 @@ fn a_service_that_does_not_hold_the_request_ends_the_command_and_keeps_its_direc
     world.start();
     assert_eq!(world.approve(&id).0, 201);
     agent.run(&["collect", &id], 0);
+}
+
+// What an endpoint can answer, and what the command makes of anything else.
+
+/// Every way to spoil one field of an answer, and one that it does not have.
+fn spoiled(good: &Value) -> Vec<Value> {
+    // Every status that a request, a token or a voucher has anywhere.
+    let statuses =
+        ["pending", "issuing", "approved", "denied", "interrupted", "expired", "revoked", "cancelled", "live", "used-up", "Denied"];
+    let mut answers = Vec::new();
+    let mut with = |field: &str, value: Option<Value>| {
+        let mut answer = good.clone();
+        match value {
+            Some(value) => answer[field] = value,
+            None => drop(answer.as_object_mut().unwrap().remove(field)),
+        }
+        answers.push(answer);
+    };
+    for field in good.as_object().unwrap().keys() {
+        with(field, None);
+        for value in [Value::Null, json!(5), json!(""), json!("x"), json!([good[field]])] {
+            with(field, Some(value));
+        }
+    }
+    with("note", Some(json!("x")));
+    with("id", Some(json!("fedcba9876543210fedcba9876543210")));
+    statuses.iter().for_each(|status| with("status", Some(json!(status))));
+    // The start of a token, a token cut short, one with something around it, and one of nothing.
+    let token = good["token"].as_str().unwrap_or("kynes.alice.x");
+    let tokens =
+        ["kynes.", "kynes..x", "kynes.alice.", "kynes.alice.AAAA", &token[..token.len() / 2], &format!("{token} "), &format!("\n{token}")];
+    tokens.iter().for_each(|token| with("token", Some(json!(token))));
+    answers.extend([json!([good]), json!({}), Value::Null, json!("x")]);
+    answers
+}
+
+/// One table for every endpoint that the agent commands call: each answer that the OpenAPI definition gives it, spoiled in every way, under every status. What the definition does not allow is no answer, so the command exits 3 and leaves every file as it was. What it does allow is acted on.
+#[test]
+fn an_answer_that_the_endpoint_does_not_give_changes_nothing() {
+    let openapi = OpenApi::load();
+    let (submission, pickup) = ("POST /api/agent/requests", "POST /api/agent/requests/{id}/pickup");
+    // A new agent endpoint fails here until it has a row below.
+    assert_eq!(openapi.agent_endpoints(), BTreeSet::from([submission, pickup].map(str::to_owned)));
+    // Each command takes a moment, so they are shared out.
+    const PARTS: usize = 4;
+    std::thread::scope(|scope| {
+        for (endpoint, part) in [submission, pickup].into_iter().flat_map(|endpoint| (0..PARTS).map(move |part| (endpoint, part))) {
+            let openapi = &openapi;
+            scope.spawn(move || {
+                let world = World::new();
+                let agent = world.agent();
+                // A submission that may have been lost, or a token that was collected.
+                let (id, token) = if endpoint == submission {
+                    world.gate.then([At::HoldRequest]);
+                    let running = agent.start(REQUEST);
+                    world.gate.await_arrival("/requests");
+                    (running.kill(), String::new())
+                } else {
+                    let id = submit(&agent);
+                    assert_eq!(world.approve(&id).0, 201);
+                    agent.run(&["collect", &id], 0);
+                    let token = agent.file(&id, "token").trim().to_owned();
+                    (id, token)
+                };
+                let good: Vec<Value> = if endpoint == submission {
+                    let receipt = |status: &str| {
+                        json!({ "id": id, "status": status, "created-at": "2026-12-26T08:00:00Z", "review-url": format!("https://kynes.example.com/requests/{id}") })
+                    };
+                    ["denied", "pending", "approved", "interrupted"].map(receipt).to_vec()
+                } else {
+                    let ended = ["denied", "pending", "interrupted", "expired", "revoked"].map(|status| json!({ "status": status }));
+                    [&[json!({ "status": "approved", "token": token })][..], &ended].concat()
+                };
+                let mut answers: Vec<(u16, Value)> = Vec::new();
+                for answer in &good {
+                    answers.extend([200, 201, 202, 204, 299].map(|status| (status, answer.clone())));
+                }
+                // One of each shape: those that follow differ from the second in their status alone.
+                for answer in &good[..2] {
+                    answers.extend(spoiled(answer).into_iter().map(|answer| (200, answer)));
+                }
+                for status in [400, 403, 404, 405, 409, 415, 422, 429] {
+                    let codes = ["bad-request", "not-found", "pickup-hash-in-use", "not-json", "invalid-request", "x"];
+                    answers.extend(codes.map(|code| (status, json!({ "code": code, "message": "No." }))));
+                }
+                for error in spoiled(&json!({ "code": "invalid-request", "message": "No." })) {
+                    answers.push((422, error));
+                }
+
+                let read = || -> BTreeMap<String, String> {
+                    if !agent.dir(&id).exists() {
+                        return BTreeMap::new();
+                    }
+                    agent.files(&id).into_iter().map(|name| (name.clone(), agent.file(&id, &name))).collect()
+                };
+                let before = read();
+                let uri = endpoint.split_once(' ').unwrap().1.replace("{id}", &id);
+                let mut seen = BTreeMap::from([(true, 0), (false, 0)]);
+                for (status, answer) in answers.into_iter().skip(part).step_by(PARTS) {
+                    let _ = std::fs::remove_dir_all(agent.dir(&id));
+                    std::fs::create_dir_all(agent.dir(&id)).unwrap();
+                    before.iter().for_each(|(name, text)| std::fs::write(agent.dir(&id).join(name), text).unwrap());
+                    let defined = openapi.check("POST", &uri, None, status, Some("application/json"), answer.to_string().as_bytes()).is_ok()
+                        && answer.get("id").is_none_or(|answered| *answered == json!(id))
+                        && answer.get("token").is_none_or(|answered| *answered == json!(token));
+                    world.gate.then([At::Answer(status, answer.to_string())]);
+                    let ended = Ended::from(agent.command(&["collect", &id, "--json"]).output().unwrap());
+                    let what = format!("{endpoint} answered {status} {answer}: {ended:?}");
+                    if defined {
+                        assert!(matches!(ended.code, Some(0 | 1 | 5)), "{what}");
+                    } else {
+                        assert_eq!((ended.code, ended.stdout.as_str()), (Some(3), ""), "{what}");
+                        assert!(ended.stderr.contains("but not as Kynes does"), "{what}");
+                        assert_eq!(read(), before, "{what}");
+                    }
+                    *seen.get_mut(&defined).unwrap() += 1;
+                }
+                assert!(seen[&true] >= 2 && seen[&false] >= 30, "{endpoint}: {seen:?}");
+            });
+        }
+    });
 }
 
 // The state directory, and what never leaves it.
