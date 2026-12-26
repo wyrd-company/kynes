@@ -1,6 +1,6 @@
 import { type BrowserContext, expect, type Page, test } from "@playwright/test";
 import { submitRequest } from "./agent";
-import { checkView } from "./check";
+import { checkView, marks } from "./check";
 import { call, comeBack, createTemplate, revise, signedIn } from "./session";
 
 // Templates, for two operators of the same service. The service keeps its state between the tests, which run in order.
@@ -569,7 +569,7 @@ test("a long name, a long label and hidden characters fit and show", async () =>
   });
   for (const view of ["/templates", `/templates/${id}`, `/templates/${id}/edit`, `/tokens/new?template=${id}`]) {
     await page.goto(view);
-    for (const mark of ["U+202E", "U+200B"]) await expect(page.getByText(mark).first()).toBeVisible();
+    for (const mark of ["U+202E", "U+200B"]) await expect(marks(page, mark).first()).toBeVisible();
     await fitsAPhone(page);
   }
   await page.goto(`/templates/${id}`);
