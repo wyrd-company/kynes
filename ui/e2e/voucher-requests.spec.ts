@@ -589,6 +589,7 @@ for (const kind of kinds) {
     await signInAs(page, `request-pending-again-${kind}`);
     const id = await requestForDraft(page, kind, `Unreadable ${kind}`);
     await page.goto(`/requests/${id}`);
+    await expect(page.getByRole("button", { name: "Deny request", exact: true })).toBeEnabled();
     const details = new RegExp(`/api/requests/${id}$`);
     const denial = new RegExp(`/api/requests/${id}/deny$`);
     await page.route(details, (route) => route.fulfill({ status: 503, json: { code: "storage-unavailable" } }));
