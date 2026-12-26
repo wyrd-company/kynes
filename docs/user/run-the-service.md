@@ -152,7 +152,9 @@ Each release publishes three image tags to GitHub Container Registry: the exact 
 
 **Decide how long you can roll back before you upgrade.** Restoring the old database discards revocations made after the backup, so those tokens verify again if they are still within their lifetime. Tokens signed after the backup still verify until they expire, or indefinitely if they have no expiry. They are absent from the restored Tokens page, so there is no entry there to revoke. Pause signing until you decide to keep the upgrade. If you roll back, do it early and reapply revocations from the restored Tokens page before returning the service to use. If you have already signed tokens and cannot accept these effects, keep the upgraded database and fix the service in place.
 
-Upgrade the service before any agent's CLI. The 0.1.4 `kynes request` command fails against the upgraded service, and the upgraded command fails against a 0.1.4 service.
+Requests go back to their state at the backup. A request that was pending then becomes **Pending** again even if you approved or denied it after the backup. Check whether you already approved it before signing again. A second approval signs a second token while the first stays valid and unlisted. Requests submitted after the backup disappear, so the agents must submit them again if they still need a token.
+
+Upgrade the service before any agent's CLI. The 0.1.4 `kynes request` command fails against the upgraded service, and the upgraded command fails against a 0.1.4 service. If a command fails during the upgrade or rollback, fix the error before continuing.
 
 1. **Prepare client secrets.** When you use OpenBao for them, follow [Keep operators' keys in OpenBao](keep-keys-in-openbao.md), including the check for an existing AppRole secret ID before widening the service policy. Prepare the credentials for each requesting workspace. Keep the running service's `server.yml` in place until it is stopped.
 2. **Stop and back up the old service.** In the directory containing `server.yml`, set the image tags, the container name and the state mount to match your installation. For a bind mount, set `state_mount` to the absolute host directory. Choose a backup directory that does not yet exist. Keep the old image available for rollback and reuse these variables for the commands below.
@@ -175,7 +177,7 @@ Upgrade the service before any agent's CLI. The 0.1.4 `kynes request` command fa
    ```
 
    Go on only after you see the last line. If the backup fails, fix the error and use a fresh backup directory on the next attempt. The backup directory is private. The copy preserves the configuration file's mode for when you restore it. Follow [Restrict an existing state directory](#restrict-an-existing-state-directory) before starting the new container.
-3. **Configure and start the upgraded service.** While the old service is still stopped, add the [`clients` entries](#let-agents-submit-requests) to `server.yml`. The old service would refuse that setting on restart. Reuse the existing port, secrets mount, and any other Docker options for your installation:
+3. **Configure and start the upgraded service.** While the old service is still stopped, add the [`clients` entries](#let-agents-submit-requests) to `server.yml`. The old service would refuse that setting on restart. If you use a reverse proxy, give it a request timeout of at least 40 seconds so agents can wait for decisions. Reuse the existing port, secrets mount, and any other Docker options for your installation:
 
    ```sh
    docker rm "$container" &&
