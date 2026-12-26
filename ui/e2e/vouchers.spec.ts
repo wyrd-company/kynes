@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { submitRequest } from "./agent";
 import { checkView } from "./check";
@@ -772,7 +773,7 @@ test("a held cancellation reply times out and its committed revocation is shown"
   await expect(dialog).toHaveCount(0);
 });
 
-test("a held cancellation preflight times out before anything is sent", async ({ page }) => {
+test("a held cancellation preflight is aborted and reopening starts a fresh read", async ({ page }) => {
   await signIn(page, "cancel-preflight");
   await start(page, "Unsent cancellation");
   await preview(page).click();
@@ -783,19 +784,69 @@ test("a held cancellation preflight times out before anything is sent", async ({
   page.on("request", (request) => {
     if (CANCELLATION.test(request.url())) sent += 1;
   });
-  const release = await hold(page, ME);
+  const release = deferred<void>();
+  let reads = 0;
+  await page.route(ME, async (route) => {
+    reads += 1;
+    if (reads === 1) await release.promise;
+    await route.continue().catch(() => {});
+  });
+  const aborted = page.waitForEvent("requestfailed", {
+    predicate: (request) => ME.test(request.url()),
+    timeout: 15_000,
+  });
   const dialog = cancelDialog(page);
   try {
     await dialog.getByRole("button", { name: "Cancel voucher only" }).click();
     const failure = dialog.getByRole("alert");
     await expect(failure).toContainText("The request was never sent.", { timeout: 12_000 });
     await expect(failure).toBeFocused();
-    await expect(dialog.getByRole("button", { name: "Back to voucher" })).toBeEnabled();
+    expect((await aborted).failure()).toBeTruthy();
+    expect(sent).toBe(0);
+    expect((await call(page, "GET", `/api/vouchers/${id}`)).state).toBe("live");
+
+    await dialog.getByRole("button", { name: "Back to voucher" }).click();
+    await page.getByRole("button", { name: "Cancel voucher", exact: true }).click();
+    await dialog.getByRole("button", { name: "Cancel voucher only" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Voucher cancelled" })).toBeFocused();
+    expect(reads).toBe(2);
+    expect(sent).toBe(1);
   } finally {
-    await release();
+    release.resolve();
   }
-  expect(sent).toBe(0);
-  expect((await call(page, "GET", `/api/vouchers/${id}`)).state).toBe("live");
+  expect((await call(page, "GET", `/api/vouchers/${id}`)).state).toBe("cancelled");
+});
+
+test("a proxy error after committed revocation shows the confirmed result", async ({ page }) => {
+  await signIn(page, "cancel-proxy-error");
+  await start(page, "Committed before proxy error");
+  await page.getByLabel("Most tokens it yields").fill("3");
+  await preview(page).click();
+  const { value, id } = await openCreated(page);
+  for (const subject of ["first-revoked-thread", "second-revoked-thread"]) {
+    expect((await issue(page, value, subject)).status()).toBe(201);
+  }
+  await page.getByRole("link", { name: "View voucher" }).click();
+  await page.getByRole("button", { name: "Cancel voucher", exact: true }).click();
+  let sent = 0;
+  await page.route(CANCELLATION, async (route) => {
+    sent += 1;
+    expect((await route.fetch()).status()).toBe(200);
+    await route.fulfill({ status: 504, body: "Gateway Timeout" });
+  });
+  const dialog = cancelDialog(page);
+  await dialog.getByRole("button", { name: "Cancel and revoke" }).click();
+  const result = page.getByRole("status").filter({ hasText: "Kynes found the voucher cancelled" });
+  await expect(result).toBeFocused();
+  await expect(result).toContainText("2 tokens are revoked.");
+  await expect(result).toContainText("first-revoked-thread");
+  await expect(result).toContainText("second-revoked-thread");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText(/try again/i)).toHaveCount(0);
+  const stored = await call(page, "GET", `/api/vouchers/${id}`);
+  expect(stored.state).toBe("cancelled");
+  expect(stored.tokens.map(({ state }: { state: string }) => state)).toEqual(["revoked", "revoked"]);
+  expect(sent).toBe(1);
 });
 
 test("a cancellation error names the failure the service returned", async ({ page }) => {
@@ -874,6 +925,163 @@ async function tabTo(page: Page, target: Locator) {
   }
   await expect(target).toBeFocused();
 }
+
+for (const [width, height] of [
+  [390, 664],
+  [320, 568],
+]) {
+  test(`voucher actions stay in place at ${width} px as the confirmation grows`, async ({ page }) => {
+    test.slow();
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await signIn(page, `fixed-footer-${width}`);
+    await start(page, "Stable voucher actions");
+    await page.getByLabel("Most tokens it yields").fill("101");
+    await preview(page).click();
+    const { value } = await openCreated(page);
+    await page.getByRole("link", { name: "View voucher" }).click();
+    const open = page.getByRole("button", { name: "Cancel voucher", exact: true });
+    const dialog = cancelDialog(page);
+    const confirmation = dialog.getByRole("region", { name: "Voucher confirmation" });
+    const rows = dialog.getByRole("region", { name: "Threads and their tokens" }).getByRole("listitem");
+    const back = dialog.getByRole("button", { name: "Back to voucher" });
+    const revoke = dialog.getByRole("button", { name: "Cancel and revoke" });
+    const actions = [back, dialog.getByRole("button", { name: "Cancel voucher only" }), revoke];
+    const boxes = () => Promise.all(actions.map((action) => action.boundingBox()));
+    const subject = (index: number) =>
+      `thread:delegated-task:command%3Amcp%3A79e44f96-74a8-4adf-8227-51371b885281%3Adelegate-task%3A${index}`;
+    let issued = 0;
+    let initial: Awaited<ReturnType<typeof boxes>> | undefined;
+    for (const count of [1, 3, 12, 100]) {
+      while (issued < count) {
+        expect((await issue(page, value, subject(issued))).status()).toBe(201);
+        issued += 1;
+      }
+      await open.click();
+      for (const action of actions) await expect(action).toBeInViewport({ ratio: 1 });
+      await expect(back).toBeFocused();
+      await expect(rows).toHaveCount(count);
+      await dialog.evaluate(async (element) => {
+        await Promise.all(element.getAnimations().map((animation) => animation.finished));
+      });
+      initial ??= await boxes();
+      expect(await boxes()).toEqual(initial);
+      if (count === 100 && process.env.KYNES_SCREENSHOTS) {
+        await page.screenshot({
+          path: `${process.env.KYNES_SCREENSHOTS}/voucher-fixed-footer-${width}-opening.png`,
+          animations: "disabled",
+        });
+      }
+
+      if (count >= 3) {
+        await tabTo(page, confirmation);
+        await page.keyboard.press("End");
+        await expect(rows.last()).toBeInViewport({ ratio: 1 });
+        await expect(rows.nth(-2)).toBeInViewport({ ratio: 1 });
+        await expect(rows.nth(-3)).toBeInViewport();
+        expect(await boxes()).toEqual(initial);
+      }
+      if (process.env.KYNES_SCREENSHOTS) {
+        await page.screenshot({
+          path: `${process.env.KYNES_SCREENSHOTS}/voucher-fixed-footer-${width}-${count}.png`,
+          animations: "disabled",
+        });
+      }
+      if (count < 100) await back.click();
+    }
+
+    await revoke.hover();
+    expect((await issue(page, value, subject(issued))).status()).toBe(201);
+    await expect(rows).toHaveCount(101, { timeout: 8_000 });
+    expect(await boxes()).toEqual(initial);
+    expect(await revoke.evaluate((element) => element.matches(":hover"))).toBe(true);
+    await page.mouse.down();
+    await page.mouse.up();
+    await expect(page.getByRole("status").filter({ hasText: "101 tokens are revoked." })).toBeFocused();
+  });
+}
+
+test("a phone keyboard operator revokes all tokens while a script keeps using the voucher", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 664 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await signIn(page, "live-leak-keyboard");
+  await start(page, "Leaked voucher rehearsal");
+  await page.getByLabel("Most tokens it yields").fill("");
+  await preview(page).click();
+  const { value, id } = await openCreated(page);
+  await page.getByRole("link", { name: "View voucher" }).click();
+  const capture = async (step: string) => {
+    if (process.env.KYNES_SCREENSHOTS) {
+      await page.screenshot({
+        path: `${process.env.KYNES_SCREENSHOTS}/voucher-keyboard-leak-${step}.png`,
+        animations: "disabled",
+      });
+    }
+  };
+  const issued: string[] = [];
+  let running = true;
+  const traffic = (async () => {
+    while (running) {
+      const subject = `rehearsal-thread-${issued.length + 1}`;
+      const reply = await issue(page, value, subject);
+      if (reply.status() === 403) return (await reply.json()).code;
+      expect(reply.status()).toBe(201);
+      issued.push(subject);
+      await delay(100);
+    }
+  })();
+  let atConfirmation = 0;
+  let atClick = 0;
+  try {
+    await expect.poll(() => issued.length).toBeGreaterThanOrEqual(3);
+    const open = page.getByRole("button", { name: "Cancel voucher", exact: true });
+    await tabTo(page, open);
+    await capture("1-focused-trigger");
+    await page.keyboard.press("Enter");
+    const dialog = cancelDialog(page);
+    const back = dialog.getByRole("button", { name: "Back to voucher" });
+    const revoke = dialog.getByRole("button", { name: "Cancel and revoke" });
+    await expect(back).toBeFocused();
+    await expect(revoke).toBeInViewport({ ratio: 1 });
+    atConfirmation = issued.length;
+    const nextSubject = `rehearsal-thread-${atConfirmation + 1}`;
+    await expect(dialog.getByText(nextSubject, { exact: true })).toBeAttached({ timeout: 8_000 });
+    await capture("2-confirmation-during-issuance");
+
+    // Let a real use through after the operator activates the action and before cancellation commits.
+    await page.route(
+      CANCELLATION,
+      async (route) => {
+        atClick = issued.length;
+        await expect.poll(() => issued.length).toBeGreaterThan(atClick);
+        await capture("3-revocation-in-flight");
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    await tabTo(page, revoke);
+    await page.keyboard.press("Enter");
+    expect(await traffic).toBe("voucher-cancelled");
+    expect(issued.length).toBeGreaterThan(atClick);
+    const result = page.getByRole("status").filter({ hasText: `${issued.length} tokens are revoked.` });
+    await expect(result).toBeFocused();
+    await expect(result.getByText("Voucher cancelled", { exact: true })).toBeInViewport();
+    for (const subject of issued) await expect(result.getByText(subject, { exact: true })).toHaveCount(1);
+    const stored = await call(page, "GET", `/api/vouchers/${id}`);
+    expect(stored.state).toBe("cancelled");
+    expect(stored.tokens).toHaveLength(issued.length);
+    expect(stored.tokens.every(({ state }: { state: string }) => state === "revoked")).toBe(true);
+    await capture("4-focused-result");
+    if (process.env.KYNES_SCREENSHOTS) {
+      console.log(
+        `Keyboard rehearsal: ${atConfirmation} issued at opening, ${atClick} when activating revocation, ${issued.length} revoked, next use refused as voucher-cancelled.`,
+      );
+    }
+  } finally {
+    running = false;
+    await traffic;
+  }
+});
 
 test("at 390 px a keyboard operator hands over a voucher and sees the result of stopping a leak", async ({ page }) => {
   test.slow();

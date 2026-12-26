@@ -222,26 +222,12 @@ export function describeError(error: unknown): string {
 }
 
 /** The page's operator once its session check has passed. */
-let beforeChange: () => Promise<string | null> = async () => null;
+let beforeChange: (signal?: AbortSignal) => Promise<string | null> = async () => null;
 let operatorChanged = () => {};
 
-export function checkBeforeEachChange(check: () => Promise<string | null>, changed: () => void) {
+export function checkBeforeEachChange(check: (signal?: AbortSignal) => Promise<string | null>, changed: () => void) {
   beforeChange = check;
   operatorChanged = changed;
-}
-
-function operatorBeforeChange(signal?: AbortSignal): Promise<string | null> {
-  if (!signal) return beforeChange();
-  signal.throwIfAborted();
-  // The session check may share an in-flight read with the rest of the page.
-  // End this request's wait without cancelling the shared read.
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    void beforeChange()
-      .then(resolve, reject)
-      .finally(() => signal.removeEventListener("abort", abort));
-  });
 }
 
 interface RequestOptions {
@@ -255,7 +241,7 @@ async function request<T>(method: string, path: string, body?: unknown, options?
   const init: RequestInit = { method, credentials: "same-origin", headers, signal: options?.signal };
   if (method !== "GET") {
     // Signing out has to work whoever is signed in.
-    const operator = path.startsWith("/api/") ? await operatorBeforeChange(options?.signal) : null;
+    const operator = path.startsWith("/api/") ? await beforeChange(options?.signal) : null;
     if (operator !== null) headers["Kynes-Operator"] = operator;
     // The service accepts a changing request only with a JSON body, even when it takes no input.
     headers["Content-Type"] = "application/json";

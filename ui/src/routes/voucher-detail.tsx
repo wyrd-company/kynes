@@ -309,11 +309,6 @@ function CancelVoucher({
           setFailure(`${explanation} The voucher's current state could not be checked. Go back to check again.`);
           return;
         }
-        if (answered) {
-          await acceptReading(voucher);
-          setFailure(`${explanation} The latest reading shows the voucher is ${voucher.state.replace("-", " ")}.`);
-          return;
-        }
         uncertainty = explanation;
       }
       await acceptReading(voucher);
@@ -321,9 +316,7 @@ function CancelVoucher({
         const found =
           voucher.state === "cancelled"
             ? "The voucher is cancelled. Some tokens remain unrevoked."
-            : voucher.state === "live"
-              ? "The voucher is still live."
-              : `The voucher is ${voucher.state.replace("-", " ")}.`;
+            : `The latest reading shows the voucher is ${voucher.state.replace("-", " ")}.`;
         setFailure([uncertainty, found, "Go back to review the voucher."].filter(Boolean).join(" "));
         return;
       }
@@ -355,7 +348,7 @@ function CancelVoucher({
         </Button>
       </AlertDialogTrigger>
       <AlertDialogContent
-        className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0"
+        className="flex h-[min(40rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0"
         onCloseAutoFocus={(event) => {
           if (completed.current) event.preventDefault();
         }}
@@ -364,14 +357,14 @@ function CancelVoucher({
           aria-label="Voucher confirmation"
           // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users must be able to scroll long confirmations.
           tabIndex={0}
-          className="grid min-h-0 gap-4 overflow-y-auto overscroll-contain p-6 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto overscroll-contain p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:p-6"
         >
           <AlertDialogHeader>
             <AlertDialogTitle>{title}?</AlertDialogTitle>
             <AlertDialogDescription className="text-foreground">
               {revokeOnly
                 ? "This voucher has already ended. Kynes records it as cancelled, discards any token still being issued and revokes every token it produced. Revocation is permanent."
-                : "Cancel voucher only stops this voucher at once and leaves issued tokens as they are. Cancel and revoke also revokes every token it produced, including any produced while this is open. Both actions are permanent."}
+                : "Cancel voucher only stops new tokens. Cancel and revoke also revokes issued tokens, including any produced while this is open. Both actions are permanent."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {failure && (
@@ -393,40 +386,41 @@ function CancelVoucher({
               <time dateTime={new Date(updatedAt).toISOString()}>{new Date(updatedAt).toLocaleTimeString()}</time> ·{" "}
               {voucherUses(entry)}
             </p>
-            <section aria-label="Threads and their tokens" className="mt-2">
+            <section aria-label="Threads and their tokens" className="mt-2 text-sm">
               <TokenSubjects tokens={entry.tokens} />
             </section>
           </div>
-          <div className="grid gap-2">
-            {!revokeOnly && (
-              <Button
-                variant="outline"
-                disabled={pending !== null || Boolean(failure)}
-                onClick={() => void cancel(false)}
-              >
-                <SteadyLabel
-                  labels={["Cancel voucher only", "Cancelling…"]}
-                  shown={pending === "stop" ? "Cancelling…" : "Cancel voucher only"}
-                />
-              </Button>
-            )}
+        </section>
+        <AlertDialogFooter
+          className={`grid shrink-0 grid-cols-2 border-t p-3 sm:px-6 ${revokeOnly ? "" : "sm:grid-cols-3"}`}
+        >
+          <AlertDialogCancel className="h-auto min-h-10 px-2 py-1 whitespace-normal" disabled={pending !== null}>
+            Back to voucher
+          </AlertDialogCancel>
+          {!revokeOnly && (
             <Button
-              variant="destructive"
+              variant="outline"
+              className="h-auto min-h-10 px-2 py-1 whitespace-normal [&>span]:min-w-0"
               disabled={pending !== null || Boolean(failure)}
-              onClick={() => void cancel(true)}
+              onClick={() => void cancel(false)}
             >
               <SteadyLabel
-                labels={[revokeOnly ? "Revoke tokens" : "Cancel and revoke", "Revoking…"]}
-                shown={pending === "revoke" ? "Revoking…" : revokeOnly ? "Revoke tokens" : "Cancel and revoke"}
+                labels={["Cancel voucher only", "Cancelling…"]}
+                shown={pending === "stop" ? "Cancelling…" : "Cancel voucher only"}
               />
             </Button>
-            {!failure && (
-              <p className="text-sm">The result shows which tokens are revoked and the subjects they went to.</p>
-            )}
-          </div>
-        </section>
-        <AlertDialogFooter className="shrink-0 border-t px-6 py-4">
-          <AlertDialogCancel disabled={pending !== null}>Back to voucher</AlertDialogCancel>
+          )}
+          <Button
+            variant="destructive"
+            className={revokeOnly ? "" : "col-span-2 sm:col-span-1"}
+            disabled={pending !== null || Boolean(failure)}
+            onClick={() => void cancel(true)}
+          >
+            <SteadyLabel
+              labels={[revokeOnly ? "Revoke tokens" : "Cancel and revoke", "Revoking…"]}
+              shown={pending === "revoke" ? "Revoking…" : revokeOnly ? "Revoke tokens" : "Cancel and revoke"}
+            />
+          </Button>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
