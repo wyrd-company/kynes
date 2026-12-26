@@ -248,6 +248,9 @@ test("the token is in the live list, copies from it, and leaves it when revoked"
   await expect(dialog).toHaveCount(0);
   await expect(revoke).toBeFocused();
 
+  // The list is the service's, and other tests revoke tokens too.
+  const revoked = async () => (await (await page.request.get("/api/public/revocations")).json()).revoked;
+  const before: string[] = await revoked();
   await revoke.click();
   await expect(dialog).toContainText("Revoke Kynes release night?");
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
@@ -256,8 +259,7 @@ test("the token is in the live list, copies from it, and leaves it when revoked"
 
   await expect(page.getByRole("heading", { name: "Kynes release night" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "No live tokens" })).toBeVisible();
-  const revocations = await (await page.request.get("/api/public/revocations")).json();
-  expect(revocations.revoked).toHaveLength(1);
+  expect((await revoked()).filter((id: string) => !before.includes(id))).toHaveLength(1);
 
   await page.getByLabel("Show expired and revoked tokens").click();
   await expect(page).toHaveURL(/all=true/);
