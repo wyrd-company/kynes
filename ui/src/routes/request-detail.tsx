@@ -218,10 +218,8 @@ function UnavailableRequest({ decision }: { decision: string | null }) {
       <PageHeading title="Request" />
       <Alert ref={notice} tabIndex={-1} variant="warning">
         <CircleAlertIcon aria-hidden />
-        <AlertTitle>
-          {decision ? "This request was already decided" : "This request is no longer available for review"}
-        </AlertTitle>
-        <AlertDescription>{decision ?? "The service no longer shows this request to you."}</AlertDescription>
+        <AlertTitle className="line-clamp-none wrap-anywhere">{decision ?? "Request no longer available"}</AlertTitle>
+        {!decision && <AlertDescription>The service no longer shows this request to you.</AlertDescription>}
       </Alert>
     </>
   );
