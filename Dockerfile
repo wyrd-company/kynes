@@ -30,7 +30,7 @@ RUN --mount=type=cache,id=kynes-cargo-registry-${TARGETARCH},target=/usr/local/c
     --mount=type=cache,id=kynes-cargo-target-${TARGETARCH},target=/src/target \
     cargo build --release --locked --bin kynes && cp target/release/kynes /kynes
 # An empty state directory for the runtime image, which has no shell to create it.
-RUN mkdir /data
+RUN mkdir -m 0700 /data
 
 # The stand-in OpenID Connect provider, for the local stack in tests/stack only.
 # It is never part of the published image: build it with `--target stand-in`.
