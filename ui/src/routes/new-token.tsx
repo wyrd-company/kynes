@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { LoadedNow } from "@/components/loaded-now";
 import { PageHeading } from "@/components/page";
-import { SaveAsTemplate } from "@/components/save-as-template";
+import { useSaveAsTemplate } from "@/components/save-as-template";
 import { Signed, TokenEditor } from "@/components/token-editor";
 import { api, type Template, type TokenEntry } from "@/lib/api";
 import { templateQuery, tokensQuery, useMe } from "@/lib/queries";
@@ -29,17 +29,18 @@ export function NewTokenView({ template }: { template?: string }) {
 
 function NewToken({ template }: { template?: Template }) {
   const [start, setStart] = useState<{ form: TokenForm; template?: Template }>(() => ({ form: emptyForm(), template }));
-  const [saving, setSaving] = useState<TokenForm | null>(null);
+  const asTemplate = useSaveAsTemplate("Back to the token");
   const [signed, setSigned] = useState<TokenEntry | null>(null);
   const me = useMe();
   const queryClient = useQueryClient();
 
   function startAgain() {
     setSigned(null);
+    asTemplate.reset();
     setStart({ form: emptyForm() });
   }
 
-  if (saving) return <SaveAsTemplate form={saving} back="Back to the token" onDone={() => setSaving(null)} />;
+  if (asTemplate.editor) return asTemplate.editor;
 
   if (signed) return <Signed entry={signed} operator={me.data?.operator ?? ""} onAnother={startAgain} />;
 
@@ -49,11 +50,9 @@ function NewToken({ template }: { template?: Template }) {
       <TokenEditor
         initialForm={start.form}
         initialTemplate={start.template}
+        draft={asTemplate.draft}
         offersTemplates
-        onSaveAsTemplate={(form) => {
-          setStart({ form });
-          setSaving(form);
-        }}
+        onSaveAsTemplate={asTemplate.onSaveAsTemplate}
         intro={
           <p>
             A token grants one thread, workflow or run your authority to do what it names, under the directives you

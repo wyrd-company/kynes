@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { CircleAlertIcon, SaveIcon } from "lucide-react";
-import { type FocusEvent, type ReactNode, useId, useState } from "react";
+import { type FocusEvent, type ReactNode, type RefObject, useId, useState } from "react";
 import { toast } from "sonner";
 import { Field } from "@/components/field";
 import { Section } from "@/components/page";
@@ -28,6 +28,8 @@ const SCOPES = [
  */
 export function TemplateEditor({
   initialForm: startsWith,
+  written,
+  keep,
   isNew = false,
   intro,
   save,
@@ -39,6 +41,10 @@ export function TemplateEditor({
   secondaryAction,
 }: {
   initialForm: TemplateForm;
+  /** What had been written when the form was left, to go on from. */
+  written?: TemplateForm;
+  /** Holds the form as it is now, for who takes the operator away from it. */
+  keep?: RefObject<TemplateForm>;
   isNew?: boolean;
   intro: ReactNode;
   save: (form: TemplateForm) => Promise<Template>;
@@ -54,7 +60,8 @@ export function TemplateEditor({
   secondaryAction?: ReactNode;
 }) {
   const [initialForm] = useState(startsWith);
-  const [form, setForm] = useState(initialForm);
+  const [form, setForm] = useState(written ?? initialForm);
+  if (keep) keep.current = form;
   const { errors, register, ...fieldErrors } = useFieldErrors();
   const me = useMe();
   const scopeId = useId();

@@ -3,12 +3,12 @@ import { UndoIcon } from "lucide-react";
 import { useState } from "react";
 import { Field } from "@/components/field";
 import { Section } from "@/components/page";
+import type { FilledIn } from "@/components/token-editor";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ApiError, describeError, type Template } from "@/lib/api";
 import { templateQuery, templatesQuery } from "@/lib/queries";
 import { templateName } from "@/lib/template-form";
-import type { TokenForm } from "@/lib/token-form";
 
 /** Fills a token form in from a template, as its current revision has it then, and says which it was. */
 export function TemplatePicker({
@@ -18,12 +18,12 @@ export function TemplatePicker({
   onPick,
   onUndo,
 }: {
-  filledIn: { template: Template; before: TokenForm } | null;
+  filledIn: FilledIn | null;
   /** Whether the form is still as the template filled it in, so that undoing loses nothing. */
   unchanged: boolean;
   operator: string;
   onPick: (template: Template) => void;
-  onUndo: (before: TokenForm) => void;
+  onUndo: (before: FilledIn["before"]) => void;
 }) {
   const queryClient = useQueryClient();
   const templates = useQuery(templatesQuery);

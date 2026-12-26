@@ -19,8 +19,8 @@ import { hasHidden } from "@/lib/visible";
 export type Register = (key: string) => (element: HTMLElement | null) => void;
 
 /** The errors of a form by field, and the elements that take the focus when their field has one. */
-export function useFieldErrors() {
-  const [errors, setErrors] = useState<Errors>({});
+export function useFieldErrors(atFirst: Errors = {}) {
+  const [errors, setErrors] = useState<Errors>(atFirst);
   const elements = useRef<Record<string, HTMLElement | null>>({});
   return {
     errors,
