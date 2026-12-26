@@ -103,6 +103,8 @@ export interface TokenEditorProps {
   secondaryActions?: ReactNode;
   /** Something else is being done with what the form is about, such as denying the request. */
   locked?: boolean;
+  /** The request was decided while the operator had this draft open. */
+  requestClosed?: boolean;
   signLabel?: string;
   /** Takes what the form holds to the template editor. */
   onSaveAsTemplate: (draft: TokenDraft) => void;
@@ -146,6 +148,7 @@ export function TokenEditor({
   onDecided,
   secondaryActions,
   locked = false,
+  requestClosed = false,
   signLabel = "Sign token",
   onSaveAsTemplate,
 }: TokenEditorProps) {
@@ -249,6 +252,7 @@ export function TokenEditor({
 
   function onPreview(event: React.FormEvent) {
     event.preventDefault();
+    if (requestClosed || locked) return;
     if (show(localErrors(form, new Date()))) return;
     preview.mutate({ request: toRequest(form), form: formText });
   }
@@ -256,7 +260,7 @@ export function TokenEditor({
   const hasKeypair = me.data?.["has-keypair"] ?? true;
   return (
     <>
-      {!hasKeypair && (
+      {!requestClosed && !hasKeypair && (
         <Alert variant="warning" className="mb-6">
           <CircleAlertIcon aria-hidden />
           <AlertTitle>You need a keypair to sign a token</AlertTitle>
@@ -273,7 +277,7 @@ export function TokenEditor({
       )}
       <form noValidate onSubmit={onPreview} aria-describedby="token-editor-intro">
         {/* What is signed is what was previewed, so nothing written meanwhile would be part of it. */}
-        <fieldset disabled={sign.isPending || locked} className="flex min-w-0 flex-col gap-6">
+        <fieldset disabled={!requestClosed && (sign.isPending || locked)} className="flex min-w-0 flex-col gap-6">
           <div id="token-editor-intro" className="text-muted-foreground -mt-2 max-w-prose">
             {intro}
           </div>
@@ -436,13 +440,15 @@ export function TokenEditor({
               </div>
             )}
             <div className="flex flex-wrap items-center gap-3">
-              <Button type="submit" variant={current ? "outline" : "default"} disabled={preview.isPending}>
-                <SteadyLabel
-                  icon={<FileTextIcon aria-hidden />}
-                  labels={["Preview", "Preview again", "Previewing…"]}
-                  shown={preview.isPending ? "Previewing…" : current ? "Preview again" : "Preview"}
-                />
-              </Button>
+              {!requestClosed && (
+                <Button type="submit" variant={current ? "outline" : "default"} disabled={preview.isPending}>
+                  <SteadyLabel
+                    icon={<FileTextIcon aria-hidden />}
+                    labels={["Preview", "Preview again", "Previewing…"]}
+                    shown={preview.isPending ? "Previewing…" : current ? "Preview again" : "Preview"}
+                  />
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="ghost"
@@ -451,8 +457,8 @@ export function TokenEditor({
                 <BookmarkPlusIcon aria-hidden />
                 Save as template
               </Button>
-              {secondaryActions && <SetApart>{secondaryActions}</SetApart>}
-              {previewed && !current && (
+              {!requestClosed && secondaryActions && <SetApart>{secondaryActions}</SetApart>}
+              {!requestClosed && previewed && !current && (
                 <p role="status" className="text-warning text-sm">
                   You changed the form since the preview. Preview it again to sign it.
                 </p>
@@ -462,7 +468,7 @@ export function TokenEditor({
         </fieldset>
       </form>
 
-      {current && (
+      {!requestClosed && current && (
         <section aria-labelledby="preview-heading" className="bg-card mt-6 rounded-lg border p-6">
           <h2
             id="preview-heading"

@@ -64,7 +64,8 @@ export function TemplateEditor({
   onSaved?: (template: Template) => void;
   /** Returns true for a message in the editor, "reported" for one outside it, or the template if it already holds these terms. */
   onRefused?: (error: ApiError, form: TemplateForm) => Promise<Template | boolean | "reported">;
-  saveLabel: string;
+  /** Omitted when the form is a draft for a request that has already been decided. */
+  saveLabel?: string;
   /** Why there is nothing to save, or null when there is. */
   blocked?: (form: TemplateForm) => string | null;
   /** What the operator has to know before they save, beside the button. */
@@ -151,7 +152,7 @@ export function TemplateEditor({
 
   function onSave(event: React.FormEvent) {
     event.preventDefault();
-    if (saving.isPending || locked || blocked(form) !== null || show(checked())) return;
+    if (!saveLabel || saving.isPending || locked || blocked(form) !== null || show(checked())) return;
     saving.mutate(form);
   }
 
@@ -161,12 +162,12 @@ export function TemplateEditor({
   return (
     <form noValidate onSubmit={onSave} aria-describedby="template-editor-intro">
       {/* What is saved is what was sent, so nothing can be written until the answer is there. */}
-      <fieldset disabled={saving.isPending || locked} className="flex min-w-0 flex-col gap-6">
+      <fieldset disabled={Boolean(saveLabel) && (saving.isPending || locked)} className="flex min-w-0 flex-col gap-6">
         <div id="template-editor-intro" className="text-muted-foreground -mt-2 max-w-prose">
           {intro}
         </div>
 
-        {destination?.(form)}
+        {saveLabel && destination?.(form)}
 
         {isNew && (
           <Section title="Its name and who it is for">
@@ -351,7 +352,7 @@ export function TemplateEditor({
         </Section>
 
         <div className="flex flex-col gap-3">
-          {notice?.(form, replace)}
+          {saveLabel && notice?.(form, replace)}
           {errors.form && (
             <div ref={register("form")} tabIndex={-1} className="outline-none">
               <Alert variant="destructive">
@@ -363,19 +364,21 @@ export function TemplateEditor({
               </Alert>
             </div>
           )}
-          {savedScope === "team" && (
+          {saveLabel && savedScope === "team" && (
             <p className="text-muted-foreground max-w-prose text-sm">
               This is a team template: every operator and every configured client can read what you save.
             </p>
           )}
           <div className="flex flex-wrap items-center gap-3">
-            <Button type="submit" disabled={nothingToSave !== null}>
-              <SteadyLabel
-                icon={<SaveIcon aria-hidden />}
-                labels={[saveLabel, SAVING]}
-                shown={saving.isPending ? SAVING : saveLabel}
-              />
-            </Button>
+            {saveLabel && (
+              <Button type="submit" disabled={nothingToSave !== null}>
+                <SteadyLabel
+                  icon={<SaveIcon aria-hidden />}
+                  labels={[saveLabel, SAVING]}
+                  shown={saving.isPending ? SAVING : saveLabel}
+                />
+              </Button>
+            )}
             {secondaryAction}
             {nothingToSave !== null ? (
               <p className="text-muted-foreground text-sm">{nothingToSave}</p>

@@ -25,6 +25,8 @@ import { formatDateTime } from "@/lib/time";
 interface DetailProps {
   entry: TemplateRequestEntry;
   conflictMessage: string | null;
+  decisionNotice: ReactNode;
+  keepDraft: boolean;
   onDecided: (error: ApiError) => Promise<boolean>;
   denyPending: boolean;
   denyButton: ReactNode;
@@ -64,29 +66,37 @@ function proposalTitle(proposal: TemplateRequestEntry["requested"]) {
 }
 
 export function TemplateRequestDetail(props: DetailProps) {
-  const { entry, conflictMessage } = props;
+  const { entry, decisionNotice, keepDraft } = props;
   const title = proposalTitle(entry.requested);
   const source = "revises" in entry.requested ? entry.requested : null;
-  if (entry.status === "pending") {
-    return (
-      <LoadedNow
-        query={reviewQuery(source)}
-        title={title}
-        missing={{
-          title: "Templates could not be loaded",
-          text: "Reload the templates before approving the proposal.",
-          action: <Link to="/requests">Back to requests</Link>,
-        }}
-      >
-        {({ templates, history }) => <ReviewProposal {...props} templates={templates} originalHistory={history} />}
-      </LoadedNow>
-    );
-  }
+  const closed = Boolean(decisionNotice) || entry.status !== "pending";
+  return (
+    <>
+      {decisionNotice ?? (closed && <TemplateDecision entry={entry} conflictMessage={props.conflictMessage} />)}
+      {(entry.status === "pending" || keepDraft) && (
+        <LoadedNow
+          query={reviewQuery(source)}
+          title={title}
+          missing={{
+            title: "Templates could not be loaded",
+            text: "Reload the templates before approving the proposal.",
+            action: <Link to="/requests">Back to requests</Link>,
+          }}
+        >
+          {({ templates, history }) => (
+            <ReviewProposal {...props} closed={closed} templates={templates} originalHistory={history} />
+          )}
+        </LoadedNow>
+      )}
+    </>
+  );
+}
 
+function TemplateDecision({ entry, conflictMessage }: { entry: TemplateRequestEntry; conflictMessage: string | null }) {
   const approved = entry.approved;
   return (
     <>
-      <PageHeading title={title}>
+      <PageHeading title={proposalTitle(entry.requested)}>
         <RequestStatusBadge status={entry.status} />
       </PageHeading>
       <div className="flex flex-col gap-6">
@@ -153,12 +163,13 @@ type ApprovalRefusal = { type: "changed"; latest: Template } | { type: "deleted"
 
 function ReviewProposal({
   entry,
+  closed,
   onDecided,
   denyPending,
   denyButton,
   templates,
   originalHistory,
-}: DetailProps & { templates: Template[]; originalHistory: TemplateRevision[] }) {
+}: DetailProps & { closed: boolean; templates: Template[]; originalHistory: TemplateRevision[] }) {
   const queryClient = useQueryClient();
   const operator = useMe().data?.operator ?? "";
   const proposal = entry.requested;
@@ -264,9 +275,13 @@ function ReviewProposal({
 
   return (
     <>
-      <PageHeading title={proposalTitle(proposal)}>
-        <RequestStatusBadge status="pending" />
-      </PageHeading>
+      {closed ? (
+        <h2 className="mt-8 mb-4 text-lg font-semibold">Your draft</h2>
+      ) : (
+        <PageHeading title={proposalTitle(proposal)}>
+          <RequestStatusBadge status="pending" />
+        </PageHeading>
+      )}
       <TemplateEditor
         initialForm={initial}
         intro={<Proposer entry={entry} />}
@@ -275,9 +290,9 @@ function ReviewProposal({
         locked={denyPending}
         save={save}
         onRefused={refused}
-        saveLabel={creating ? "Approve and create" : "Approve revision"}
-        blocked={blocked}
-        secondaryAction={<SetApart>{denyButton}</SetApart>}
+        saveLabel={closed ? undefined : creating ? "Approve and create" : "Approve revision"}
+        blocked={closed ? undefined : blocked}
+        secondaryAction={closed ? undefined : <SetApart>{denyButton}</SetApart>}
         onFormChange={(form) => {
           if (acceptedLoss && acceptedLoss !== lossKey(losses(form))) setAcceptedLoss(null);
         }}

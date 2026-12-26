@@ -412,7 +412,8 @@ test("a competing decision displays the conflict without a save error toast", as
     try {
       await reviewer.page.getByRole("button", { name: "Approve and create" }).click();
       const notice = reviewer.page.getByRole("alert");
-      await expect(notice).toHaveText("This request has already been decided.");
+      await expect(notice).toContainText("This request has already been decided.");
+      await expect(notice).toContainText(CONTENT.label);
       await expect(notice).toBeFocused();
       await expect(reviewer.page.getByRole("button", { name: "Approve and create" })).toHaveCount(0);
       await expect(reviewer.page.locator('[data-sonner-toast][data-type="error"]')).toHaveCount(0);
