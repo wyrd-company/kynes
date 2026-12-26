@@ -442,6 +442,10 @@ test("an operator finishes an approval whose token could not be stored", async (
   await page.getByRole("button", { name: "Store the token" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Token signed" })).toBeVisible();
   await expect(page.getByText("The agent that asked collects this token by itself")).toBeVisible();
+  // The way on comes before the token, which fills a phone's screen.
+  const back = await page.getByRole("link", { name: "Back to requests" }).boundingBox();
+  const token = await page.getByTestId("signed-token").boundingBox();
+  expect((back?.y ?? Infinity) + (back?.height ?? 0)).toBeLessThanOrEqual(token?.y ?? 0);
   await expect(page.getByTestId("signed-token")).toContainText(`kynes.${OPERATOR}.`);
   await expect(nav).not.toContainText("1");
   await checkView(page, "request-stored");

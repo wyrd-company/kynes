@@ -756,6 +756,9 @@ export function Signed({
           </p>
         }
       >
+        {/* What there is to do next comes first. When the agent collects the token that is only going on, so it comes before the token, which
+            fills a phone's screen. */}
+        {collected && <div className="mb-4">{secondaryAction}</div>}
         <pre
           data-testid="signed-token"
           className="bg-muted mb-4 rounded-md border p-4 font-mono text-sm break-all whitespace-pre-wrap"
@@ -763,8 +766,6 @@ export function Signed({
           {entry.token}
         </pre>
         <div className="mb-6 flex flex-wrap items-center gap-3">
-          {/* What there is to do next comes first: nothing but going on, when the agent collects the token. */}
-          {collected && secondaryAction}
           <CopyButton value={entry.token} label="token" variant={collected ? "outline" : "default"} />
           <Button asChild variant="outline" size="sm">
             <Link to="/tokens">See your tokens</Link>
