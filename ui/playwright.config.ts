@@ -12,6 +12,8 @@ export default defineConfig({
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: 0,
+  // A test can look at several views, each in two colour schemes at two widths, which takes a while on a busy machine.
+  timeout: 60_000,
   reporter: [["list"]],
   outputDir: process.env.KYNES_E2E_OUTPUT ?? "test-results",
   use: {
