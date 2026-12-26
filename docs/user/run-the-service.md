@@ -150,14 +150,25 @@ The service reads a client's secret for each request, so a changed secret takes 
 
 Each release publishes three image tags to GitHub Container Registry: the exact version (`ghcr.io/wyrd-company/kynes:X.Y.Z`), the minor line (`ghcr.io/wyrd-company/kynes:X.Y`), and `ghcr.io/wyrd-company/kynes:latest`. Pin to `:X.Y.Z` for controlled rollouts or `:X.Y` to follow patch releases.
 
-**Decide how long you can roll back before you upgrade.** Restoring the old database discards revocations made after the backup, so those tokens verify again if they are still within their lifetime. Tokens signed after the backup still verify until they expire, or indefinitely if they have no expiry. They are absent from the restored Tokens page, so there is no entry there to revoke. Pause signing until you decide to keep the upgrade. If you roll back, do it early and reapply revocations from the restored Tokens page before returning the service to use. If you have already signed tokens and cannot accept these effects, keep the upgraded database and fix the service in place.
+### Decide when to roll back
 
-Requests return to their state at the backup. A request pending at the backup becomes **Pending** again even if you approved or denied it later. A second approval signs a second token while the first stays valid and unlisted. Requests submitted after the backup disappear. Any templates, revisions, vouchers and voucher history created on the upgraded service also disappear. Tokens already issued by those vouchers follow the same rules as other tokens signed after the backup.
+Keep signing paused through the backup and the trial of the upgraded service. Before stopping it, ask every operator to stop signing tokens and approving token or voucher requests. The 0.1.4 service has no vouchers. On the upgraded service, each operator must cancel any voucher that can still issue tokens before the rollback record is taken. In **Vouchers**, open each live voucher and choose **Cancel voucher only**. Wait for each cancellation to be confirmed. During the trial, leave voucher creation and approval paused. If the trial requires issuing tokens, give every token a short lifetime, including tokens from any voucher you deliberately test, and never select **No expiry** while rollback is an option.
+
+Restoring the backup restores both its token list and its revocation list:
+
+- A token signed before the backup and revoked afterwards becomes valid again if it is still within its lifetime. Its operator can revoke it again after the restore.
+- A token signed after the backup keeps working until it expires, even if it was revoked before the restore. That includes tokens issued through vouchers. These tokens have no entry on the restored service, so they cannot be revoked there. A token without an expiry remains valid indefinitely.
+
+Requests return to their state at the backup. A request pending then becomes **Pending** again if you approved or denied it afterwards. Approving it again signs a second token while the first stays valid and unlisted. Requests submitted afterwards disappear, along with templates, revisions, vouchers and their history created during the trial.
+
+Before you stop the upgraded service, have every operator sign in with their own account, wait for any signatures in progress to finish, and make their own rollback record. In **Requests**, turn on **Show decided requests** and record the ID, label, and approval or denial for each request they decided since the backup. In **Tokens**, turn on **Show expired and revoked tokens** and record the label, subject, and expiry of each token they revoked since the backup, including tokens revoked through vouchers. Each operator's lists show their own decisions and revocations. Keep the records available during the restore.
+
+Make the decision to keep the upgrade before you resume issuing tokens. If you already issued any during the trial, keep the upgraded database and fix the service in place while any of them still has authority you may need to revoke. If any has no expiry, keep the upgraded database.
 
 Upgrade the service before any agent's CLI. The 0.1.4 `kynes request` command fails against the upgraded service, and the upgraded command fails against a 0.1.4 service. If a command fails during the upgrade or rollback, fix the error before continuing.
 
-1. **Prepare client secrets.** When you use OpenBao for them, follow [Keep operators' keys in OpenBao](keep-keys-in-openbao.md), including the check for an existing AppRole secret ID before widening the service policy. Prepare the credentials for each requesting workspace. Keep the running service's `server.yml` in place until it is stopped.
-2. **Stop and back up the old service.** In the directory containing `server.yml`, set the image tags, the container name and the state mount to match your installation. For a bind mount, set `state_mount` to the absolute host directory. Choose a backup directory that does not yet exist. Keep the old image available for rollback and reuse these variables for the commands below.
+1. **Prepare client secrets.** When you use OpenBao, [check any existing AppRole secret ID](keep-keys-in-openbao.md#check-an-existing-secret-id-first), [extend the service's existing policy](keep-keys-in-openbao.md#write-a-policy-for-the-service), and [create each client's secret](keep-keys-in-openbao.md#store-the-secret-of-each-client), in that order. Prepare credentials for each requesting workspace. Keep the existing cookie key and OIDC client secret. Keep the running service's `server.yml` in place until it is stopped.
+2. **Stop and back up the old service.** Choose a maintenance window when agents can wait. While the service is stopped, online `kynes verify` exits `3` and tools that require token verification stop. In the directory containing `server.yml`, set the image tags, the container name and the state mount to match your installation. For a bind mount, set `state_mount` to the absolute host directory. Choose a backup directory that does not yet exist. Keep the old image available for rollback and reuse these variables for the commands below.
 
    ```sh
    old_image=ghcr.io/wyrd-company/kynes:0.1.4
@@ -189,7 +200,7 @@ Upgrade the service before any agent's CLI. The 0.1.4 `kynes request` command fa
      "$new_image"
    ```
 
-   Check [that it runs](#check-that-it-runs). Startup upgrades the database in place. Operators' keys remain in OpenBao, and the tokens, requests and grant names remain in the database. A request being signed at shutdown becomes **Interrupted**, and the agent submits a new one. A current CLI waiting for a decision continues when the service comes back within five minutes. Reload any open Kynes tabs before continuing. Reloading discards unsaved edits.
+   Check [that it runs](#check-that-it-runs). Startup upgrades the database in place. Operators' keys remain in OpenBao, and the tokens, requests and grant names remain in the database. A request being signed at shutdown becomes **Interrupted**, and the agent submits a new one. A current CLI waiting for a decision continues when the service comes back within five minutes. Save any draft text you need outside Kynes, then reload all open Kynes tabs before continuing.
 4. **Upgrade and configure the requesting workspaces.** Once the upgraded service is healthy, upgrade their CLI, [configure the client's credentials](install.md#let-its-agents-submit-requests), and re-export the bundled skill if agents keep a copy. For Homebrew and Claude Code:
 
    ```sh
@@ -201,9 +212,9 @@ Upgrade the service before any agent's CLI. The 0.1.4 `kynes request` command fa
 
 ### Roll back the service
 
-Before you stop the upgraded service, record the requests decided since the backup and whether you approved or denied each. In **Tokens**, turn on **Show expired and revoked tokens**. Record each token revoked since the backup by its label, subject and expiry, including tokens revoked through a voucher. The restored service has no record of these changes.
+Before you stop the upgraded service, [pause issuance and collect each operator's rollback record](#decide-when-to-roll-back).
 
-Use the same variables and installation options as above. The old image needs both the old configuration and the old database. Stop the upgraded service before restoring either file. Continue to the last command only when both restores succeed:
+Choose a maintenance window when agents can wait. While the service is stopped, online `kynes verify` exits `3` and tools that require token verification stop. Use the same variables and installation options as above. The old image needs both the old configuration and the old database. Stop the upgraded service before restoring either file. Continue to the last command only when both restores succeed:
 
 ```sh
 test -s "$backup_dir/server.yml" &&
@@ -225,4 +236,4 @@ docker run -d --name "$container" \
   "$old_image"
 ```
 
-Check [that it runs](#check-that-it-runs), reload open Kynes tabs and reapply the recorded revocations for tokens present in the restored **Tokens** list before returning the service to use. Consult your decision record before acting on a restored pending request. Agents must submit requests that disappeared again if they still need a token. Workspaces that already upgraded need the 0.1.4 CLI to submit to the restored service.
+Check [that it runs](#check-that-it-runs) and reload open Kynes tabs. Before returning the service to use, have every operator sign in and reapply their recorded revocations for tokens present in their restored **Tokens** list. Each operator can revoke only their own tokens. Consult the decision records before acting on restored pending requests. Agents must submit requests that disappeared again if they still need a token. [Restore the 0.1.4 CLI and bundled skill](install.md#restore-the-014-cli-and-skill) on workspaces that already upgraded.

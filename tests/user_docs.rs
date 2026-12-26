@@ -1038,7 +1038,10 @@ const STAND_INS: [(&str, &str); 20] = [
     found=$(grep -lxF -e "$id" "$STATE"/ids/* 2> /dev/null) && basename "$found" || echo 'Success! Data written to: lookup' ;;
   *secret-id/destroy*) found=$(grep -lxF -e "$(cat)" "$STATE"/ids/* 2> /dev/null) && rm "$found"; echo 'Success! Data written to: destroy' ;;
   *secret-id-accessor/destroy*) accessor=$(cat); rm "$STATE/ids/${accessor:?missing accessor}" && echo 'Success! Data written to: destroy' ;;
-  'kv put '*) cat > "$STATE/stored/$(printf %s "$4" | tr / .)" ;;
+  'kv put -mount=secret -cas=0 '*)
+    path="$STATE/stored/$(printf %s "$5" | tr / .)"
+    [ ! -e "$path" ] || { echo 'check-and-set parameter did not match'; exit 1; }
+    cat > "$path" ;;
 esac"#,
     ),
     // The client's machine has a home of its own, and the same programs.
@@ -1246,6 +1249,21 @@ fn the_documented_commands_that_create_a_secret_show_it_to_nobody() {
     assert_eq!(machines.state("stored").into_keys().collect::<Vec<_>>(), ["kynes.clients.my-workspace", "kynes.service"]);
     assert_eq!(machines.files().into_keys().collect::<Vec<_>>(), [SECRET_ID_FILE]);
 
+    // Re-running the creation block preserves all the fields of existing service and client secrets.
+    for (section, next, path) in [
+        ("Store the service's own secrets", "Store the secret of each client", "kynes.service"),
+        ("Store the secret of each client", "Let the service sign in to OpenBao", "kynes.clients.my-workspace"),
+    ] {
+        let machines = Machines::new(&[]);
+        let stored = machines.path(&format!("state/stored/{path}"));
+        let before = "existing cookie key and OIDC secret, or existing client secret";
+        std::fs::write(&stored, before).unwrap();
+        let blocks = documented_blocks("keep-keys-in-openbao", Some(section), Some(next));
+        assert_eq!(blocks.len(), 1);
+        assert!(!machines.run(&blocks[0], None).succeeded);
+        assert_eq!(std::fs::read_to_string(stored).unwrap(), before);
+    }
+
     // The same client's secret on each side, whether or not a file that others can read is in its place.
     for existing in [&[][..], &CLIENT_SECRET_FILES.map(|file| (file, "earlier"))] {
         let machines = Machines::new(existing);
@@ -1310,7 +1328,7 @@ fn an_upgrading_operator_replaces_a_readable_secret_id_before_widening_the_polic
         }
     }
 
-    // Every way to the policy leads here first: no link goes straight to it, and it says so itself.
+    // Instructions that link to the policy send the operator to the credential check first.
     let page = std::fs::read_to_string(user_docs().join("keep-keys-in-openbao.md")).unwrap();
     let policy = page.split(&format!("\n## {WRITE_POLICY}\n")).nth(1).unwrap();
     assert!(policy.split("```").next().unwrap().contains("(#check-an-existing-secret-id-first)"));
@@ -1323,7 +1341,11 @@ fn an_upgrading_operator_replaces_a_readable_secret_id_before_widening_the_polic
     texts.extend(std::fs::read_dir(repository().join(".intentional/intents")).into_iter().flatten().map(|entry| entry.unwrap().path()));
     for file in texts {
         let text = std::fs::read_to_string(&file).unwrap();
-        assert!(!text.contains("#write-a-policy-for-the-service"), "{} links past the check", file.display());
+        for paragraph in text.split("\n\n") {
+            if let Some((before_policy, _)) = paragraph.split_once("#write-a-policy-for-the-service") {
+                assert!(before_policy.contains("#check-an-existing-secret-id-first"), "{} links past the check", file.display());
+            }
+        }
     }
 }
 
