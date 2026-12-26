@@ -13,6 +13,9 @@ use super::vault::VaultConnection;
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretString(String);
 
+/// The shortest secret of a client that is accepted, in characters.
+pub const MIN_CLIENT_SECRET: usize = 32;
+
 /// What is printed in place of a secret.
 pub const REDACTED: &str = "<redacted>";
 
@@ -97,6 +100,19 @@ impl Secret {
             return Err(SecretError(format!("the secret from {} is empty", self.describe())));
         }
         Ok(SecretString(text))
+    }
+
+    /// Reads a client's secret, which the service and the client each hold. One that is too short is an error.
+    pub async fn resolve_client_secret(&self) -> Result<SecretString, SecretError> {
+        let secret = self.resolve().await?;
+        let length = secret.expose().chars().count();
+        if length < MIN_CLIENT_SECRET {
+            return Err(SecretError(format!(
+                "the secret from {} is {length} characters long, and at least {MIN_CLIENT_SECRET} are needed",
+                self.describe()
+            )));
+        }
+        Ok(secret)
     }
 
     /// Where the secret comes from, in words, without the secret.

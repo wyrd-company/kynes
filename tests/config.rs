@@ -205,6 +205,70 @@ fn the_client_needs_no_service_url_when_offline() {
     assert!(config.offline && config.service_url.is_none());
 }
 
+// The service's clients.
+
+#[test]
+fn the_service_reads_its_clients_from_the_file_each_with_its_own_secret_source() {
+    let fixture = Fixture::new();
+    fixture.write("etc/server.yml", SERVER);
+    assert!(fixture.server().unwrap().clients.is_empty(), "a service with no clients is valid");
+
+    fixture.write(
+        "etc/server.yml",
+        &format!(
+            "{SERVER}clients:\n  a-file: {{ file: secrets/a }}\n  a-command: {{ command: [./bin/helper, a] }}\n  \
+             openbao: {{ vault: {{ path: kynes/clients/openbao, key: secret }} }}\n"
+        ),
+    );
+    let clients = fixture.server().unwrap().clients;
+    assert_eq!(clients.keys().collect::<Vec<_>>(), ["a-command", "a-file", "openbao"]);
+    assert!(matches!(&clients["a-file"].source, SecretSource::File(path) if *path == fixture.path("etc/secrets/a")));
+    assert!(
+        matches!(&clients["a-command"].source, SecretSource::Command { argv, .. } if argv[0] == fixture.path("etc/bin/helper").to_string_lossy())
+    );
+    let SecretSource::Vault(read) = &clients["openbao"].source else { panic!("expected an OpenBao source") };
+    assert_eq!((read.mount.as_str(), read.path.as_str(), read.key.as_str()), ("secret", "kynes/clients/openbao", "secret"));
+    assert!(matches!(read.connection.auth, VaultAuth::AppRole { .. }), "the top-level `vault` gives what the source lacks");
+    assert!(Mode::Server.settings().iter().all(|setting| setting.path[0] != "clients"), "clients are kept in files");
+}
+
+#[test]
+fn a_client_s_name_has_a_handle_s_form_and_no_problem_repeats_it() {
+    let fixture = Fixture::new();
+    // Each name is out of place: a secret pasted as a name can have the form of one.
+    for (client, needles) in [
+        (format!("{}: {{ file: x }}", STRAY.to_uppercase()), ["clients (from file", "a name that is not allowed"]),
+        (format!("{STRAY}: {{}}"), ["clients.<name>", "sets no source"]),
+        (format!("{STRAY}: {{ file: a, value: {STRAY} }}"), ["clients.<name> (from file", "exactly one source"]),
+        (format!("{STRAY}: {{ file: a, {STRAY}: b }}"), ["clients.<name> (from file", "holds a setting that does not exist here"]),
+        (format!("{STRAY}: {{ file: [a] }}"), ["clients.<name>.file (from file", "not of type"]),
+        (format!("{STRAY}: {{ command: [a], timeout: 99999999999999999999h }}"), ["clients.<name>.timeout (from file", "too long"]),
+        (
+            format!("{STRAY}: {{ vault: {{ address: 'unix:///run/other.sock', path: a, key: b }} }}"),
+            ["clients.<name>.vault (from file", "no `auth` applies"],
+        ),
+    ] {
+        fixture.write("etc/server.yml", &format!("{SERVER}clients:\n  {client}\n"));
+        let problems = fixture.server_problems();
+        assert_problem(&problems, &needles);
+        assert!(!problems.iter().any(|problem| problem.to_lowercase().contains("hunter2")), "{client}\n{problems:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_client_s_secret_has_at_least_32_characters_when_it_is_read() {
+    let fixture = Fixture::new();
+    fixture.write("etc/server.yml", &format!("{SERVER}clients: {{ workspace: {{ file: secret }} }}\n"));
+    let secret = fixture.server().unwrap().clients["workspace"].clone();
+    // Characters are counted, not bytes: 31 of these are 62 bytes.
+    fixture.write("etc/secret", &"é".repeat(31));
+    let error = secret.resolve_client_secret().await.unwrap_err().to_string();
+    assert!(error.contains("31 characters long, and at least 32 are needed"), "{error}");
+    assert!(!error.contains('é'), "{error}");
+    fixture.write("etc/secret", &"é".repeat(32));
+    assert_eq!(secret.resolve_client_secret().await.unwrap().expose(), "é".repeat(32), "the next read sees the changed file");
+}
+
 // Sources, naming and precedence.
 
 #[test]

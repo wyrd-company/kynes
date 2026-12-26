@@ -21,6 +21,14 @@ cookie-key:
     path: kynes/service
     key: cookie-key
 
+# The clients whose agents may submit requests, by name. A client is a place
+# where agents run, such as a workspace, and its agents share its secret.
+clients:
+  my-workspace:
+    vault:
+      path: kynes/clients/my-workspace
+      key: secret
+
 # OpenBao keeps operators' private keys. Its address and authentication are
 # also used for every secret read from OpenBao, such as the cookie key above.
 vault:

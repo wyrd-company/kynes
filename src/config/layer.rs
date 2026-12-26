@@ -261,7 +261,7 @@ pub fn check(schema: &Schema, layer: &mut Layer, problems: &mut Vec<Problem>) {
                 [_] => return,
                 _ => format!("sets {}: a secret takes exactly one source", quoted(&given, "and")),
             };
-            problems.push(Problem::new(path, layer.source_of(path), message));
+            problems.push(Problem::new(&schema.shown(path), layer.source_of(path), message));
         }
         Unit::Auth => {
             explained.push(path.to_vec());
