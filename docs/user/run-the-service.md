@@ -102,13 +102,20 @@ Then open the public URL in a browser and sign in, as [Create and revoke a token
 
 The service accepts requests only from the clients it is configured with. A client is a place where agents run, such as one workspace. It has a name and a secret, which its agents share, and the web interface shows the name on each request, so you see where it came from. A service with no `clients` accepts no request, and agents can still verify and delegate tokens.
 
-1. Choose a name for the client in lower-case letters, digits and hyphens, such as `my-workspace`, and create a secret of at least 32 characters. Keep it where both the service and that client's agents can read it, such as [OpenBao](keep-keys-in-openbao.md#store-the-secret-of-each-client):
+1. Choose a name for the client in lower-case letters, digits and hyphens, such as `my-workspace`.
+2. Create its secret, of at least 32 characters, where both the service and that client's agents can read it. The commands here never show it, so it stays out of a recorded terminal or a job's log.
+
+   In OpenBao, follow [Store the secret of each client](keep-keys-in-openbao.md#store-the-secret-of-each-client).
+
+   In files, write it beside the service's other secrets, readable by you alone, then to the client's machine for the user its agents run as, and then give the service's copy to the user the container runs as. Replace `agents@build-server.example.com` with that user and machine:
 
    ```sh
-   openssl rand -base64 48
+   (umask 077 && openssl rand -base64 48 > secrets/kynes-client-build-server)
+   ssh agents@build-server.example.com 'umask 077 && mkdir -p ~/.config/kynes && cat > ~/.config/kynes/client-secret' < secrets/kynes-client-build-server
+   sudo chown 65532:65532 secrets/kynes-client-build-server
    ```
 
-2. Add the client to `server.yml`, with the source the service reads the secret from:
+3. Add the client to `server.yml`, with the source the service reads the secret from. This names one client whose secret is in OpenBao and one whose secret is in a file:
 
    ```yaml
    clients:
@@ -120,8 +127,8 @@ The service accepts requests only from the clients it is configured with. A clie
        file: /run/secrets/kynes-client-build-server
    ```
 
-3. Restart the service, which reads the list of clients when it starts.
-4. Give the client its name and secret, as [Install Kynes](install.md#let-its-agents-submit-requests) describes, and run `kynes request` there: the request appears under **Requests** with the client's name.
+4. Restart the service, which reads the list of clients when it starts.
+5. On the client's machine, name the client and where its secret is, as [Install Kynes](install.md#let-its-agents-submit-requests) describes, and run `kynes request` there: the request appears under **Requests** with the client's name.
 
 The service reads a client's secret for each request, so a changed secret takes effect at once, without a restart, and affects no other client. To stop a client, remove it from `clients` and restart the service.
 

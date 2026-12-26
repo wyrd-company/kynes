@@ -77,7 +77,7 @@ The settings of `kynes serve`, read from `/etc/kynes/server.yml`. Every layer (a
 
 The clients whose agents may submit requests, by name. A client is a place where agents run, such as one workspace, and every agent there shares its secret. Without any, the service accepts no request. The service reads the map when it starts, and a client's secret each time that client calls.
 
-- Type: a map, set only in a file, whose keys match `^[a-z0-9][a-z0-9-]*$`. Each value: a [secret](#secrets). The client's secret: random text of at least 32 characters, such as the output of `openssl rand -base64 48`.
+- Type: a map, set only in a file, whose keys match `^[a-z0-9][a-z0-9-]*$`. Each value: a [secret](#secrets). The client's secret: random text of at least 32 characters, such as 48 random bytes in base64.
 
 ### `cookie-key`
 
