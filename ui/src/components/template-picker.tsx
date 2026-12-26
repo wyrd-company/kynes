@@ -15,6 +15,8 @@ export function TemplatePicker({
   filledIn,
   unchanged,
   operator,
+  error,
+  onError,
   onPick,
   onUndo,
 }: {
@@ -22,23 +24,25 @@ export function TemplatePicker({
   /** Whether the form is still as the template filled it in, so that undoing loses nothing. */
   unchanged: boolean;
   operator: string;
+  /** Why the form could not be filled in from the last template that was chosen. */
+  error: string | undefined;
+  onError: (error: string | undefined) => void;
   onPick: (template: Template) => void;
   onUndo: (before: FilledIn["before"]) => void;
 }) {
   const queryClient = useQueryClient();
   const templates = useQuery(templatesQuery);
-  const [error, setError] = useState<string>();
   const [fetching, setFetching] = useState(false);
 
   async function pick(id: string) {
-    setError(undefined);
+    onError(undefined);
     setFetching(true);
     try {
       // The list may be older than the template's current revision, which is the one that every use takes.
       onPick(await queryClient.fetchQuery({ ...templateQuery(id), staleTime: 0 }));
     } catch (error) {
       const gone = error instanceof ApiError && error.status === 404;
-      setError(gone ? "That template has been deleted. Your form is as it was." : describeError(error));
+      onError(gone ? "That template has been deleted. Your form is as it was." : describeError(error));
       if (gone) void templates.refetch();
     } finally {
       setFetching(false);

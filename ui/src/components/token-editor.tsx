@@ -67,7 +67,13 @@ export interface TokenDraft {
   filledIn: FilledIn | null;
   previewed: Previewed | null;
   errors: Errors;
+  /** What the error of the form as a whole kept from being done. */
+  failed: Failed;
+  /** Why the form could not be filled in from a template. */
+  notFilledIn: string | undefined;
 }
+
+type Failed = "previewed" | "signed";
 
 export interface Previewed {
   request: TokenRequest;
@@ -116,7 +122,14 @@ function fillIn(template: Template, before: FilledIn["before"]): { form: TokenFo
 
 function begin(initialForm: TokenForm, initialTemplate?: Template): TokenDraft {
   const blank = { form: initialForm, filledIn: null };
-  return { ...blank, ...(initialTemplate && fillIn(initialTemplate, blank)), previewed: null, errors: {} };
+  return {
+    ...blank,
+    ...(initialTemplate && fillIn(initialTemplate, blank)),
+    previewed: null,
+    errors: {},
+    failed: "previewed",
+    notFilledIn: undefined,
+  };
 }
 
 /** Shared token editor, Datalog preview, and signing flow used by New Token and Review Token Request. */
@@ -139,6 +152,8 @@ export function TokenEditor({
   const [filledIn, setFilledIn] = useState<FilledIn | null>(start.filledIn);
   const { errors, register, ...fieldErrors } = useFieldErrors(start.errors);
   const [previewed, setPreviewed] = useState<Previewed | null>(start.previewed);
+  const [failed, setFailed] = useState(start.failed);
+  const [notFilledIn, setNotFilledIn] = useState(start.notFilledIn);
   const previewHeading = useRef<HTMLHeadingElement>(null);
   const me = useMe();
   const now = useNow();
@@ -168,7 +183,8 @@ export function TokenEditor({
 
   const left = (key: string, event: FocusEvent) => fieldErrors.left(key, event, localErrors(form, new Date()));
 
-  function serviceError(error: unknown) {
+  function serviceError(error: unknown, what: Failed) {
+    setFailed(what);
     if (
       error instanceof ApiError &&
       ["request-already-decided", "token-not-stored"].includes(error.code) &&
@@ -194,7 +210,7 @@ export function TokenEditor({
       fieldErrors.clear();
       requestAnimationFrame(() => previewHeading.current?.focus());
     },
-    onError: serviceError,
+    onError: (error) => serviceError(error, "previewed"),
   });
 
   const sign = useMutation({
@@ -213,7 +229,7 @@ export function TokenEditor({
         return;
       }
       setPreviewed(null);
-      serviceError(error);
+      serviceError(error, "signed");
     },
   });
 
@@ -253,6 +269,8 @@ export function TokenEditor({
               filledIn={filledIn}
               unchanged={filledIn?.after === formText}
               operator={me.data?.operator ?? ""}
+              error={notFilledIn}
+              onError={setNotFilledIn}
               onPick={(template) => {
                 const filled = fillIn(template, latest.current);
                 setForm(filled.form);
@@ -387,7 +405,7 @@ export function TokenEditor({
               <div ref={register("form")} tabIndex={-1} className="outline-none">
                 <Alert variant="destructive">
                   <CircleAlertIcon aria-hidden />
-                  <AlertTitle>The token was not {current || sign.isError ? "signed" : "previewed"}</AlertTitle>
+                  <AlertTitle>The token was not {failed}</AlertTitle>
                   <AlertDescription>
                     <p>{errors.form}</p>
                   </AlertDescription>
@@ -405,7 +423,7 @@ export function TokenEditor({
               <Button
                 type="button"
                 variant="ghost"
-                onClick={() => onSaveAsTemplate({ form, filledIn, previewed, errors })}
+                onClick={() => onSaveAsTemplate({ form, filledIn, previewed, errors, failed, notFilledIn })}
               >
                 <BookmarkPlusIcon aria-hidden />
                 Save as template
