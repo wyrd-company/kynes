@@ -349,11 +349,23 @@ pub(super) async fn submit_prepared(
     prepare: impl AsyncFnOnce(&AgentService) -> Result<Map<String, Value>, Stop>,
 ) -> u8 {
     match Follow::new(false, wait, json) {
-        Ok(follow) => follow.to_the_end(async {
-            let service = AgentService::open(agent, None).await?;
-            let content = prepare(&service).await?;
-            follow.submit(kind, content, service).await
-        }).await,
+        Ok(follow) => {
+            follow
+                .to_the_end(async {
+                    let prepared = async {
+                        let service = AgentService::open(agent, None).await?;
+                        let content = prepare(&service).await?;
+                        Ok((service, content))
+                    };
+                    let (service, content) = prepared.await.inspect_err(|Stop(code)| {
+                        if *code == 3 {
+                            say!("Nothing was sent or stored: run the command again.");
+                        }
+                    })?;
+                    follow.submit(kind, content, service).await
+                })
+                .await
+        }
         Err(Stop(code)) => code,
     }
 }

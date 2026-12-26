@@ -1835,3 +1835,52 @@ fn template_proposal_requires_configured_authorized_credentials_and_refuses_offl
     assert!(one.join("submission.json").is_file());
     assert!(one.join("kind").is_file());
 }
+
+#[test]
+fn a_failed_template_lookup_says_nothing_was_submitted_and_to_run_again() {
+    let service = StandIn::start();
+    service.route("/api/agent/templates", 503, json!({ "code": "storage-unavailable", "message": "Temporarily unavailable." }));
+    let client = Client::new(&service.url).credentials(&service.url, &literal());
+    let path = client.dir.path().join("export.json");
+    std::fs::write(&path, r#"{"id":"0123456789abcdef0123456789abcdef","revision":1,"name":"draft","label":"Draft"}"#).unwrap();
+    let output = client.run("", &["request-template", "--file", path.to_str().unwrap(), "--as", SUBJECT, "--wait", "--timeout", "5s"]);
+    assert_exit(&output, 3);
+    assert!(output.stdout.is_empty());
+    let error = text(&output.stderr);
+    assert!(error.contains("Nothing was sent or stored") && error.contains("run the command again"), "{error}");
+    assert_eq!(service.requests().len(), 1);
+    assert!(!client.dir.path().join(".local/state/kynes/requests").exists());
+}
+
+#[test]
+fn invalid_template_files_are_refused_before_creating_request_state() {
+    let service = StandIn::start();
+    let client = Client::new(&service.url).credentials(&service.url, &literal());
+    let path = client.dir.path().join("proposal.json");
+    let valid_revision = r#"{"id":"0123456789abcdef0123456789abcdef","name":"draft","label":"Draft","revision":1}"#;
+    let oversized = " ".repeat(65_537);
+    for (file, flags, expected) in [
+        ("[]", &[][..], "expected one JSON object"),
+        ("", &[], "expected one JSON object"),
+        (&oversized, &[], "at most 64 KiB"),
+        (r#"{"name":"draft","typo":"never print this value"}"#, &[], "unknown field \"typo\""),
+        (r#"{"name":"draft","scope":"personal"}"#, &[], "use --scope"),
+        (r#"{"name":"Invalid"}"#, &[], "give a template name"),
+        (r#"{"name":"draft","id":"xxxxx","revision":1}"#, &[], "give the id of the template"),
+        (r#"{"name":"draft","id":"0123456789abcdef0123456789abcdef"}"#, &[], "needs its current revision number"),
+        (r#"{"name":"draft","id":"0123456789abcdef0123456789abcdef","revision":"1"}"#, &[], "needs its current revision number"),
+        (valid_revision, &["--scope", "personal"], "--scope applies only to a new template"),
+    ] {
+        std::fs::write(&path, file).unwrap();
+        let mut args = vec!["request-template", "--file", path.to_str().unwrap(), "--as", SUBJECT];
+        args.extend_from_slice(flags);
+        let output = client.run("", &args);
+        assert_exit(&output, 2);
+        assert!(output.stdout.is_empty());
+        let error = text(&output.stderr);
+        assert!(error.contains(expected), "{expected:?}: {error}");
+        assert!(!error.contains("never print this value"));
+        assert!(!client.dir.path().join(".local/state/kynes/requests").exists());
+    }
+    assert!(service.requests().is_empty());
+}

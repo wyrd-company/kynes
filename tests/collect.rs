@@ -1543,6 +1543,7 @@ fn check_template_pickup_answers(openapi: &OpenApi, endpoint: &str) {
     let shared = json!({ "status": "approved", "template": team });
     let mut cases = vec![personal.clone(), shared.clone(), json!({ "status": "denied", "template": team })];
     cases.extend(spoiled(&shared));
+    cases.extend(["interrupted", "expired", "revoked"].map(|status| json!({ "status": status })));
     let mut unknown = shared.clone();
     unknown["template"]["later-field"] = json!("ignored");
     cases.push(unknown);
@@ -1567,7 +1568,8 @@ fn check_template_pickup_answers(openapi: &OpenApi, endpoint: &str) {
                 template.remove("later-field");
             }
             let defined = openapi.check("POST", &uri, None, status, Some("application/json"), known.to_string().as_bytes()).is_ok()
-                && !answer.to_string().contains(SECRET);
+                && !answer.to_string().contains(SECRET)
+                && !matches!(known["status"].as_str(), Some("interrupted" | "expired" | "revoked"));
             world.gate.then([At::Answer(status, answer.to_string())]);
             let ended = Ended::from(agent.command(&["collect", &id, "--json"]).output().unwrap());
             let expected = if defined { 0 } else { 3 };
@@ -1876,7 +1878,10 @@ fn exported_team_template_can_be_edited_submitted_and_collected_as_the_next_revi
     assert_eq!(exported["revision"], 1);
     let path = agent.home.path().join("release.json");
     let mut changed = exported.clone();
+    changed["label"] = json!("Agent: Release");
+    changed["grants"][0]["value"] = json!("wyrd-company/kynes");
     changed["directives"] = json!(["Wait for green CI."]);
+    changed["limits"] = json!({ "max-tokens": 4, "valid-for-seconds": null });
     std::fs::write(&path, changed.to_string()).unwrap();
 
     let path = path.to_str().unwrap();
@@ -1887,10 +1892,18 @@ fn exported_team_template_can_be_edited_submitted_and_collected_as_the_next_revi
     let original_path = format!("/api/templates/{}", exported["id"].as_str().unwrap());
     assert_eq!(world.operate(Method::GET, &original_path, None).1, original);
 
-    // While the command is waiting, the operator edits the proposal and approves it.
+    let (status, pending) = world.operate(Method::GET, &format!("/api/requests/{id}"), None);
+    assert_eq!(status, 200);
+    let proposed = &pending["requested"];
+    for field in ["label", "grants", "directives", "limits", "lifetime-seconds", "operator-choice"] {
+        assert_eq!(proposed[field], changed[field], "agent edit to {field} did not reach the stored proposal");
+    }
+
+    // Start with the operator's view of what actually reached the service.
     let approval = json!({
-        "id": exported["id"], "replaces": 1, "label": "Release approved",
-        "grants": changed["grants"], "directives": changed["directives"], "lifetime-seconds": changed["lifetime-seconds"],
+        "id": exported["id"], "replaces": 1, "label": "Release approved", "operator-choice": proposed["operator-choice"],
+        "grants": proposed["grants"], "directives": proposed["directives"], "lifetime-seconds": proposed["lifetime-seconds"],
+        "limits": proposed["limits"],
     });
     assert_eq!(world.operate(Method::POST, &format!("/api/requests/{id}/approve"), Some(&approval)).0, 201);
     let result = agent.check(waiting.wait(), 0).json();
@@ -1900,6 +1913,7 @@ fn exported_team_template_can_be_edited_submitted_and_collected_as_the_next_revi
     assert_eq!(result["template"]["label"], "Release approved");
     assert_eq!(result["template"]["directives"], changed["directives"]);
     assert_eq!(result["template"]["grants"], changed["grants"]);
+    assert_eq!(result["template"]["limits"], changed["limits"]);
     assert!(!agent.dir(&id).join("token").exists());
     assert_eq!(agent.run(&["collect", &id, "--json"], 0).json()["template"], result["template"]);
     assert_eq!(agent.run(&["templates", "release", "--json"], 0).json(), result["template"]);
