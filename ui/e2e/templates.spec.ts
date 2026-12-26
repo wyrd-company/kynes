@@ -551,6 +551,7 @@ test("what a token form or a request holds is saved as a template, and the form 
   await expect(page.getByLabel("Label")).toHaveValue("Asked for (edited)");
   await page.getByRole("button", { name: "Preview" }).click();
   await page.getByRole("button", { name: "Approve and sign token" }).click();
+  await expect(heading(page, "Token signed")).toBeVisible();
   await expect(page.getByRole("main")).toContainText("1 hour 30 minutes from signing");
   // A decided request does not offer it: the token it links to does.
   await page.goto(`/requests/${id}`);
