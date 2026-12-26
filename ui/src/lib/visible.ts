@@ -139,14 +139,16 @@ export function canLookAlike(one: string, other: string): boolean {
   return a.length === b.length && a.every((char, index) => canResemble(char, b[index]));
 }
 
-/** Where `one` differs from `other`: what is left of it without the beginning and the end that they share. */
+/** Where `one` differs from `other`: what is left of it without the whole characters that they share at the beginning and at the end. */
 function difference(one: string, other: string): Stretch {
-  const shorter = Math.min(one.length, other.length);
-  let from = 0;
-  while (from < shorter && one[from] === other[from]) from++;
+  const [a, b] = [[...one], [...other]];
+  const shorter = Math.min(a.length, b.length);
+  let start = 0;
+  while (start < shorter && a[start] === b[start]) start++;
   let end = 0;
-  while (end < shorter - from && one[one.length - 1 - end] === other[other.length - 1 - end]) end++;
-  return { from, to: one.length - end };
+  while (end < shorter - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+  const length = (chars: string[]) => chars.join("").length;
+  return { from: length(a.slice(0, start)), to: one.length - length(a.slice(a.length - end)) };
 }
 
 /** Of the texts on the two sides of a comparison, those that can look like one on the other side, each with where it differs. */

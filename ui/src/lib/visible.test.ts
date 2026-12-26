@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canLookAlike, hasHidden, lookAlikes, segments } from "@/lib/visible";
+import { canLookAlike, codePoint, hasHidden, lookAlikes, segments } from "@/lib/visible";
 
 describe("segments", () => {
   it("leaves plain text as one run", () => {
@@ -122,4 +122,25 @@ it("finds the texts of a comparison that can be taken for one on the other side"
     "Do not merge until": { from: 6, to: 7 },
     "Do notmerge until": { from: 6, to: 6 },
   });
+});
+
+it("finds where letters outside the basic plane differ, and never the middle of one", () => {
+  // Two letters that share the first of their two UTF-16 units, and two that share the second.
+  for (const [one, other] of [
+    ["\u{1D5BA}", "\u{1D68A}"],
+    ["\u{1D5BA}", "\u{1F5BA}"],
+  ]) {
+    const [before, after] = [`x${one} y`, `x${other} y`];
+    const found = lookAlikes([before], [after]);
+    for (const [text, letter] of [
+      [before, one],
+      [after, other],
+    ]) {
+      expect(found.get(text)).toEqual({ from: 1, to: 3 });
+      expect(segments(text, "", found.get(text)).slice(0, 2)).toEqual([
+        { at: 0, text: "x" },
+        { at: 1, mark: codePoint(letter), name: "not a plain letter", shown: letter },
+      ]);
+    }
+  }
 });
