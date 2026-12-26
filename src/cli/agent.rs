@@ -10,13 +10,16 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD_NO_PAD;
 use clap::Args;
 use reqwest::{StatusCode, Url};
 use serde::Deserialize;
+use serde_json::Value;
 
 use super::holder::{self, ClientArgs, Stop, usage};
 use crate::config::load_credentials;
-use crate::config::secret::SecretString;
+use crate::config::secret::{REDACTED, SecretString};
 
 /// How long one request to the service may take.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -103,9 +106,9 @@ impl AgentService {
     }
 
     /// Sends `body` to the agent endpoint at `path`, and returns the status
-    /// and body of an answer that is about the request itself. Refused
+    /// and JSON body of an answer that is about the request itself. Refused
     /// credentials, a server error, a redirect and no answer stop the command.
-    pub async fn post(&self, path: &str, body: String) -> Result<(StatusCode, Vec<u8>), Stop> {
+    pub async fn post(&self, path: &str, body: String) -> Result<(StatusCode, Value), Stop> {
         // A user name and password in the URL would be sent as credentials of their own, beside the client's.
         let mut url = without_userinfo(&self.base);
         let prefix = url.path().trim_end_matches('/').to_owned();
@@ -138,12 +141,29 @@ impl AgentService {
             return Err(Stop(3));
         }
         let body = response.bytes().await.map_err(|error| unreachable("could not read the answer from", error))?;
+        // The commands print what the service says, so nothing of an answer is used before the secret is taken out of it.
+        let mut body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        self.redact(&mut body);
         if status.is_server_error() {
-            let said = serde_json::from_slice::<ServiceError>(&body).ok().and_then(|error| error.message).unwrap_or_default();
+            let said = serde_json::from_value::<ServiceError>(body).ok().and_then(|error| error.message).unwrap_or_default();
             eprintln!("error: the service at {shown} answered {status}{}{said}", if said.is_empty() { "" } else { ": " });
             return Err(Stop(3));
         }
-        Ok((status, body.to_vec()))
+        Ok((status, body))
+    }
+
+    /// Replaces the client's secret, as it is and as it is sent, wherever a
+    /// text in `value` holds it.
+    fn redact(&self, value: &mut Value) {
+        match value {
+            Value::String(text) => {
+                let sent = STANDARD_NO_PAD.encode(format!("{}:{}", self.name, self.secret.expose()));
+                *text = text.replace(self.secret.expose(), REDACTED).replace(&sent, REDACTED);
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| self.redact(item)),
+            Value::Object(fields) => fields.values_mut().for_each(|field| self.redact(field)),
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
     }
 }
 

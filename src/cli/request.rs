@@ -159,7 +159,7 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
     let (status, body) = service.post("requests", payload.to_string()).await?;
 
     if status == StatusCode::CREATED {
-        let submitted: SubmittedResponse = serde_json::from_slice(&body).map_err(|error| {
+        let submitted: SubmittedResponse = serde_json::from_value(body).map_err(|error| {
             eprintln!("error: the service returned an unreadable response: {error}");
             Stop(3)
         })?;
@@ -175,7 +175,7 @@ async fn run_inner(args: RequestArgs) -> Result<u8, Stop> {
     }
 
     if status.is_client_error() {
-        let ServiceError { code, message, field } = serde_json::from_slice(&body).unwrap_or_default();
+        let ServiceError { code, message, field } = serde_json::from_value(body).unwrap_or_default();
         let message = message.as_deref().unwrap_or("the service refused the token request");
         match (field.as_deref(), code.as_deref()) {
             (Some(field), _) if !field.is_empty() => eprintln!("error: token request rejected ({field}): {message}"),

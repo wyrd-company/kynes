@@ -993,7 +993,10 @@ fn request_as(client: &Client, args: &[&str], code: i32) -> String {
     let output = client.command(&[&["request", "--as", "other:x", "--label", "demo"], args].concat()).output().unwrap();
     assert_exit(&output, code);
     let printed = format!("{}{}", text(&output.stdout), text(&output.stderr));
-    assert!(!printed.contains("hunter2") && !printed.contains(&STANDARD.encode(CLIENT_SECRET)), "the secret was printed: {printed}");
+    let basic = client_authorization();
+    for secret in ["hunter2", &STANDARD.encode(CLIENT_SECRET), basic.strip_prefix("Basic ").unwrap()] {
+        assert!(!printed.contains(secret), "the secret was printed: {printed}");
+    }
     text(&output.stderr)
 }
 
@@ -1162,6 +1165,36 @@ fn a_user_name_and_password_in_the_service_url_are_neither_sent_nor_printed() {
     printed.push(request_as(&client, &[], 3));
     for stderr in printed {
         assert!(!stderr.contains("fixture") && !stderr.contains("fake-password"), "credentials leaked on stderr: {stderr}");
+    }
+}
+
+#[test]
+fn a_service_that_repeats_the_secret_cannot_make_the_command_print_it() {
+    let service = StandIn::start();
+    let client = Client::new(&service.url).credentials(&service.url, &literal());
+    // As a diagnostic that echoes the request's headers would: as it is, and as it was sent.
+    let echo = format!("got {CLIENT_SECRET} from Authorization: {}, which is refused", client_authorization());
+    let shown = "got <redacted> from Authorization: Basic <redacted>, which is refused";
+    for (status, code) in [(422, 1), (409, 1), (500, 3), (503, 3)] {
+        service.route("/api/agent/requests", status, json!({ "code": "an-error", "message": echo }));
+        let stderr = request_as(&client, &[], code);
+        assert!(stderr.contains(shown), "{status}: {stderr}");
+        // In the field or the code, and where JSON escapes a part of it.
+        service.route("/api/agent/requests", status, json!({ "code": echo, "message": "Refused.", "field": echo }));
+        request_as(&client, &[], code);
+        let escaped = format!("{{\"message\":\"{}\"}}", echo.replace('h', "\\u0068"));
+        service.routes.lock().unwrap().insert("/api/agent/requests".to_owned(), (status, escaped));
+        let stderr = request_as(&client, &[], code);
+        assert!(stderr.contains(shown), "{status}: {stderr}");
+    }
+
+    // An answer that says the request was stored, readable or not.
+    let stored = |id: Value| json!({ "id": id, "status": echo, "created-at": echo, "review-url": format!("{}/{echo}", service.url) });
+    for args in [&[][..], &["--json"]] {
+        service.route("/api/agent/requests", 201, stored(json!(echo)));
+        request_as(&client, args, 0);
+        service.route("/api/agent/requests", 201, stored(json!([echo])));
+        request_as(&client, args, 3);
     }
 }
 
