@@ -599,7 +599,7 @@ Needs a session.
 | `400` | `bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list. |
 | `401` | `signed-out`: there is no valid session. |
 | `403` | `cross-origin`: the `Origin` header is missing or is not the service's own origin. |
-| `409` | `no-keypair`: the operator has no keypair yet. `voucher-hash-in-use`: another voucher or request already has the generated hash. |
+| `409` | `no-keypair`: the operator has no keypair yet. |
 | `412` | `operator-changed`: the `Kynes-Operator` header is missing, has multiple values, or differs from the session's operator. The service makes no change. |
 | `415` | `not-json`: the `Content-Type` is not `application/json`. |
 | `422` | `invalid-request`: the request does not conform. `field` names the field, such as `label`, `subject.kind`, `grants[1].name` or `lifetime-seconds`, and `message` says why. |
