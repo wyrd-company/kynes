@@ -157,7 +157,7 @@ Collect the token of a request that was submitted from this machine, as often as
 
 | Argument | Description |
 |---|---|
-| `<ID>` | The request's id, as `kynes request` printed it.. |
+| `<ID>` | The request's id, as `kynes request` printed it. |
 
 ### Options
 
@@ -200,7 +200,7 @@ List the team's templates, or show one by name.
 
 | Argument | Description |
 |---|---|
-| `<NAME>` | Print only the team template with this name.. |
+| `<NAME>` | Print only the team template with this name. |
 
 ### Options
 

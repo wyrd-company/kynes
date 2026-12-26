@@ -1445,3 +1445,43 @@ fn templates_uses_agent_credentials_and_rejects_non_answers_without_printing_sec
     assert_exit(&error, 3);
     assert!(!text(&error.stderr).contains(CLIENT_SECRET));
 }
+
+#[test]
+fn the_template_listing_shows_invisible_characters_and_explains_token_and_voucher_limits() {
+    let service = StandIn::start();
+    let template = json!({
+        "id": REQUEST_ID, "name": "release", "revision": 1, "label": "release\u{2028}night",
+        "operator-choice": null, "lifetime-seconds": 28_800, "limits": { "max-tokens": 5, "valid-for-seconds": 86_400 },
+        "grants": [{ "name": "merge", "value": "wyrd-company/ky\u{200b}nes", "delegable": false }],
+        "directives": ["right\u{202e}left", "line\nbreak", "tag\u{e0001}end", "It's \"quoted\" with a \\."],
+    });
+    let mut no_expiry = template.clone();
+    no_expiry["name"] = json!("no-expiry");
+    no_expiry["lifetime-seconds"] = Value::Null;
+    no_expiry["limits"] = Value::Null;
+    let listing = json!([template, no_expiry]);
+    service.route("/api/agent/templates", 200, listing.clone());
+    let client = Client::new(&service.url).credentials(&service.url, &literal());
+    let output = client.run("", &["templates"]);
+    assert_exit(&output, 0);
+    let shown = text(&output.stdout);
+    for line in [
+        r"  --label=$'release\u2028night'",
+        r"  --grant=$'merge=wyrd-company/ky\u200bnes'",
+        r"  --directive=$'right\u202eleft'",
+        r"  --directive=$'line\x0abreak'",
+        r"  --directive=$'tag\U000e0001end'",
+        r#"  --directive='It'\''s "quoted" with a \.'"#,
+        "  --ttl 8h",
+        "    --valid-for 1d",
+        "    --max-tokens 5",
+        "  Voucher limits (ignored for token requests)",
+        "  Tokens never expire.",
+    ] {
+        assert!(shown.contains(line), "missing {line:?} in {shown}");
+    }
+    assert!(!shown.contains(['\u{200b}', '\u{2028}', '\u{202e}', '\u{e0001}']));
+    let raw = client.run("", &["templates", "--json"]);
+    assert_exit(&raw, 0);
+    assert_eq!(serde_json::from_slice::<Value>(&raw.stdout).unwrap(), listing);
+}

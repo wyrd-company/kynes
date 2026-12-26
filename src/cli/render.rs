@@ -17,7 +17,7 @@ use crate::keys::KeySource;
 use crate::token::{Author, Context, Grant, Reason, Verification};
 
 /// Whether `character` is shown as itself.
-fn is_plain(character: char) -> bool {
+pub(super) fn is_plain(character: char) -> bool {
     character != '"' && character != '\\' && character.escape_debug().nth(1).is_none()
 }
 
