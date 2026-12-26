@@ -12,6 +12,8 @@ assets:
   - assets/requests-pending.png
   - assets/social-image.png
   - assets/template-revisions.png
+  - assets/voucher-detail.png
+  - assets/voucher-workflow.gif
   - examples/client.yml
   - examples/server.yml
   - schemas/configuration.client.schema.json
@@ -60,7 +62,7 @@ products:
           - group: Tutorials
             pages: [getting-started]
           - group: How-to guides
-            pages: [install, verify-a-token, delegate-a-token, request-a-token, create-a-token, use-templates]
+            pages: [install, verify-a-token, delegate-a-token, request-a-token, create-a-token, use-templates, use-vouchers]
           - group: Explanation
             pages: [overview]
       - section: Administration

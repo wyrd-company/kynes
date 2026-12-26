@@ -33,7 +33,7 @@ export function CopyButton({
       setCopied(true);
       toast.success(`Copied the ${label}.`);
     } catch {
-      const message = `The browser did not allow copying. Select the ${label} text and copy it yourself.`;
+      const message = `The browser did not allow copying. Select the ${label} and copy it yourself.`;
       if (inlineError) setError(message);
       else toast.error(message, { duration: Infinity });
     }

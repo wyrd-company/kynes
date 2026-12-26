@@ -32,7 +32,13 @@ export async function checkView(page: Page, name: string, mask: Locator[] = []) 
         nodes: violation.nodes.map((node) => node.target.join(" ")),
       }));
       expect(violations, `${name}, ${size.name}, ${scheme}`).toEqual([]);
-      if (folder) await page.screenshot({ path: `${folder}/${name}-${size.name}-${scheme}.png`, fullPage: true, mask });
+      if (folder)
+        await page.screenshot({
+          path: `${folder}/${name}-${size.name}-${scheme}.png`,
+          fullPage: true,
+          mask,
+          maskColor: "#535a6e",
+        });
     }
   }
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
