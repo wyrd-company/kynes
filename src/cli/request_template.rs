@@ -63,8 +63,12 @@ async fn prepare(service: &AgentService, file: PathBuf, scope: Option<Scope>, au
         .map_err(|_| usage("could not read the template"))?
         .map_err(|error| usage(format_args!("could not read --file: {error}")))?;
     const TERMS: &[&str] = &["label", "operator-choice", "grants", "directives", "lifetime-seconds", "limits"];
-    if body.keys().any(|key| !TERMS.contains(&key.as_str()) && !matches!(key.as_str(), "id" | "name" | "revision")) {
-        return Err(usage("use the fields of a template as printed by `kynes templates <name> --json`"));
+    if let Some(field) = body.keys().find(|key| !TERMS.contains(&key.as_str()) && !matches!(key.as_str(), "id" | "name" | "revision")) {
+        return Err(if field == "scope" {
+            usage("scope is not a field in --file: use --scope for a new template")
+        } else {
+            usage(format_args!("unknown field {field:?} in --file: use the fields printed by `kynes templates <name> --json`"))
+        });
     }
     let name = body
         .remove("name")
