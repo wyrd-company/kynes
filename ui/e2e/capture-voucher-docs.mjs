@@ -19,13 +19,14 @@ try {
   });
   const frames = [];
   async function frame(mask = []) {
-    frames.push(await page.screenshot({ mask, maskColor: "#535a6e" }));
+    frames.push(await page.screenshot({ mask, maskColor: "#535a6e", animations: "disabled" }));
   }
   await page.goto("/dev/sign-in?operator=boblangley");
   const nav = page.getByRole("navigation", { name: "Main" });
   await nav.getByRole("link", { name: "Key" }).click();
   await page.getByRole("button", { name: "Create keypair" }).click();
   await page.getByRole("heading", { name: "Your public key" }).waitFor();
+  await page.locator('[data-sonner-toast][data-type="success"]').waitFor({ state: "hidden" });
 
   await nav.getByRole("link", { name: "Vouchers" }).click();
   await page.getByRole("link", { name: "New voucher" }).click();
@@ -46,7 +47,7 @@ try {
   await page.getByRole("button", { name: "Preview", exact: true }).click();
   const preview = page.getByRole("heading", { name: "Voucher preview" });
   await preview.waitFor();
-  await preview.scrollIntoViewIfNeeded();
+  await preview.evaluate((heading) => heading.scrollIntoView({ block: "start", behavior: "instant" }));
   await frame();
   await page.getByRole("button", { name: "Create voucher", exact: true }).click();
   const text = page.getByTestId("voucher-text");
@@ -80,7 +81,8 @@ try {
   await frame();
   await page.getByRole("button", { name: "Cancel and revoke" }).click();
   await page.getByText("2 tokens are revoked.", { exact: false }).waitFor();
-  await page.getByRole("status").filter({ hasText: "2 tokens are revoked" }).scrollIntoViewIfNeeded();
+  const result = page.getByRole("status").filter({ hasText: "2 tokens are revoked" });
+  await page.waitForFunction((element) => document.activeElement === element, await result.elementHandle());
   await frame();
   execFileSync(
     "ffmpeg",
