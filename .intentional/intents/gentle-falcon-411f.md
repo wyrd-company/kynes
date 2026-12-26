@@ -2,10 +2,8 @@
 kynes: minor
 ---
 
-A thread collects the token it asked for, and nobody copies or pastes it. `kynes request --wait` waits for the operator's decision and writes the token to a file, and `kynes collect` does the same for a request that was already submitted, again and again while the token is live. Only the machine that submitted a request can collect its token: knowing the request's id or review link is not enough. A thread can request a token for another thread, collect it and pass it on.
+Agents and operators can use the same approval flow for tokens, vouchers and templates.
 
-A request survives a lost answer, a stopped command and a restart of the service: the command sends the same submission again, the service stores it once, and `kynes collect` resumes from the id the command printed first.
-
-When Kynes signs a token and cannot store it, the request stays in the operator's list with a button that stores the token, and signs nothing again. A request whose signing was interrupted when Kynes stopped is shown as interrupted, and the agent submits a new one. In 0.1.4 such a request disappeared from the list.
-
-A request submitted before the upgrade has no secret to collect with, so its token is still copied to the agent.
+- **Collect approvals from the command line.** An agent sends the operator a review link, waits for a decision with `--wait`, and collects the result itself. `kynes collect` resumes after a stopped command or service restart, and can restore a lost token while it is live. A request can name another thread as the token's holder. A token that was signed but could not be stored can be stored without signing again. Signing interrupted by a service stop is shown as interrupted and needs a new request.
+- **Reuse terms with templates.** Operators keep personal and team templates with revisions they can compare and restore. Templates can leave a value blank and include voucher limits. Agents can list team templates, request a token or voucher from one, and propose a template or a team revision for operator approval. A token's time to live starts at signing.
+- **Approve several tokens with a voucher.** Operators can create a voucher or edit and approve one an agent proposes. A voucher fixes the terms for tokens and limits how many it can produce, when it can be used, or both. The holder can get a token for itself or another thread, and can ask for fewer grants or a shorter token lifetime. Operators can see each use, stop issuance and revoke the issued tokens together. An interrupted signing can spend a use without yielding a token.
