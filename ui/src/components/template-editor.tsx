@@ -32,6 +32,9 @@ const SCOPES = [
 export function TemplateEditor({
   initialForm: startsWith,
   written,
+  locked = false,
+  revisionScope,
+  destination,
   keep,
   isNew = false,
   intro,
@@ -49,10 +52,14 @@ export function TemplateEditor({
   /** Holds the form as it is now, for who takes the operator away from it. */
   keep?: RefObject<TemplateForm>;
   isNew?: boolean;
+  locked?: boolean;
+  revisionScope?: TemplateScope;
+  /** The destination and comparison for a request, inside the fieldset that the save locks. */
+  destination?: (form: TemplateForm) => ReactNode;
   intro: ReactNode;
   save: (form: TemplateForm) => Promise<Template>;
   /** What follows a save, unless the operator has gone elsewhere by then. */
-  onSaved: (template: Template) => void;
+  onSaved?: (template: Template) => void;
   /** Handles an answer that is about more than one field, and says whether it did, or gives the template when it holds what was written already. */
   onRefused?: (error: ApiError, form: TemplateForm) => Promise<Template | boolean>;
   saveLabel: string;
@@ -89,19 +96,24 @@ export function TemplateEditor({
     fieldErrors.changing(...keys);
   }
 
-  const left = (key: string, event: FocusEvent) => fieldErrors.left(key, event, templateErrors(form));
+  const checked = () => {
+    const found = templateErrors(form);
+    if (!isNew) delete found.name;
+    return found;
+  };
+  const left = (key: string, event: FocusEvent) => fieldErrors.left(key, event, checked());
 
   const here = useStillHere();
   const saving = useMutation({
     mutationFn: save,
     onSuccess: (template) => {
-      if (here.current) onSaved(template);
+      if (here.current) onSaved?.(template);
     },
     onError: async (error, sent) => {
       try {
         const settled = error instanceof ApiError && (await onRefused?.(error, sent));
         if (typeof settled === "object") {
-          if (here.current) onSaved(settled);
+          if (here.current) onSaved?.(settled);
           return;
         }
         if (settled && here.current) return fieldErrors.clear();
@@ -128,7 +140,7 @@ export function TemplateEditor({
 
   function onSave(event: React.FormEvent) {
     event.preventDefault();
-    if (saving.isPending || blocked(form) !== null || show(templateErrors(form))) return;
+    if (saving.isPending || locked || blocked(form) !== null || show(checked())) return;
     saving.mutate(form);
   }
 
@@ -137,10 +149,12 @@ export function TemplateEditor({
   return (
     <form noValidate onSubmit={onSave} aria-describedby="template-editor-intro">
       {/* What is saved is what was sent, so nothing can be written until the answer is there. */}
-      <fieldset disabled={saving.isPending} className="flex min-w-0 flex-col gap-6">
+      <fieldset disabled={saving.isPending || locked} className="flex min-w-0 flex-col gap-6">
         <div id="template-editor-intro" className="text-muted-foreground -mt-2 max-w-prose">
           {intro}
         </div>
+
+        {destination?.(form)}
 
         {isNew && (
           <Section title="Its name and who it is for">
@@ -337,7 +351,7 @@ export function TemplateEditor({
               </Alert>
             </div>
           )}
-          {form.scope === "team" && (
+          {(isNew ? form.scope : (revisionScope ?? form.scope)) === "team" && (
             <p className="text-muted-foreground max-w-prose text-sm">
               This is a team template: every operator and every configured client can read what you save.
             </p>

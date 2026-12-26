@@ -131,6 +131,18 @@ pub(super) struct Pickup {
     pub status: Status,
     /// There when the request is approved.
     pub token: Option<String>,
+    pub template: Option<Value>,
+}
+
+impl Pickup {
+    /// An approved result must match the kind kept with the submission.
+    pub fn matches_kind(&self, template: bool) -> bool {
+        match self.status {
+            Status::Approved => self.token.is_none() == template,
+            Status::Interrupted | Status::Expired | Status::Revoked => !template,
+            _ => true,
+        }
+    }
 }
 
 impl Defined for Pickup {

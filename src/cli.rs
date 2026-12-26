@@ -15,6 +15,7 @@ mod output;
 pub mod pickup;
 mod render;
 pub mod request;
+pub mod request_template;
 pub mod serve;
 pub mod spec;
 pub mod templates;
@@ -45,7 +46,10 @@ pub enum Command {
     /// Submit a token request to the Kynes service for an operator to review, and with --wait collect the token. With a voucher it is approved at once, and the token is collected.
     #[command(after_long_help = help_tail(&["request"]))]
     Request(request::RequestArgs),
-    /// Collect the token of a request that was submitted from this machine, as often as needed while it is live.
+    /// Propose a new template or a revision of a team template for an operator to review.
+    #[command(after_long_help = help_tail(&["request-template"]))]
+    RequestTemplate(request_template::RequestTemplateArgs),
+    /// Collect what was approved for a request submitted from this machine.
     #[command(after_long_help = help_tail(&["collect"]))]
     Collect(pickup::CollectArgs),
     /// List the team's templates, or show one by name.
@@ -131,6 +135,16 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
         ],
     ),
     (
+        &["request-template"],
+        &[
+            (0, "The proposal is stored; with --wait, the approval result was collected."),
+            (1, "The service refused the proposal, an operator denied it, or the service no longer knows the request."),
+            (2, "The command line, template file, identity, credentials, configuration or state directory cannot be used."),
+            (3, "The service could not be reached or its answer could not be used. Once the request id is printed, kynes collect resumes."),
+            (5, "With --wait: --timeout ended the command before the approval result was collected; kynes collect resumes."),
+        ],
+    ),
+    (
         &["templates"],
         &[
             (0, "The team's templates, or the one named, are on standard output."),
@@ -145,10 +159,10 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
     (
         &["collect"],
         &[
-            (0, "The token was collected; its file is named in the output."),
+            (0, "The approved result was collected. For a token, its file is named in the output."),
             (
                 1,
-                "There is no token to collect: an operator denied the request or cancelled its voucher, the service stopped while it was signing the token, the token has expired or been revoked, or the service refused or does not know the request. Standard error says which.",
+                "There is no result to collect: an operator denied the request or cancelled its voucher, the service stopped while it was signing the token, the token has expired or been revoked, or the service refused or does not know the request. Standard error says which.",
             ),
             (
                 2,
@@ -158,7 +172,7 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
                 3,
                 "The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown; run the command again.",
             ),
-            (5, "The request is not decided yet, or --timeout ended the command before the token was collected; run the command again."),
+            (5, "The request is not decided yet, or --timeout ended the command before the result was collected; run the command again."),
         ],
     ),
     (&["whoami"], &[(0, "The identities were printed; there may be none."), (2, "The command line is wrong.")]),
@@ -209,6 +223,7 @@ pub const EXAMPLES: &[(CommandPath, &[&str])] = &[
         ],
     ),
     (&["templates"], &["kynes templates", "kynes templates release --json"]),
+    (&["request-template"], &["kynes templates release --json > release.json", "kynes request-template --file release.json --wait"]),
     (
         &["collect"],
         &["kynes collect 0123456789abcdef0123456789abcdef --wait --timeout 10m", "kynes collect 0123456789abcdef0123456789abcdef --json"],

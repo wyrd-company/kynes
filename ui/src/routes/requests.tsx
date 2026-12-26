@@ -5,6 +5,7 @@ import { useId } from "react";
 import { PageHeading } from "@/components/page";
 import { RequestClient } from "@/components/request-client";
 import { decisionWord, RequestStatusBadge } from "@/components/request-status";
+import { WHOEVER_SIGNS } from "@/components/template-contents";
 import { DirectiveList, GrantList } from "@/components/token-contents";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -42,7 +43,7 @@ export function RequestsView({ all, setAll }: { all: boolean; setAll: (all: bool
         <ListSkeleton />
       ) : requests.isError ? (
         <Alert variant="destructive">
-          <AlertTitle>The token requests could not be loaded</AlertTitle>
+          <AlertTitle>The requests could not be loaded</AlertTitle>
           <AlertDescription>
             <p>{describeError(requests.error)}</p>
             <Button variant="outline" size="sm" className="mt-2" onClick={() => requests.refetch()}>
@@ -55,7 +56,7 @@ export function RequestsView({ all, setAll }: { all: boolean; setAll: (all: bool
         <EmptyList all={all} />
       ) : (
         <ul
-          aria-label={all ? "All token requests" : "Token requests waiting for you"}
+          aria-label={all ? "All requests" : "Requests waiting for you"}
           className="bg-card divide-y rounded-lg border"
         >
           {requests.data.map((entry) => (
@@ -70,11 +71,11 @@ export function RequestsView({ all, setAll }: { all: boolean; setAll: (all: bool
 function EmptyList({ all }: { all: boolean }) {
   return (
     <div className="bg-card rounded-lg border px-6 py-10 text-center">
-      <h2 className="text-lg font-semibold">{all ? "No token requests" : "No pending requests"}</h2>
+      <h2 className="text-lg font-semibold">{all ? "No requests" : "No pending requests"}</h2>
       <p className="text-muted-foreground mx-auto mt-1 mb-4 max-w-prose">
         {all
-          ? "When an agent runs kynes request, its proposal appears here for you to review, edit, sign or deny."
-          : "Every token request has been decided, or no agent has submitted one yet."}
+          ? "Requests agents submit appear here for you to review."
+          : "Every request has been decided, or no agent has submitted one yet."}
       </p>
       <Button asChild variant="outline">
         <Link to="/tokens/new">
@@ -88,12 +89,7 @@ function EmptyList({ all }: { all: boolean }) {
 
 function ListSkeleton() {
   return (
-    <div
-      role="status"
-      aria-busy="true"
-      aria-label="Loading token requests"
-      className="bg-card divide-y rounded-lg border"
-    >
+    <div role="status" aria-busy="true" aria-label="Loading requests" className="bg-card divide-y rounded-lg border">
       {[0, 1, 2].map((row) => (
         <div key={row} className="grid gap-3 p-4 md:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_12rem_auto]">
           <div className="bg-muted h-5 w-40 animate-pulse rounded" />
@@ -109,6 +105,7 @@ function ListSkeleton() {
 function RequestItem({ entry, operator }: { entry: RequestEntry; operator: string }) {
   const headingId = useId();
   const shown = entry.approved ?? entry.requested;
+  const who = entry.kind === "template" ? entry.requested["requested-by"] : entry.requested.subject;
   return (
     <li
       aria-labelledby={headingId}
@@ -119,8 +116,9 @@ function RequestItem({ entry, operator }: { entry: RequestEntry; operator: strin
           <VisibleText text={shown.label} />
         </h2>
         <p className="text-muted-foreground mt-0.5 text-sm break-words">
-          {subjectKindLabel(shown.subject.kind)}:{" "}
-          <VisibleText text={shown.subject.id} className="inline-block max-w-full font-mono wrap-anywhere" />
+          {entry.kind === "template" ? "Template proposal · " : ""}
+          {subjectKindLabel(who.kind)}:{" "}
+          <VisibleText text={who.id} className="inline-block max-w-full font-mono wrap-anywhere" />
         </p>
         <p className="text-muted-foreground mt-0.5 text-sm">
           <RequestClient client={entry.client} />
@@ -128,7 +126,7 @@ function RequestItem({ entry, operator }: { entry: RequestEntry; operator: strin
       </div>
       <div className="flex min-w-0 flex-col gap-2 break-words">
         <GrantList
-          operator={entry["decided-by"] ?? operator}
+          operator={entry.kind === "template" ? WHOEVER_SIGNS : (entry["decided-by"] ?? operator)}
           choice={shown["operator-choice"] ?? null}
           grants={shown.grants ?? []}
         />

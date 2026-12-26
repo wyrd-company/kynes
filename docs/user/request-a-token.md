@@ -53,6 +53,8 @@ You can leave out `--label`. A grant matches a filled template grant first, then
 
 To request a personal template by name, use `--template operator/name`. Only the owner can review the request. A submission tells you whether that name exists. You learn the terms of the token when the owner approves and you collect it.
 
+To ask an operator to save a new template or a revision, use [a template proposal](use-templates.md#propose-a-template-or-revision).
+
 ## Collect the token
 
 Run `kynes collect` with the request's id. With `--wait` it ends once an operator has decided, and `--timeout` limits how long it waits:

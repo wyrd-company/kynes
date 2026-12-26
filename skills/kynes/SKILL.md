@@ -138,7 +138,20 @@ Act on the exit code of `kynes collect`, and of `kynes request`:
 
 **For another thread.** Name it with `--as t3-thread:<its thread id>` when you submit, and collect the token yourself. It is made out to that thread, so you pass it on as it is: do not run `kynes attenuate`, and expect your own `kynes verify` to say `not-holder`. Read the token file and send its content to the thread in a message, with what the work is and the service's address. Tell it to verify the token before it acts, because the operator may have changed what you asked for, and that `kynes skill` explains how.
 
-**Credentials.** `kynes request`, `kynes collect` and `kynes templates` send the name and secret of the client you run in, such as this workspace, which whoever set the workspace up keeps in `~/.config/kynes/credentials.yml`. Do not look for a secret elsewhere, and do not read or print the one they use. `kynes verify` and `kynes attenuate` need no credentials.
+## Propose a template or revision
+
+Export a team template, edit the file's terms, and submit the entire object. Keep its id, name and revision to propose a change to that template.
+
+```sh
+kynes templates release --json > release.json
+kynes request-template --file release.json --wait --timeout 9m
+```
+
+Pass the review URL from standard error to the operator while the command waits. If the revision changed before submission, export it again and apply your edits to the current revision. For a new template, give its name and terms without an id. The default scope is team. Use `--scope personal` to propose a personal template. Use `--file -` to read from standard input.
+
+On approval, the command prints the team revision the operator saved, or only that the proposal became a personal template. `kynes collect <request-id> --wait` resumes a submission or wait and can collect an approved proposal again.
+
+**Credentials.** `kynes request`, `kynes request-template`, `kynes collect` and `kynes templates` send the name and secret of the client you run in, such as this workspace, which whoever set the workspace up keeps in `~/.config/kynes/credentials.yml`. Do not look for a secret elsewhere, and do not read or print the one they use. `kynes verify` and `kynes attenuate` need no credentials.
 
 ## Get tokens with a voucher
 

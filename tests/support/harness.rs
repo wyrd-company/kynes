@@ -293,7 +293,9 @@ impl Pickup {
 
     pub fn submission(&self, proposed: &Value) -> Value {
         let mut submission = proposed.clone();
-        submission["kind"] = json!("token");
+        if submission.get("kind").is_none() {
+            submission["kind"] = json!("token");
+        }
         submission["pickup-hash"] = json!(self.hash());
         submission
     }

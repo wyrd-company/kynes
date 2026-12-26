@@ -43,6 +43,27 @@ Open the template and click **Edit**. Saving adds a revision. Earlier revisions 
 
 When someone else saved a revision while you were editing, yours is not saved yet. The form shows what they changed and what your version changes in that. Change your version, save it as the next revision, or click **Drop my changes**. When the template was deleted meanwhile, you can save what you wrote as a new one.
 
+## Propose a template or revision
+
+Export the team template you want to change, edit its terms in the JSON file, and submit the whole object. Keep its `id`, `name` and `revision` to propose a revision of that template.
+
+```sh
+kynes templates release --json > release.json
+kynes request-template --file release.json --wait
+```
+
+Give the operator the review URL printed on standard error. Use `--file -` to read one JSON object from standard input. To propose a new template, supply its name and terms without an `id`. The proposed scope is team unless you use `--scope personal`. A blank grant value is `null`. If the revision you exported is no longer current, export it again and apply your edits to that revision.
+
+After approval, the waiting command prints the approved team revision, including any changes the operator made. It prints an approval message alone for a personal template. If you submitted without `--wait` or stopped the command, run `kynes collect <request-id> --wait`. You can collect a template approval again after the template changes or is deleted.
+
+## Review a template proposal
+
+Open the review URL or choose the proposal in **Requests**. For a revision, the comparison shows what the proposed terms change in the current revision, and the page says if the agent read an earlier one. Review the proposed terms and edit any field you want to change.
+
+Choose a destination before approving. **New template** lets you set the name and choose **Personal** or **Team**. You can also add a revision to a team template or one of your personal templates. A team approval shares what you save with the agent. A personal approval shares only the fact that you approved. **Deny request** closes the proposal without saving anything.
+
+When a revision is saved during your review, Kynes refreshes the comparison and keeps your edits for another approval. A proposal keeps its original template's identity when a template is deleted and its name is reused. Choose a destination explicitly when the original is gone.
+
 ## Delete a template
 
 Open the template, click **Delete** and confirm. The question says how many revisions there are and who saved the latest. This deletes them all, for a team template for every operator, and cannot be undone. Tokens and requests made from it stay as they are.

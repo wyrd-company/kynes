@@ -117,7 +117,7 @@ export interface TokenEntry {
 }
 
 /** What a request asks an operator to approve. */
-export type RequestKind = "token";
+export type RequestKind = "token" | "template";
 
 export interface RequestTemplate {
   name: string;
@@ -131,9 +131,15 @@ export interface ProposedToken extends Omit<TokenRequest, "grants"> {
   template?: RequestTemplate;
 }
 
-export interface RequestEntry {
+export type TemplateProposal = Terms & { "requested-by": Subject } & (
+    | { name: string; scope: TemplateScope }
+    | { revises: string; replaces: number; "source-name": string }
+  );
+
+export type TemplateDestination = { name: string; scope: TemplateScope } | { id: string; replaces: number };
+
+interface RequestRecord {
   id: string;
-  kind: RequestKind;
   status: RequestStatus;
   /** The client the request came from, or null for one stored before clients had credentials. */
   client: string | null;
@@ -143,12 +149,24 @@ export interface RequestEntry {
   "token-id": string | null;
   /** The voucher that approved the request, or null when an operator decides it. */
   "presented-voucher-id": string | null;
+}
+
+export interface TokenRequestEntry extends RequestRecord {
+  kind: "token";
   requested: ProposedToken;
   approved: TokenRequest | null;
 }
 
+export interface TemplateRequestEntry extends RequestRecord {
+  kind: "template";
+  requested: TemplateProposal;
+  approved: Template | null;
+}
+
+export type RequestEntry = TokenRequestEntry | TemplateRequestEntry;
+
 export interface ApprovedRequest {
-  request: RequestEntry;
+  request: TokenRequestEntry;
   token: TokenEntry;
 }
 
@@ -271,6 +289,12 @@ export const api = {
   request: (id: string) => request<RequestEntry>("GET", `/api/requests/${encodeURIComponent(id)}`),
   approveRequest: (id: string, body: TokenRequest) =>
     request<ApprovedRequest>("POST", `/api/requests/${encodeURIComponent(id)}/approve`, body),
+  approveTemplateRequest: (id: string, body: Terms & TemplateDestination) =>
+    request<{ request: TemplateRequestEntry; template: Template }>(
+      "POST",
+      `/api/requests/${encodeURIComponent(id)}/approve`,
+      body,
+    ),
   denyRequest: (id: string) => request<RequestEntry>("POST", `/api/requests/${encodeURIComponent(id)}/deny`),
   templates: () => request<{ templates: Template[] }>("GET", "/api/templates").then((answer) => answer.templates),
   template: (id: string) => request<Template>("GET", `/api/templates/${encodeURIComponent(id)}`),

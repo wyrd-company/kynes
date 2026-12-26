@@ -1406,6 +1406,7 @@ fn an_answer_that_the_endpoint_does_not_give_changes_nothing() {
     // A new agent endpoint fails here until it has a row below.
     assert_eq!(openapi.agent_endpoints(), BTreeSet::from([submission, pickup, listing].map(str::to_owned)));
     check_template_list_answers(&openapi, listing);
+    check_template_pickup_answers(&openapi, pickup);
     // Each command takes a moment, so they are shared out.
     const PARTS: usize = 4;
     std::thread::scope(|scope| {
@@ -1464,6 +1465,8 @@ fn an_answer_that_the_endpoint_does_not_give_changes_nothing() {
                         "voucher-used-up",
                         "voucher-expired",
                         "no-keypair",
+                        "template-changed",
+                        "template-name-in-use",
                         "x",
                     ];
                     answers.extend(codes.map(|code| (status, json!({ "code": code, "message": "No." }))));
@@ -1502,7 +1505,8 @@ fn an_answer_that_the_endpoint_does_not_give_changes_nothing() {
                     }
                     let defined = openapi.check("POST", &uri, None, status, Some("application/json"), known.to_string().as_bytes()).is_ok()
                         && known.get("id").is_none_or(|answered| *answered == json!(id))
-                        && known.get("token").is_none_or(|answered| *answered == json!(token));
+                        && known.get("token").is_none_or(|answered| *answered == json!(token))
+                        && !(endpoint == pickup && known["status"] == "approved" && known.get("token").is_none());
                     let ended = act(status, &answer);
                     let what = format!("{endpoint} answered {status} {answer}: {ended:?}");
                     let (code, stdout, stderr, left) = &ended;
@@ -1521,6 +1525,63 @@ fn an_answer_that_the_endpoint_does_not_give_changes_nothing() {
             });
         }
     });
+}
+
+/// Both new pickup forms are compared against the endpoint definition and the request's saved kind.
+fn check_template_pickup_answers(openapi: &OpenApi, endpoint: &str) {
+    let world = World::new();
+    let agent = world.agent();
+    std::fs::write(agent.home.path().join("draft.json"), r#"{"name":"draft","label":"Draft"}"#).unwrap();
+    let id = agent.run(&["request-template", "--file", "draft.json", "--json"], 0).json()["id"].as_str().unwrap().to_owned();
+    let uri = endpoint.split_once(' ').unwrap().1.replace("{id}", &id);
+    let team = json!({
+        "id": "0123456789abcdef0123456789abcdef", "name": "draft", "revision": 2, "label": "Edited",
+        "operator-choice": null, "grants": [{ "name": "merge", "value": null, "delegable": false }], "directives": [],
+        "lifetime-seconds": null, "limits": null,
+    });
+    let personal = json!({ "status": "approved" });
+    let shared = json!({ "status": "approved", "template": team });
+    let mut cases = vec![personal.clone(), shared.clone(), json!({ "status": "denied", "template": team })];
+    cases.extend(spoiled(&shared));
+    let mut unknown = shared.clone();
+    unknown["template"]["later-field"] = json!("ignored");
+    cases.push(unknown);
+    let mut bad_grant = shared.clone();
+    bad_grant["template"]["grants"][0]["value"] = json!(17);
+    cases.push(bad_grant);
+    let mut mixed = shared.clone();
+    mixed["token"] = json!("kynes.alice.AAAA");
+    cases.push(mixed);
+    let mut leaks = shared.clone();
+    leaks["template"]["directives"] = json!([SECRET]);
+    cases.push(leaks);
+
+    let before: Vec<_> = agent.files(&id).into_iter().map(|name| (name.clone(), agent.file(&id, &name))).collect();
+    for status in [200, 201] {
+        for answer in &cases {
+            let mut known = answer.clone();
+            if let Some(fields) = known.as_object_mut() {
+                fields.retain(|field, _| matches!(field.as_str(), "status" | "template" | "token"));
+            }
+            if let Some(template) = known.get_mut("template").and_then(Value::as_object_mut) {
+                template.remove("later-field");
+            }
+            let defined = openapi.check("POST", &uri, None, status, Some("application/json"), known.to_string().as_bytes()).is_ok()
+                && !answer.to_string().contains(SECRET);
+            world.gate.then([At::Answer(status, answer.to_string())]);
+            let ended = Ended::from(agent.command(&["collect", &id, "--json"]).output().unwrap());
+            let expected = if defined { 0 } else { 3 };
+            assert_eq!(ended.code, Some(expected), "HTTP {status} {answer}: {ended:?}");
+            let ended = agent.check(ended, expected);
+            if defined {
+                assert_eq!(ended.json(), json!({ "id": id, "status": "approved", "template": known.get("template") }));
+            } else {
+                assert!(ended.stdout.is_empty(), "{ended:?}");
+            }
+            let files: Vec<_> = agent.files(&id).into_iter().map(|name| (name.clone(), agent.file(&id, &name))).collect();
+            assert_eq!(files, before);
+        }
+    }
 }
 
 /// The listing row of the agent answer table. It has no request id; even when a request already exists, listing is read-only.
@@ -1794,4 +1855,135 @@ fn listing_the_release_template_and_waiting_for_approval_yields_the_token_it_des
     assert_eq!(verified["label"], "Release");
     let time = |field: &str| OffsetDateTime::parse(verified[field].as_str().unwrap(), &Rfc3339).unwrap();
     assert_eq!(time("expires") - time("issued"), time::Duration::hours(8));
+}
+
+#[test]
+fn exported_team_template_can_be_edited_submitted_and_collected_as_the_next_revision() {
+    let world = World::new();
+    let agent = world.agent();
+    let (status, original) = world.operate(
+        Method::POST,
+        "/api/templates",
+        Some(&json!({
+            "name": "release", "scope": "team", "label": "Release",
+            "grants": [{ "name": "merge", "value": null, "delegable": false }],
+            "lifetime-seconds": 28_800,
+        })),
+    );
+    assert_eq!(status, 201, "{original}");
+    let exported = agent.run(&["templates", "release", "--json"], 0).json();
+    assert_eq!(exported["id"], original["id"]);
+    assert_eq!(exported["revision"], 1);
+    let path = agent.home.path().join("release.json");
+    let mut changed = exported.clone();
+    changed["directives"] = json!(["Wait for green CI."]);
+    std::fs::write(&path, changed.to_string()).unwrap();
+
+    let path = path.to_str().unwrap();
+    let mut waiting = agent.start(&["request-template", "--file", path, "--wait", "--timeout", "20s", "--json"]);
+    waiting.await_line("An operator reviews it at");
+    let id = waiting.id.clone();
+    assert_eq!(world.requests()[&id], "pending");
+    let original_path = format!("/api/templates/{}", exported["id"].as_str().unwrap());
+    assert_eq!(world.operate(Method::GET, &original_path, None).1, original);
+
+    // While the command is waiting, the operator edits the proposal and approves it.
+    let approval = json!({
+        "id": exported["id"], "replaces": 1, "label": "Release approved",
+        "grants": changed["grants"], "directives": changed["directives"], "lifetime-seconds": changed["lifetime-seconds"],
+    });
+    assert_eq!(world.operate(Method::POST, &format!("/api/requests/{id}/approve"), Some(&approval)).0, 201);
+    let result = agent.check(waiting.wait(), 0).json();
+    assert_eq!(result["status"], "approved");
+    assert_eq!(result["template"]["id"], exported["id"]);
+    assert_eq!(result["template"]["revision"], 2);
+    assert_eq!(result["template"]["label"], "Release approved");
+    assert_eq!(result["template"]["directives"], changed["directives"]);
+    assert_eq!(result["template"]["grants"], changed["grants"]);
+    assert!(!agent.dir(&id).join("token").exists());
+    assert_eq!(agent.run(&["collect", &id, "--json"], 0).json()["template"], result["template"]);
+    assert_eq!(agent.run(&["templates", "release", "--json"], 0).json(), result["template"]);
+
+    // A changed name is a local error; the old revision with the correct name is a service refusal.
+    changed["name"] = json!("different");
+    std::fs::write(path, changed.to_string()).unwrap();
+    let before = world.requests();
+    agent.run(&["request-template", "--file", path], 2);
+    std::fs::write(path, exported.to_string()).unwrap();
+    agent.run(&["request-template", "--file", path], 1);
+    assert_eq!(world.requests(), before);
+    assert_eq!(agent.kept(), [id]);
+}
+
+#[test]
+fn template_proposal_from_stdin_can_be_collected_privately_or_denied() {
+    let world = World::new();
+    let agent = world.agent();
+    let submit = || {
+        let mut child = agent
+            .command(&["request-template", "--file", "-", "--as", "other:proposer", "--scope", "personal", "--json"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(br#"{"name":"draft","label":"Original proposal"}"#).unwrap();
+        let receipt = agent.check(child.wait_with_output().unwrap().into(), 0).json();
+        assert_eq!(receipt["status"], "pending");
+        let id = receipt["id"].as_str().unwrap().to_owned();
+        let pending = world.operate(Method::GET, &format!("/api/requests/{id}"), None).1;
+        assert_eq!(pending["requested"]["requested-by"], json!({ "kind": "other", "id": "proposer" }));
+        assert_eq!(pending["requested"]["scope"], "personal");
+        id
+    };
+
+    let id = submit();
+    let pending = agent.run(&["collect", &id, "--json"], 5);
+    assert_eq!(pending.json(), json!({ "id": id, "status": "pending" }));
+    assert!(pending.stderr.contains("/requests/"));
+    let approval = json!({ "scope": "personal", "name": "only-alice", "label": "Alice's own terms" });
+    assert_eq!(world.operate(Method::POST, &format!("/api/requests/{id}/approve"), Some(&approval)).0, 201);
+    let collected = agent.run(&["collect", &id, "--json"], 0);
+    assert_eq!(collected.json(), json!({ "id": id, "status": "approved", "template": null }));
+    let printed = agent.run(&["collect", &id], 0).stdout;
+    assert!(printed.contains("Approved as a personal template."));
+    assert!(!printed.contains("only-alice") && !printed.contains("Alice's own terms"));
+    assert!(!agent.dir(&id).join("token").exists());
+    assert!(!agent.dir(&id).join("template").exists());
+
+    let denied = submit();
+    world.deny(&denied);
+    assert_eq!(agent.run(&["collect", &denied, "--json"], 1).json()["status"], "denied");
+    assert!(!agent.dir(&denied).exists());
+}
+
+#[test]
+fn template_proposal_timeout_covers_input_sending_and_waiting() {
+    let world = World::new();
+    let agent = world.agent();
+    let flags = ["request-template", "--file", "-", "--wait", "--timeout", "1s"];
+    let mut child = agent.command(&flags).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let input = child.stdin.take().unwrap();
+    let ended = agent.check(child.wait_with_output().unwrap().into(), 3);
+    drop(input);
+    assert!(ended.stderr.contains("before anything was sent"));
+    assert!(agent.kept().is_empty());
+
+    std::fs::write(agent.home.path().join("draft.json"), r#"{"name":"draft","label":"Draft"}"#).unwrap();
+    world.gate.then([At::HoldAnswer]);
+    let mut file_flags = flags;
+    file_flags[2] = "draft.json";
+    let sent_only = agent.start(&file_flags);
+    let resumable = sent_only.id.clone();
+    agent.check(sent_only.wait(), 3);
+    assert_eq!(world.requests()[&resumable], "pending");
+    assert!(agent.dir(&resumable).join("submission.json").exists());
+    agent.run(&["collect", &resumable, "--json"], 5);
+    assert!(!agent.dir(&resumable).join("submission.json").exists());
+
+    let waiting = agent.start(&file_flags);
+    let id = waiting.id.clone();
+    agent.check(waiting.wait(), 5);
+    assert_eq!(world.requests()[&id], "pending");
+    assert!(agent.dir(&id).join("receipt.json").exists());
 }

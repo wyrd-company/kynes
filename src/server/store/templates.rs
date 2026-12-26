@@ -4,7 +4,9 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
-use super::{Store, StoreError};
+use serde::{Deserialize, Serialize};
+
+use super::{AddOutcome, RequestKind, RequestRecord, RequestStatus, Store, StoreError, insert_request, request_by_id};
 
 /// Added by schema version 4. An owner need not have a keypair, so it refers to no row of `operators`.
 pub(super) const SCHEMA: &str = "
@@ -27,7 +29,7 @@ CREATE TABLE template_revisions (
 ";
 
 /// A template with its current revision.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TemplateRecord {
     pub id: String,
     /// The operator it is personal to, or `None` when it is the team's.
@@ -37,7 +39,7 @@ pub struct TemplateRecord {
 }
 
 /// One revision of a template.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RevisionRecord {
     /// 1 for the first. The highest is the current one.
     pub number: i64,
@@ -68,6 +70,34 @@ pub enum ReviseOutcome {
     /// The operator has no such template.
     NotFound,
     /// Nothing was added, because this is the current revision and not the one it replaces.
+    Changed(RevisionRecord),
+}
+
+/// Which team template, if any, an agent is proposing a revision of.
+pub enum ProposalTarget {
+    NewTeam(String),
+    NewPersonal,
+    Revision { id: String, replaces: i64 },
+}
+
+pub enum ProposalOutcome {
+    Submitted(AddOutcome),
+    NameInUse,
+    UnknownTeamTemplate,
+    Changed,
+}
+
+pub enum TemplateDestination {
+    New(TemplateRecord),
+    Revision { id: String, new: NewRevision },
+}
+
+pub enum TemplateApproval {
+    Approved { request: Box<RequestRecord>, template: Box<TemplateRecord> },
+    AlreadyDecided { status: RequestStatus, decided_by: Option<String> },
+    MissingRequest,
+    MissingTemplate,
+    NameInUse,
     Changed(RevisionRecord),
 }
 
@@ -110,19 +140,42 @@ fn add_revision(connection: &Connection, template_id: &str, revision: &RevisionR
     Ok(())
 }
 
+fn insert_template(connection: &Connection, record: &TemplateRecord) -> rusqlite::Result<bool> {
+    let added = connection.execute(
+        "INSERT INTO templates (id, owner, name) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+        params![record.id, record.owner, record.name],
+    )?;
+    if added == 0 {
+        return Ok(false);
+    }
+    add_revision(connection, &record.id, &record.current)?;
+    Ok(true)
+}
+
+fn insert_revision(connection: &Connection, operator: &str, id: &str, new: NewRevision) -> rusqlite::Result<ReviseOutcome> {
+    let Some(mut template) = readable_template(connection, operator, id)? else { return Ok(ReviseOutcome::NotFound) };
+    if template.current.number != new.replaces {
+        return Ok(ReviseOutcome::Changed(template.current));
+    }
+    template.current = RevisionRecord {
+        number: template.current.number + 1,
+        content: new.content,
+        author: operator.to_owned(),
+        created: new.created,
+        request_id: new.request_id,
+    };
+    add_revision(connection, id, &template.current)?;
+    Ok(ReviseOutcome::Added(Box::new(template)))
+}
+
 impl Store {
     /// Stores a template with its first revision. Returns `false`, and stores nothing, when its name is in use where it has to be unique: among the team's, or among its owner's.
     pub async fn add_template(&self, record: TemplateRecord) -> Result<bool, StoreError> {
         self.run(move |connection| {
             let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let added = transaction.execute(
-                "INSERT INTO templates (id, owner, name) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
-                params![record.id, record.owner, record.name],
-            )?;
-            if added == 0 {
+            if !insert_template(&transaction, &record)? {
                 return Ok(false);
             }
-            add_revision(&transaction, &record.id, &record.current)?;
             transaction.commit()?;
             Ok(true)
         })
@@ -187,20 +240,99 @@ impl Store {
         let (operator, id) = (operator.to_owned(), id.to_owned());
         self.run(move |connection| {
             let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let Some(mut template) = readable_template(&transaction, &operator, &id)? else { return Ok(ReviseOutcome::NotFound) };
-            if template.current.number != new.replaces {
-                return Ok(ReviseOutcome::Changed(template.current));
-            }
-            template.current = RevisionRecord {
-                number: template.current.number + 1,
-                content: new.content,
-                author: operator,
-                created: new.created,
-                request_id: new.request_id,
-            };
-            add_revision(&transaction, &id, &template.current)?;
+            let outcome = insert_revision(&transaction, &operator, &id, new)?;
             transaction.commit()?;
-            Ok(ReviseOutcome::Added(Box::new(template)))
+            Ok(outcome)
+        })
+        .await
+    }
+
+    /// Checks the proposal's target and stores the pending request against the same database state.
+    pub async fn add_template_proposal(&self, mut record: RequestRecord, target: ProposalTarget) -> Result<ProposalOutcome, StoreError> {
+        self.run(move |connection| {
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if let Some(known) = request_by_id(&transaction, &record.id)? {
+                return Ok(ProposalOutcome::Submitted(AddOutcome::Known(Box::new(known))));
+            }
+            match target {
+                ProposalTarget::NewTeam(name) => {
+                    let exists = transaction.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM templates WHERE owner IS NULL AND name = ?1)",
+                        [name],
+                        |row| row.get::<_, bool>(0),
+                    )?;
+                    if exists {
+                        return Ok(ProposalOutcome::NameInUse);
+                    }
+                }
+                ProposalTarget::NewPersonal => {}
+                ProposalTarget::Revision { id, replaces } => {
+                    let current = transaction
+                        .query_row(&format!("{} AND id = ?2", select_readable()), params![None::<String>, id], template_record)
+                        .optional()?;
+                    let Some(current) = current else { return Ok(ProposalOutcome::UnknownTeamTemplate) };
+                    if current.current.number != replaces {
+                        return Ok(ProposalOutcome::Changed);
+                    }
+                    // Keep the source name for review even if its template is deleted.
+                    record.request = transaction.query_row(
+                        "SELECT json_set(?1, '$.source-name', ?2)",
+                        params![record.request, current.name],
+                        |row| row.get(0),
+                    )?;
+                }
+            }
+            insert_request(&transaction, &record)?;
+            transaction.commit()?;
+            Ok(ProposalOutcome::Submitted(AddOutcome::Added))
+        })
+        .await
+    }
+
+    /// Creates the requested revision and decides the proposal together, or changes nothing.
+    pub async fn approve_template(
+        &self,
+        id: &str,
+        operator: &str,
+        at: i64,
+        target: TemplateDestination,
+    ) -> Result<TemplateApproval, StoreError> {
+        let (id, operator) = (id.to_owned(), operator.to_owned());
+        self.run(move |connection| {
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let Some(mut request) = request_by_id(&transaction, &id)? else {
+                return Ok(TemplateApproval::MissingRequest);
+            };
+            if request.kind != RequestKind::Template {
+                return Ok(TemplateApproval::MissingRequest);
+            }
+            if request.status != RequestStatus::Pending {
+                return Ok(TemplateApproval::AlreadyDecided { status: request.status, decided_by: request.decided_by });
+            }
+            let template = match target {
+                TemplateDestination::New(record) => {
+                    if !insert_template(&transaction, &record)? {
+                        return Ok(TemplateApproval::NameInUse);
+                    }
+                    Box::new(record)
+                }
+                TemplateDestination::Revision { id, new } => match insert_revision(&transaction, &operator, &id, new)? {
+                    ReviseOutcome::Added(record) => record,
+                    ReviseOutcome::NotFound => return Ok(TemplateApproval::MissingTemplate),
+                    ReviseOutcome::Changed(current) => return Ok(TemplateApproval::Changed(current)),
+                },
+            };
+            let approved = serde_json::to_string(&template).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            transaction.execute(
+                "UPDATE requests SET status = 'approved', decided_by = ?2, decided_at = ?3, final_request = ?4 WHERE id = ?1",
+                params![id, operator, at, approved],
+            )?;
+            transaction.commit()?;
+            request.status = RequestStatus::Approved;
+            request.decided_by = Some(operator);
+            request.decided_at = Some(at);
+            request.final_request = Some(approved);
+            Ok(TemplateApproval::Approved { request: Box::new(request), template })
         })
         .await
     }

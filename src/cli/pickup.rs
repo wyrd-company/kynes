@@ -49,7 +49,7 @@ const HOLD: Duration = Duration::from_secs(30);
 /// Whether a command waits for the decision, and for how long.
 #[derive(Debug, Args)]
 pub struct WaitArgs {
-    /// Wait until the request is decided, then collect the token.
+    /// Wait until the request is decided, then collect the result.
     #[arg(long)]
     pub wait: bool,
     /// Stop waiting this long after the command started, such as 90s, 10m or 2h. `kynes collect` resumes. Needs --wait.
@@ -124,6 +124,8 @@ struct Outcome {
     review_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     token_file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    template: Option<Value>,
 }
 
 // The state directory.
@@ -144,6 +146,8 @@ const SUBMISSION: &str = "submission.json";
 const RECEIPT: &str = "receipt.json";
 /// The collected token.
 const TOKEN: &str = "token";
+/// Written for template requests. Older directories without one are token requests.
+const REQUEST_KIND: &str = "kind";
 
 impl Saved {
     /// The directory for `id`: `requests/<id>` under `$XDG_STATE_HOME/kynes`,
@@ -160,11 +164,12 @@ impl Saved {
     /// Creates the directory with the submission that is about to be sent. The
     /// secret comes last, so that what a stopped command leaves half made is
     /// not taken for a request that was sent.
-    fn create(&self, pickup_secret: &SecretString, service: &Url, body: &str) -> Result<(), Stop> {
+    fn create(&self, pickup_secret: &SecretString, service: &Url, body: &str, kind: &str) -> Result<(), Stop> {
         let written = private_directory(self.dir.parent().unwrap_or(&self.dir), true)
             .and_then(|()| private_directory(&self.dir, false))
             .and_then(|()| self.write(SUBMISSION, body))
             .and_then(|()| self.write(SERVICE_URL, service.as_str()))
+            .and_then(|()| if kind == "template" { self.write(REQUEST_KIND, kind) } else { Ok(()) })
             .and_then(|()| self.write(PICKUP_SECRET, pickup_secret.expose()));
         written.map_err(|error| {
             self.remove();
@@ -186,7 +191,15 @@ impl Saved {
         Ok((SecretString::new(read(PICKUP_SECRET)?), url))
     }
 
-    /// The body of a submission that may not have reached the service. It holds the voucher that the request presents.
+    fn is_template(&self) -> Result<bool, Stop> {
+        match fs::read_to_string(self.dir.join(REQUEST_KIND)) {
+            Ok(kind) => Ok(kind == "template"),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(self.unusable(&error)),
+        }
+    }
+
+    /// The body of a submission that may not have reached the service. It can hold a voucher presented for a token.
     fn submission(&self) -> Result<Option<String>, Stop> {
         match fs::read_to_string(self.dir.join(SUBMISSION)) {
             Ok(body) => Ok(Some(body)),
@@ -324,8 +337,23 @@ pub(super) async fn submit(
     wait: &WaitArgs,
     json: bool,
 ) -> u8 {
+    submit_prepared(kind, agent, wait, json, async |_| content.await).await
+}
+
+/// Prepares the submission within the command's deadline, using one authenticated service.
+pub(super) async fn submit_prepared(
+    kind: &str,
+    agent: &AgentArgs,
+    wait: &WaitArgs,
+    json: bool,
+    prepare: impl AsyncFnOnce(&AgentService) -> Result<Map<String, Value>, Stop>,
+) -> u8 {
     match Follow::new(false, wait, json) {
-        Ok(follow) => follow.to_the_end(async { follow.submit(kind, content.await?, agent).await }).await,
+        Ok(follow) => follow.to_the_end(async {
+            let service = AgentService::open(agent, None).await?;
+            let content = prepare(&service).await?;
+            follow.submit(kind, content, service).await
+        }).await,
         Err(Stop(code)) => code,
     }
 }
@@ -413,55 +441,56 @@ impl Follow {
         }
     }
 
-    async fn submit(&self, kind: &str, mut content: Map<String, Value>, agent: &AgentArgs) -> Result<u8, Stop> {
+    async fn submit(&self, kind: &str, mut content: Map<String, Value>, service: AgentService) -> Result<u8, Stop> {
+        let template = kind == "template";
         // No argument holds one, but the variables that name the subject may.
         if let Some((field, _)) = content.iter().find(|(name, field)| *name != "voucher" && voucher::is_in(field)) {
             return Err(usage(format_args!(
                 "the request's {field} would hold the text of a voucher, which whoever reads the request could use"
             )));
         }
-        let service = AgentService::open(agent, None).await?;
         let (pickup_secret, pickup_hash, id) = new_pickup_secret()?;
         content.insert("kind".to_owned(), json!(kind));
         content.insert("pickup-hash".to_owned(), json!(pickup_hash));
         let body = Value::Object(content).to_string();
         let saved = Saved::locate(id)?;
-        saved.create(&pickup_secret, service.url(), &body)?;
+        saved.create(&pickup_secret, service.url(), &body, kind)?;
         // From here on the request can be resumed, so the id is printed before anything is sent.
         say!("Request {id}: `kynes collect {id}` collects the result, and resumes this command if it stops.", id = saved.id);
         self.resumable.replace(Some(saved.id.clone()));
         let service = self.about(service, &pickup_secret, Some(&body));
 
-        let outcome = self.send(&service, &saved, body).await?;
+        let outcome = self.send(&service, &saved, body, template).await?;
         if let Some(why) = self.why_no_token(outcome.status) {
-            return Ok(self.no_token(&saved, &outcome, why));
+            return Ok(self.no_token(&saved, &outcome, why, template));
         }
         if self.wait || self.presents_voucher.get() {
-            return self.pick_up(&service, &saved, &pickup_secret, outcome).await;
+            return self.pick_up(&service, &saved, &pickup_secret, outcome, template).await;
         }
-        self.print("Token request submitted.", &outcome);
+        self.print(if template { "Template proposal submitted." } else { "Token request submitted." }, &outcome);
         Ok(0)
     }
 
     async fn collect(&self, args: &CollectArgs) -> Result<u8, Stop> {
         let saved = Saved::locate(args.id.clone())?;
         let (pickup_secret, url) = saved.read()?;
+        let template = saved.is_template()?;
         self.resumable.replace(Some(args.id.clone()));
         let service = AgentService::open(&args.agent, Some(&url)).await?;
         let submission = saved.submission()?;
         let service = self.about(service, &pickup_secret, submission.as_deref());
-        let mut outcome = Outcome { id: args.id.clone(), status: Status::Pending, created_at: None, review_url: None, token_file: None };
+        let mut outcome = Outcome { id: args.id.clone(), status: Status::Pending, created_at: None, review_url: None, token_file: None, template: None };
         if let Some(Submitted { receipt, presents_voucher }) = saved.receipt() {
             outcome.review_url = Some(receipt.review_url);
             self.presents_voucher.set(presents_voucher || self.presents_voucher.get());
         }
         if let Some(body) = submission {
-            outcome = self.send(&service, &saved, body).await?;
+            outcome = self.send(&service, &saved, body, template).await?;
             if let Some(why) = self.why_no_token(outcome.status) {
-                return Ok(self.no_token(&saved, &outcome, why));
+                return Ok(self.no_token(&saved, &outcome, why, template));
             }
         }
-        self.pick_up(&service, &saved, &pickup_secret, outcome).await
+        self.pick_up(&service, &saved, &pickup_secret, outcome, template).await
     }
 
     /// `service`, called about the request with this pickup secret, whose
@@ -490,8 +519,13 @@ impl Follow {
 
     /// Sends the saved submission until the service answers whether it is
     /// stored. The same body never makes a second request.
-    async fn send(&self, service: &AgentService, saved: &Saved, body: String) -> Result<Outcome, Stop> {
-        let attempt = async |_| service.call::<Receipt>(&saved.id, body.clone(), Duration::ZERO).await;
+    async fn send(&self, service: &AgentService, saved: &Saved, body: String, template: bool) -> Result<Outcome, Stop> {
+        let attempt = async |_| match service.call::<Receipt>(&saved.id, body.clone(), Duration::ZERO).await? {
+            Answer::Done(receipt) if template && receipt.status == Status::Interrupted => {
+                Ok(Answer::None("the service answered, but not as Kynes does for this kind of request".to_owned()))
+            }
+            answer => Ok(answer),
+        };
         let answer = self.answered(attempt, |receipt: Receipt| {
             let outcome = Outcome {
                 id: receipt.id.clone(),
@@ -499,6 +533,7 @@ impl Follow {
                 created_at: Some(receipt.created_at.clone()),
                 review_url: Some(receipt.review_url.clone()),
                 token_file: None,
+                template: None,
             };
             saved.submitted(receipt, self.presents_voucher.get());
             outcome
@@ -513,7 +548,8 @@ impl Follow {
             }
             Err(ServiceError { code, message, field }) => {
                 let about = field.filter(|field| !field.is_empty()).unwrap_or(code);
-                say!("error: token request rejected ({about}): {message}");
+                let subject = if template { "template proposal" } else { "token request" };
+                say!("error: {subject} rejected ({about}): {message}");
                 // Only now, so that a command that is stopped before it has said so can be run again and say it.
                 saved.remove();
                 Err(Stop(1))
@@ -523,19 +559,33 @@ impl Follow {
 
     /// Collects the result of `known`, once or, when the command waits, as
     /// soon as the request is decided.
-    async fn pick_up(&self, service: &AgentService, saved: &Saved, pickup_secret: &SecretString, known: Outcome) -> Result<u8, Stop> {
+    async fn pick_up(
+        &self,
+        service: &AgentService,
+        saved: &Saved,
+        pickup_secret: &SecretString,
+        known: Outcome,
+        template: bool,
+    ) -> Result<u8, Stop> {
         let mut hold = Duration::ZERO;
         loop {
             let asked = Instant::now();
             let mut token = None;
+            let mut approved_template = None;
             let attempt = async |again: bool| {
                 // The first time, and after no answer, it is not held open, so that it says at once whether the service answers.
                 let hold = if again { Duration::ZERO } else { hold };
                 let body = json!({ "pickup-secret": pickup_secret.expose(), "wait-seconds": hold.as_secs() }).to_string();
-                service.call::<Pickup>(&saved.id, body, hold).await
+                match service.call::<Pickup>(&saved.id, body, hold).await? {
+                    Answer::Done(pickup) if !pickup.matches_kind(template) => {
+                        Ok(Answer::None("the service answered, but not as Kynes does for this kind of request".to_owned()))
+                    }
+                    answer => Ok(answer),
+                }
             };
             let answer = self.answered(attempt, |pickup| {
                 token = pickup.token;
+                approved_template = pickup.template;
                 Outcome { status: pickup.status, ..known.clone() }
             });
             let outcome = answer.await?.map_err(|ServiceError { code, message, .. }| {
@@ -551,8 +601,13 @@ impl Follow {
                 self.print("Token collected.", &outcome);
                 return Ok(0);
             }
+            if outcome.status == Status::Approved && template {
+                let outcome = Outcome { template: Some(approved_template.unwrap_or(Value::Null)), ..outcome };
+                self.print("Template proposal approved.", &outcome);
+                return Ok(0);
+            }
             if let Some(why) = self.why_no_token(outcome.status) {
-                return Ok(self.no_token(saved, &outcome, why));
+                return Ok(self.no_token(saved, &outcome, why, template));
             }
             self.say_undecided(&outcome);
             if !self.wait {
@@ -625,8 +680,9 @@ impl Follow {
 
     /// Ends the command for a request that yields no token, for the reason
     /// `why`.
-    fn no_token(&self, saved: &Saved, outcome: &Outcome, why: &str) -> u8 {
+    fn no_token(&self, saved: &Saved, outcome: &Outcome, why: &str, template: bool) -> u8 {
         self.print_json(outcome);
+        let why = if outcome.status == Status::Denied && template { "an operator denied the template proposal" } else { why };
         say!("error: {why}");
         // Only now, so that a command that is stopped before it has said so can be run again and say it.
         saved.remove();
@@ -646,6 +702,14 @@ impl Follow {
         }
         if let Some(token_file) = &outcome.token_file {
             show!("Token file: {}", token_file.display());
+        }
+        if let Some(template) = &outcome.template {
+            if template.is_null() {
+                show!("Approved as a personal template.");
+            } else {
+                super::templates::print_template(template);
+                show!("A template grants nothing. Its directives bind nobody until a signed token states them.");
+            }
         }
     }
 
@@ -676,7 +740,7 @@ mod tests {
     }
 
     fn pending(_: ()) -> Outcome {
-        Outcome { id: id(), status: Status::Pending, created_at: None, review_url: None, token_file: None }
+        Outcome { id: id(), status: Status::Pending, created_at: None, review_url: None, token_file: None, template: None }
     }
 
     /// Follows a service that takes `each` for each attempt and answers none
