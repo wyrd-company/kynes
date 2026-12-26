@@ -1,6 +1,7 @@
 import { Link, type LinkProps } from "@tanstack/react-router";
 import { ArrowLeftIcon } from "lucide-react";
 import type { ReactNode } from "react";
+import { Button } from "@/components/ui/button";
 
 /** The way back from a view that another one opened. */
 export function BackLink({ children, ...to }: Pick<LinkProps, "to" | "params"> & { children: ReactNode }) {
@@ -13,6 +14,18 @@ export function BackLink({ children, ...to }: Pick<LinkProps, "to" | "params"> &
         <ArrowLeftIcon aria-hidden className="size-4 shrink-0" />
         {children}
       </Link>
+    </p>
+  );
+}
+
+/** Goes back to the editor that opened an in-place form. */
+export function FormBackButton({ children, onClick }: { children: ReactNode; onClick: () => void }) {
+  return (
+    <p className="mb-4">
+      <Button variant="ghost" size="sm" className="text-muted-foreground -ml-2.5" onClick={onClick}>
+        <ArrowLeftIcon aria-hidden />
+        {children}
+      </Button>
     </p>
   );
 }

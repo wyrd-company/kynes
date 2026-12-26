@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { submitRequest } from "./agent";
 import { checkView } from "./check";
 import { call, createTemplate, hold, revise, signInAs } from "./session";
@@ -132,7 +132,8 @@ test("blank creation locks the form, copies once and forgets the text through hi
   await expect(heading(page, "New voucher")).toBeVisible();
   await noTextLeft(page, value);
   await page.goto(`/vouchers/${id}`);
-  await expect(page.getByText("Evening releases", { exact: true })).toBeVisible();
+  await expect(heading(page, "Evening releases")).toBeVisible();
+  await expect(page).toHaveTitle("Evening releases · Kynes");
   await noTextLeft(page, value);
   expect(JSON.stringify(await call(page, "GET", `/api/vouchers/${id}`)).includes(value)).toBe(false);
   expect(JSON.stringify(await call(page, "GET", "/api/vouchers?state=all")).includes(value)).toBe(false);
@@ -166,7 +167,7 @@ test("template limits prefill the voucher, used threads appear, and both cancell
   await page.reload();
   await expect(page.getByText("1 of 3 used")).toBeVisible();
   await expect(page.getByText("release-thread")).toBeVisible();
-  await expect(page.getByText("Release on schedule")).toBeVisible();
+  await expect(heading(page, "Release on schedule")).toBeVisible();
   await checked(page, "voucher-detail");
   await page.goto("/tokens");
   await expect(page.getByRole("link", { name: "From voucher" })).toHaveAttribute("href", `/vouchers/${id}`);
@@ -183,9 +184,13 @@ test("template limits prefill the voucher, used threads appear, and both cancell
   const kept = await call(page, "GET", `/api/vouchers/${id}`);
   expect(kept.tokens.map(({ state }: { state: string }) => state)).toEqual(["live"]);
 
-  await page.getByRole("button", { name: "Cancel voucher", exact: true }).click();
-  await dialog.getByRole("button", { name: "Cancel and revoke" }).click();
+  await page.getByRole("button", { name: "Revoke tokens", exact: true }).click();
+  const revokeDialog = page.getByRole("alertdialog", { name: "Revoke tokens?" });
+  await expect(revokeDialog.getByText("This voucher has already ended.", { exact: false })).toBeVisible();
+  await expect(revokeDialog.getByRole("button", { name: "Cancel voucher only" })).toHaveCount(0);
+  await revokeDialog.getByRole("button", { name: "Revoke tokens" }).click();
   await expect(page.getByRole("status").filter({ hasText: "1 token is revoked" })).toContainText("release-thread");
+  await expect(page.getByRole("button", { name: "Revoke tokens", exact: true })).toHaveCount(0);
   await checked(page, "voucher-cancelled");
   await page.goto("/vouchers");
   await expect(page.getByRole("link", { name: /Release on schedule/ })).toHaveCount(0);
@@ -230,6 +235,11 @@ test("fixed dates become a choice when the operator saves a voucher as a templat
 
 test("a refusal needs a new preview and an unanswered creation is never repeated", async ({ page }) => {
   await signIn(page, "lost");
+  await call(page, "POST", "/api/vouchers", {
+    label: "Unanswered approval",
+    "lifetime-seconds": 86_400,
+    limits: { "valid-for-seconds": 86_400, "max-tokens": 2 },
+  });
   await start(page, "Unanswered approval");
   await preview(page).click();
   let attempts = 0;
@@ -247,21 +257,28 @@ test("a refusal needs a new preview and an unanswered creation is never repeated
     }
   });
   await create(page).click();
-  await expect(page.getByText("Voucher creation was refused.", { exact: false })).toBeVisible();
+  const refusal = page.getByRole("alert").filter({ hasText: "Review the token limit." });
+  await expect(refusal).toBeFocused();
+  await expect(refusal).toBeInViewport();
   await expect(create(page)).toBeDisabled();
   await create(page).dispatchEvent("click");
   expect(attempts).toBe(1);
   await preview(page).click();
   await create(page).click();
-  await expect(page.getByText("Kynes did not return the voucher text.", { exact: false })).toBeVisible();
+  const unknown = page.getByRole("alert").filter({ hasText: "A voucher may have been created" });
+  await expect(unknown).toBeFocused();
+  await expect(unknown).toBeInViewport();
+  await expect(unknown.getByRole("link", { name: "Unanswered approval" })).toHaveCount(1);
+  await expect(unknown.getByText(/Created /)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save as template" })).toBeEnabled();
   await expect(create(page)).toBeDisabled();
   await create(page).dispatchEvent("click");
   expect(attempts).toBe(2);
   await checked(page, "voucher-create-unknown");
-  await page.getByRole("link", { name: "See all vouchers" }).click();
-  await expect(page.getByRole("link", { name: /Unanswered approval/ })).toHaveCount(1);
-  await page.getByRole("link", { name: /Unanswered approval/ }).click();
-  await expect(text(page)).toHaveCount(0);
+  await unknown.getByRole("button", { name: "Return to form" }).click();
+  await expect(page.getByLabel("Label", { exact: true })).toHaveValue("Unanswered approval");
+  await expect(create(page)).toHaveCount(0);
+  await expect(preview(page)).toBeEnabled();
 });
 
 test("a new token during confirmation is revoked, even when the cancellation reply is lost", async ({ page }) => {
@@ -379,6 +396,28 @@ test("an unstored token says the voucher approved its request", async ({ page })
   await expect(page.getByText("1 of 1 used")).toBeVisible();
   await expect(page.getByText("The count includes uses", { exact: false })).toBeVisible();
   await expect(page.getByText("This voucher has produced no stored tokens.")).toBeVisible();
+  await call(page, "POST", `/api/vouchers/${id}/cancel`);
+  const requests = await call(page, "GET", "/api/requests?state=all");
+  const denied = requests.requests.find(
+    (request: { "presented-voucher-id": string }) => request["presented-voucher-id"] === id,
+  );
+  await page.goto(`/requests/${denied.id}`);
+  await expect(page.getByText(/Cancelling your voucher denied this request/)).toBeVisible();
+  await expect(page.getByRole("link", { name: "voucher", exact: true })).toHaveAttribute("href", `/vouchers/${id}`);
+  await expect(page.getByText(/Denied by voucher-unstored/)).toHaveCount(0);
+
+  await start(page, "Stored release");
+  await preview(page).click();
+  const approvedVoucher = await openCreated(page);
+  const issued = await issue(page, approvedVoucher.value, "stored-thread");
+  expect(issued.status()).toBe(201);
+  await page.goto(`/requests/${(await issued.json()).id}`);
+  await expect(page.getByText(/Your voucher approved this request/)).toBeVisible();
+  await expect(page.getByRole("link", { name: "voucher", exact: true })).toHaveAttribute(
+    "href",
+    `/vouchers/${approvedVoucher.id}`,
+  );
+  await expect(page.getByText(/Approved by voucher-unstored/)).toHaveCount(0);
 });
 
 test("a refused cancellation leaves its consequences visible and requires a fresh confirmation", async ({ page }) => {
@@ -397,7 +436,10 @@ test("a refused cancellation leaves its consequences visible and requires a fres
     } else await route.continue();
   });
   await dialog.getByRole("button", { name: "Cancel voucher only" }).click();
-  await expect(dialog.getByRole("alert")).toHaveText(/Cancel voucher only. Kynes refused cancellation/);
+  const refusal = dialog.getByRole("alert");
+  await expect(refusal).toContainText("The voucher was not cancelled and still works.");
+  await expect(refusal).toBeFocused();
+  await expect(refusal).toBeInViewport();
   await expect(dialog.getByRole("button", { name: "Cancel voucher only" })).toBeDisabled();
   await expect(dialog.getByRole("button", { name: "Cancel and revoke" })).toBeDisabled();
   await dialog.getByRole("button", { name: "Cancel voucher only" }).dispatchEvent("click");
@@ -408,9 +450,277 @@ test("a refused cancellation leaves its consequences visible and requires a fres
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Cancel voucher", exact: true })).toBeFocused();
   expect((await issue(page, value, "last-use")).status()).toBe(201);
-  await page.getByRole("button", { name: "Cancel voucher", exact: true }).click();
-  await expect(dialog.getByText("last-use")).toBeVisible();
-  await dialog.getByRole("button", { name: "Cancel and revoke" }).click();
+  await page.reload();
+  await expect(page.getByText("Used up", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Revoke tokens", exact: true }).click();
+  const revokeDialog = page.getByRole("alertdialog", { name: "Revoke tokens?" });
+  await expect(revokeDialog.getByText("last-use")).toBeVisible();
+  await revokeDialog.getByRole("button", { name: "Revoke tokens" }).click();
   await expect(page.getByRole("status").filter({ hasText: "1 token is revoked" })).toContainText("last-use");
   expect(sent).toBe(2);
+});
+
+function deferred<Value>() {
+  let resolve!: (value: Value | PromiseLike<Value>) => void;
+  const promise = new Promise<Value>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+const ME = /\/api\/me$/;
+
+test("a failed preflight sends no create request and leaves the voucher form usable", async ({ page }) => {
+  await signIn(page, "preflight");
+  await start(page, "Preflight proof");
+  await preview(page).click();
+  await expect(page.getByRole("heading", { name: "Voucher preview" })).toBeVisible();
+  let createdRequests = 0;
+  page.on("request", (request) => {
+    if (CREATION.test(request.url()) && request.method() === "POST") createdRequests += 1;
+  });
+  await page.route(ME, (route) => route.abort("connectionreset"), { times: 1 });
+  await create(page).click();
+  const failure = page.getByRole("alert").filter({ hasText: "The request was never sent" });
+  await expect(failure).toBeFocused();
+  expect(createdRequests).toBe(0);
+  await expect(page.getByLabel("Label", { exact: true })).toBeEnabled();
+  await expect(create(page)).toBeEnabled();
+  await openCreated(page);
+  expect(createdRequests).toBe(1);
+});
+
+test("an unavailable session read after HTTP 201 leaves the received text visible", async ({ page }) => {
+  await signIn(page, "read-failed");
+  await start(page, "Already created");
+  await preview(page).click();
+  await page.route(
+    CREATION,
+    async (route) => {
+      const response = await route.fetch();
+      await page.route(ME, (read) => read.fulfill({ status: 502, json: { code: "unavailable" } }), { times: 1 });
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  await openCreated(page);
+  await expect(page.getByText(/including View voucher, the navigation links/)).toBeVisible();
+  await expect(page.getByText(/voucher stays live within its limits/)).toBeVisible();
+});
+
+test("leaving a pending creation reports the live voucher without displaying its text", async ({ page }) => {
+  await signIn(page, "left");
+  await start(page, "Left while creating");
+  await preview(page).click();
+  const held = deferred<void>();
+  const released = deferred<void>();
+  await page.route(
+    CREATION,
+    async (route) => {
+      const answer = await route.fetch();
+      expect(answer.status()).toBe(201);
+      held.resolve();
+      await released.promise;
+      await route.fulfill({ response: answer });
+    },
+    { times: 1 },
+  );
+  await create(page).click();
+  await held.promise;
+  try {
+    await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Tokens", exact: true }).click();
+    await expect(heading(page, "Tokens")).toBeVisible();
+  } finally {
+    released.resolve();
+  }
+  const notice = page.getByText("The voucher you left is live and its text is gone.").locator("..");
+  await expect(notice).toBeVisible();
+  await expect(text(page)).toHaveCount(0);
+  await page.getByRole("link", { name: "View voucher", exact: true }).click();
+  await expect(heading(page, "Left while creating")).toBeVisible();
+  await expect(text(page)).toHaveCount(0);
+});
+
+test("a pending creation is refused when the session changes after the page check", async ({ page, context }) => {
+  await signIn(page, "new-operator");
+  await signIn(page, "old-operator");
+  await start(page, "Old operator's draft");
+  await preview(page).click();
+  await expect(page.getByRole("heading", { name: "Voucher preview" })).toBeVisible();
+  const entered = deferred<string | null>();
+  const released = deferred<void>();
+  const refused = deferred<number>();
+  await page.exposeFunction("holdVoucherCreation", (operator: string | null) => {
+    entered.resolve(operator);
+    return released.promise;
+  });
+  await page.evaluate(() => {
+    const send = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      if (input === "/api/vouchers" && init?.method === "POST") {
+        await Reflect.get(window, "holdVoucherCreation")(new Headers(init.headers).get("Kynes-Operator"));
+      }
+      return send(input, init);
+    };
+  });
+  await page.route(
+    CREATION,
+    async (route) => {
+      const answer = await route.fetch();
+      const body = await answer.json();
+      expect(body.code).toBe("operator-changed");
+      expect(body.text).toBeUndefined();
+      refused.resolve(answer.status());
+      await route.fulfill({ response: answer });
+    },
+    { times: 1 },
+  );
+  await create(page).click();
+  try {
+    expect(await entered.promise).toBe("voucher-old-operator");
+    await context.request.get("/dev/sign-in?operator=voucher-new-operator");
+  } finally {
+    released.resolve();
+  }
+  expect(await refused.promise).toBe(412);
+  await expect(page.getByText("Signed in as voucher-new-operator")).toBeVisible();
+  await expect(text(page)).toHaveCount(0);
+  expect((await call(page, "GET", "/api/vouchers?state=all")).vouchers).toEqual([]);
+  await signInAs(page, "voucher-old-operator");
+  expect((await call(page, "GET", "/api/vouchers?state=all")).vouchers).toEqual([]);
+});
+
+test("the keypair notice comes first and the draft survives following its link", async ({ page, context }) => {
+  await signInAs(page, "voucher-needs-key");
+  await page.goto("/vouchers/new");
+  const notice = page.getByRole("alert").filter({ hasText: "Create a keypair to issue vouchers" });
+  await expect(notice).toBeInViewport();
+  await page.getByLabel("Label", { exact: true }).fill("Keep this draft");
+  await preview(page).click();
+  await expect(create(page)).toBeDisabled();
+  const opened = context.waitForEvent("page");
+  await notice.getByRole("link", { name: /Create your keypair/ }).click();
+  const keys = await opened;
+  try {
+    await keys.getByRole("button", { name: "Create keypair" }).click();
+    await expect(keys.getByRole("heading", { name: "Your public key" })).toBeVisible();
+  } finally {
+    await keys.close();
+  }
+  await page.bringToFront();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(notice).toHaveCount(0);
+  await expect(page.getByLabel("Label", { exact: true })).toHaveValue("Keep this draft");
+  await expect(create(page)).toBeEnabled();
+});
+
+test("a held cancellation reply times out and its committed revocation is shown", async ({ page }) => {
+  await signIn(page, "timeout");
+  await start(page, "Held cancellation");
+  await page.getByLabel("Most tokens it yields").fill("2");
+  await preview(page).click();
+  const { value } = await openCreated(page);
+  await page.getByRole("link", { name: "View voucher" }).click();
+  expect((await issue(page, value, "held-reply-thread")).status()).toBe(201);
+  await page.getByRole("button", { name: "Cancel voucher", exact: true }).click();
+  const dialog = cancelDialog(page);
+  await page.route(
+    CANCELLATION,
+    async (route) => {
+      expect((await route.fetch()).status()).toBe(200);
+      // Keep the browser waiting for the reply even though the service committed.
+    },
+    { times: 1 },
+  );
+  await dialog.getByRole("button", { name: "Cancel and revoke" }).click();
+  const result = page.getByRole("status").filter({ hasText: "1 token is revoked" });
+  await expect(result).toContainText("held-reply-thread", { timeout: 15_000 });
+  await expect(result).toBeFocused();
+  await expect(dialog).toHaveCount(0);
+});
+
+test("a failed cancellation preflight says that nothing was sent", async ({ page }) => {
+  await signIn(page, "cancel-preflight");
+  await start(page, "Unsent cancellation");
+  await preview(page).click();
+  const { id } = await openCreated(page);
+  await page.getByRole("link", { name: "View voucher" }).click();
+  await page.getByRole("button", { name: "Cancel voucher", exact: true }).click();
+  let sent = 0;
+  page.on("request", (request) => {
+    if (CANCELLATION.test(request.url())) sent += 1;
+  });
+  await page.route(ME, (route) => route.abort("connectionreset"), { times: 1 });
+  const dialog = cancelDialog(page);
+  await dialog.getByRole("button", { name: "Cancel voucher only" }).click();
+  const failure = dialog.getByRole("alert");
+  await expect(failure).toContainText("The request was never sent.");
+  await expect(failure).toBeFocused();
+  await expect(dialog.getByRole("button", { name: "Back to voucher" })).toBeEnabled();
+  expect(sent).toBe(0);
+  expect((await call(page, "GET", `/api/vouchers/${id}`)).state).toBe("live");
+});
+
+async function tabTo(page: Page, target: Locator) {
+  for (let tab = 0; tab < 40; tab += 1) {
+    if (await target.evaluate((element) => element === document.activeElement)) return;
+    await page.keyboard.press("Tab");
+  }
+  await expect(target).toBeFocused();
+}
+
+test("at 390 px a keyboard operator hands over a voucher and sees the result of stopping a leak", async ({ page }) => {
+  test.slow();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page, "phone");
+  await page.goto("/vouchers");
+  await tabTo(page, page.getByRole("link", { name: "New voucher" }));
+  await page.keyboard.press("Enter");
+  const label = page.getByLabel("Label", { exact: true });
+  await tabTo(page, label);
+  await page.keyboard.type("Phone release");
+  const count = page.getByLabel("Most tokens it yields");
+  await tabTo(page, count);
+  await page.keyboard.press("Control+A");
+  await page.keyboard.type("5");
+  await tabTo(page, preview(page));
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Voucher preview" })).toBeFocused();
+  await tabTo(page, create(page));
+  await page.keyboard.press("Enter");
+  await expect(heading(page, "Voucher created")).toBeFocused();
+  await expect(page.getByText(/including View voucher, the navigation links/)).toBeVisible();
+  const value = await text(page).innerText();
+  await checked(page, "voucher-keyboard-handoff", true);
+  await tabTo(page, copy(page));
+  await page.keyboard.press("Enter");
+  expect(await page.evaluate(async (secret) => (await navigator.clipboard.readText()) === secret, value)).toBe(true);
+  await page.evaluate(() => navigator.clipboard.writeText(""));
+  await tabTo(page, page.getByRole("link", { name: "View voucher" }));
+  await page.keyboard.press("Enter");
+  await expect(heading(page, "Phone release")).toBeVisible();
+  await noTextLeft(page, value);
+
+  for (const subject of ["thread-first", "thread-second", "thread-third", "thread-last"]) {
+    expect((await issue(page, value, subject)).status()).toBe(201);
+  }
+  await tabTo(page, page.getByRole("button", { name: "Cancel voucher", exact: true }));
+  await page.keyboard.press("Enter");
+  const dialog = cancelDialog(page);
+  await expect(dialog.getByRole("button", { name: "Back to voucher" })).toBeFocused();
+  const threads = dialog.getByRole("region", { name: "Threads and their tokens" });
+  await expect(threads.getByRole("listitem")).toHaveCount(4);
+  await checked(page, "voucher-keyboard-confirmation");
+  await tabTo(page, threads);
+  await page.keyboard.press("End");
+  await expect.poll(() => threads.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  await expect(threads.getByRole("listitem").last()).toBeInViewport();
+  await tabTo(page, dialog.getByRole("button", { name: "Cancel and revoke" }));
+  await page.keyboard.press("Enter");
+  const result = page.getByRole("status").filter({ hasText: "4 tokens are revoked" });
+  await expect(result).toBeFocused();
+  await expect(result).toBeInViewport();
+  await expect(result).toContainText("thread-last");
+  await checked(page, "voucher-keyboard-result");
+  expect((await issue(page, value, "post-cancellation-use")).status()).toBe(403);
 });

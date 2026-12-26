@@ -1,11 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeftIcon } from "lucide-react";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 import { toast } from "sonner";
+import { FormBackButton } from "@/components/back-link";
 import { PageHeading } from "@/components/page";
 import { TemplateEditor } from "@/components/template-editor";
 import type { TokenDraft } from "@/components/token-editor";
-import { Button } from "@/components/ui/button";
 import { api, type Template } from "@/lib/api";
 import { templateQuery, templatesQuery, useMe } from "@/lib/queries";
 import { differences, formFromTokenForm, type TemplateForm, templateName, toTerms } from "@/lib/template-form";
@@ -103,17 +102,7 @@ function SaveAsTemplate({
   const now = useRef(initialForm);
   return (
     <>
-      <p className="mb-4">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="text-muted-foreground -ml-2.5"
-          onClick={() => onDone({ of, form: now.current })}
-        >
-          <ArrowLeftIcon aria-hidden />
-          {back}
-        </Button>
-      </p>
+      <FormBackButton onClick={() => onDone({ of, form: now.current })}>{back}</FormBackButton>
       <PageHeading title="Save as template" />
       <NewTemplateEditor
         initialForm={initialForm}

@@ -81,3 +81,21 @@ export function voucherErrorKey(field: string | undefined, form: VoucherForm): s
   if (field === "lifetime-seconds") return "lifetime";
   return errorKeyFor(field, form);
 }
+
+/** Possible matches for an unanswered creation, using the approved terms and the limit as entered. */
+export function matchesVoucher(entry: VoucherTerms, submitted: VoucherTerms): boolean {
+  function content(terms: VoucherTerms) {
+    return [
+      terms.label,
+      terms["operator-choice"]?.delegable ?? null,
+      terms.grants.map(({ name, value, delegable }) => [name, value, delegable]),
+      terms.directives,
+      terms["lifetime-seconds"],
+      terms.limits["max-tokens"],
+      terms.limits["valid-for-seconds"],
+      // A duration also gets a calculated end time when it is stored.
+      terms.limits["valid-for-seconds"] === null ? terms.limits["expires-at"] : null,
+    ];
+  }
+  return JSON.stringify(content(entry)) === JSON.stringify(content(submitted));
+}

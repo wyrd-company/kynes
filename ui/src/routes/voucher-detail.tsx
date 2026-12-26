@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { BanIcon, BookmarkPlusIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BackLink } from "@/components/back-link";
 import { PageHeading, Section } from "@/components/page";
 import { SetApart } from "@/components/set-apart";
@@ -64,15 +64,21 @@ function TokenSubjects({ tokens, showIds = false }: { tokens: VoucherEntry["toke
 
 interface Result {
   reconciled: boolean;
+  revokeOnly: boolean;
   voucher: VoucherEntry;
 }
 
 export function VoucherDetailView({ id }: { id: string }) {
   const [asking, setAsking] = useState(false);
   const [result, setResult] = useState<Result | null>(null);
+  const resultNotice = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (result) resultNotice.current?.focus();
+  }, [result]);
   const query = useQuery({ ...voucherQuery(id), refetchInterval: asking ? 2_000 : 15_000 });
   const me = useMe();
   const entry = query.data;
+  const hasAction = entry?.state === "live" || entry?.tokens.some((token) => token.state === "live");
   const missing = query.error instanceof ApiError && query.error.status === 404;
   const revoked = result?.voucher.tokens.filter((token) => token.state === "revoked") ?? [];
 
@@ -81,7 +87,7 @@ export function VoucherDetailView({ id }: { id: string }) {
       <BackLink to="/vouchers">Back to vouchers</BackLink>
       {entry && !missing ? (
         <>
-          <PageHeading title="Voucher">
+          <PageHeading title={entry.label} label={<VisibleText text={entry.label} />}>
             <VoucherStateBadge state={entry.state} />
           </PageHeading>
           <div className="grid min-w-0 gap-6">
@@ -97,8 +103,19 @@ export function VoucherDetailView({ id }: { id: string }) {
               </Alert>
             )}
             {result && (
-              <Alert role="status" className="border-success bg-success-muted text-success">
-                <AlertTitle>{result.reconciled ? "Kynes found the voucher cancelled" : "Voucher cancelled"}</AlertTitle>
+              <Alert
+                ref={resultNotice}
+                tabIndex={-1}
+                role="status"
+                className="border-success bg-success-muted text-success"
+              >
+                <AlertTitle>
+                  {result.revokeOnly
+                    ? "Voucher tokens revoked"
+                    : result.reconciled
+                      ? "Kynes found the voucher cancelled"
+                      : "Voucher cancelled"}
+                </AlertTitle>
                 <AlertDescription>
                   <p>
                     {result.reconciled &&
@@ -112,9 +129,6 @@ export function VoucherDetailView({ id }: { id: string }) {
             )}
             <Section title="Voucher terms">
               <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-[8rem_minmax(0,1fr)]">
-                <SummaryRow term="Label">
-                  <VisibleText text={entry.label} />
-                </SummaryRow>
                 <SummaryRow term="Grants">
                   <GrantList
                     operator={me.data?.operator ?? ""}
@@ -143,19 +157,20 @@ export function VoucherDetailView({ id }: { id: string }) {
                     Save as template
                   </Link>
                 </Button>
-                <SetApart>
-                  <CancelVoucher
-                    entry={entry}
-                    updatedAt={query.dataUpdatedAt}
-                    asking={asking}
-                    setAsking={(open) => {
-                      setAsking(open);
-                      if (open) void query.refetch();
-                    }}
-                    onStart={() => setResult(null)}
-                    onDone={setResult}
-                  />
-                </SetApart>
+                {(asking || hasAction) && (
+                  <SetApart>
+                    <CancelVoucher
+                      entry={entry}
+                      updatedAt={query.dataUpdatedAt}
+                      asking={asking}
+                      setAsking={(open) => {
+                        setAsking(open);
+                        if (open) void query.refetch();
+                      }}
+                      onDone={setResult}
+                    />
+                  </SetApart>
+                )}
               </div>
             </Section>
             <Section title="Tokens produced">
@@ -200,78 +215,106 @@ function CancelVoucher({
   updatedAt,
   asking,
   setAsking,
-  onStart,
   onDone,
 }: {
   entry: VoucherEntry;
   updatedAt: number;
   asking: boolean;
   setAsking: (open: boolean) => void;
-  onStart: () => void;
   onDone: (result: Result) => void;
 }) {
   const queries = useQueryClient();
   const [pending, setPending] = useState<"stop" | "revoke" | null>(null);
+  const [revokeOnly, setRevokeOnly] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  const failureNotice = useRef<HTMLDivElement>(null);
+  const completed = useRef(false);
   const busy = useRef(false);
-  const [failure, setFailure] = useState<{ revoke: boolean; message: string } | null>(null);
   const key = voucherQuery(entry.id).queryKey;
+  const title = asking
+    ? revokeOnly
+      ? "Revoke tokens"
+      : "Cancel voucher"
+    : entry.state === "live"
+      ? "Cancel voucher"
+      : "Revoke tokens";
+
+  useEffect(() => {
+    if (failure) failureNotice.current?.focus();
+  }, [failure]);
+
+  async function acceptReading(voucher: VoucherEntry) {
+    // The poll may still be waiting on a reading taken before the change.
+    await queries.cancelQueries({ queryKey: key });
+    queries.setQueryData(key, voucher);
+    void queries.invalidateQueries({ queryKey: ["vouchers"], refetchType: "inactive" });
+    void queries.invalidateQueries({ queryKey: ["tokens"] });
+    void queries.invalidateQueries({ queryKey: ["requests"] });
+  }
 
   async function cancel(revoke: boolean) {
     if (busy.current || failure) return;
     busy.current = true;
-    onStart();
     setPending(revoke ? "revoke" : "stop");
+    let sent = false;
     let reconciled = false;
     try {
       let voucher: VoucherEntry;
       try {
-        voucher = await api.cancelVoucher(entry.id, revoke);
+        voucher = await api.cancelVoucher(entry.id, revoke, {
+          signal: AbortSignal.timeout(8_000),
+          onSend: () => {
+            sent = true;
+          },
+        });
         if (voucher?.id !== entry.id || voucher.state !== "cancelled") throw new Error("No cancellation result");
       } catch (error) {
         if (error instanceof ApiError && error.signedOut) return sessionEnded();
-        if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
-          setFailure({ revoke, message: `Kynes refused cancellation. ${describeError(error)}` });
+        if (!sent) {
+          setFailure(
+            "Kynes could not check your session. The request was never sent. Check your connection, then reopen this confirmation.",
+          );
+          return;
+        }
+        const refused = error instanceof ApiError && error.status >= 400 && error.status < 500;
+        try {
+          voucher = await api.voucher(entry.id, AbortSignal.timeout(3_000));
+          if (!voucher || voucher.id !== entry.id) throw new Error("No voucher found");
+        } catch (readError) {
+          if (readError instanceof ApiError && readError.signedOut) return sessionEnded();
+          setFailure(
+            refused
+              ? `${describeError(error)} Kynes could not check the voucher's current state. Go back and refresh the voucher before trying again.`
+              : "Kynes did not receive the reply and could not check the voucher. Go back and refresh the voucher before trying again.",
+          );
+          return;
+        }
+        if (refused) {
+          await acceptReading(voucher);
+          const state =
+            voucher.state === "live"
+              ? "The voucher was not cancelled and still works."
+              : `The voucher is currently ${voucher.state.replace("-", " ")}.`;
+          setFailure(`${state} ${describeError(error)} Go back and review the voucher before trying again.`);
           return;
         }
         reconciled = true;
-        try {
-          voucher = await api.voucher(entry.id);
-        } catch (readError) {
-          if (readError instanceof ApiError && readError.signedOut) return sessionEnded();
-          setFailure({
-            revoke,
-            message:
-              "Kynes did not receive the cancellation reply and could not check the voucher. Close this confirmation, then check the voucher before trying again.",
-          });
-          return;
-        }
-        if (!voucher) {
-          setFailure({
-            revoke,
-            message:
-              "The voucher could not be read. Close this confirmation and check the voucher before trying again.",
-          });
-          return;
-        }
       }
-      // An older poll must not overwrite the result the service just returned.
-      await queries.cancelQueries({ queryKey: key });
-      queries.setQueryData(key, voucher);
-      void queries.invalidateQueries({ queryKey: ["vouchers"], refetchType: "inactive" });
-      void queries.invalidateQueries({ queryKey: ["tokens"] });
-      void queries.invalidateQueries({ queryKey: ["requests"] });
+      await acceptReading(voucher);
       if (voucher.state !== "cancelled" || (revoke && voucher.tokens.some((token) => token.state !== "revoked"))) {
         const found =
           voucher.state === "cancelled"
-            ? "The voucher is cancelled, and some tokens are still unrevoked."
-            : "The voucher is not cancelled.";
-        setFailure({
-          revoke,
-          message: `Kynes did not receive the cancellation reply. ${found} Close this confirmation and review the voucher before trying again.`,
-        });
+            ? "The voucher is cancelled. Some tokens remain unrevoked."
+            : voucher.state === "live"
+              ? "The voucher is still live."
+              : `The voucher is ${voucher.state.replace("-", " ")}.`;
+        setFailure(
+          `Kynes did not receive a completed reply. ${found} Go back and review the voucher before trying again.`,
+        );
         return;
       }
-      onDone({ voucher, reconciled });
+      completed.current = true;
+      onDone({ voucher, reconciled, revokeOnly });
       setAsking(false);
     } finally {
       busy.current = false;
@@ -281,7 +324,11 @@ function CancelVoucher({
 
   function changeOpen(open: boolean) {
     if (busy.current) return;
-    setFailure(null);
+    if (open) {
+      completed.current = false;
+      setRevokeOnly(entry.state !== "live");
+    }
+    setFailure(undefined);
     setAsking(open);
   }
 
@@ -290,15 +337,21 @@ function CancelVoucher({
       <AlertDialogTrigger asChild>
         <Button variant="outline" className="text-destructive">
           <BanIcon aria-hidden />
-          Cancel voucher
+          {title}
         </Button>
       </AlertDialogTrigger>
-      <AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+      <AlertDialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+        onCloseAutoFocus={(event) => {
+          if (completed.current) event.preventDefault();
+        }}
+      >
         <AlertDialogHeader>
-          <AlertDialogTitle>Cancel voucher?</AlertDialogTitle>
+          <AlertDialogTitle>{title}?</AlertDialogTitle>
           <AlertDialogDescription className="text-foreground">
-            Cancel voucher only stops this voucher at once and leaves issued tokens as they are. Cancel and revoke also
-            revokes every token it produced, including any produced while this is open. Both actions are permanent.
+            {revokeOnly
+              ? "This voucher has already ended. Revoking marks all its tokens revoked, including any issued while this is open. Kynes records the voucher as cancelled."
+              : "Cancel voucher only stops this voucher at once and leaves issued tokens as they are. Cancel and revoke also revokes every token it produced, including any produced while this is open. Both actions are permanent."}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <div className="min-w-0 rounded-md border p-3">
@@ -310,37 +363,50 @@ function CancelVoucher({
             <time dateTime={new Date(updatedAt).toISOString()}>{new Date(updatedAt).toLocaleTimeString()}</time> ·{" "}
             {voucherUses(entry)}
           </p>
-          <div className="mt-2 h-24 overflow-y-auto">
+          <section
+            aria-label="Threads and their tokens"
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users must be able to scroll the list.
+            tabIndex={0}
+            className="mt-2 h-24 overflow-y-auto rounded-sm focus-visible:outline-2 focus-visible:outline-ring"
+          >
             <TokenSubjects tokens={entry.tokens} />
-          </div>
+          </section>
         </div>
         <div className="grid gap-2">
-          <Button variant="outline" disabled={pending !== null || failure !== null} onClick={() => void cancel(false)}>
-            <SteadyLabel
-              labels={["Cancel voucher only", "Cancelling…"]}
-              shown={pending === "stop" ? "Cancelling…" : "Cancel voucher only"}
-            />
-          </Button>
+          {!revokeOnly && (
+            <Button
+              variant="outline"
+              disabled={pending !== null || Boolean(failure)}
+              onClick={() => void cancel(false)}
+            >
+              <SteadyLabel
+                labels={["Cancel voucher only", "Cancelling…"]}
+                shown={pending === "stop" ? "Cancelling…" : "Cancel voucher only"}
+              />
+            </Button>
+          )}
           <Button
             variant="destructive"
-            disabled={pending !== null || failure !== null}
+            disabled={pending !== null || Boolean(failure)}
             onClick={() => void cancel(true)}
           >
             <SteadyLabel
-              labels={["Cancel and revoke", "Revoking…"]}
-              shown={pending === "revoke" ? "Revoking…" : "Cancel and revoke"}
+              labels={[revokeOnly ? "Revoke tokens" : "Cancel and revoke", "Revoking…"]}
+              shown={pending === "revoke" ? "Revoking…" : revokeOnly ? "Revoke tokens" : "Cancel and revoke"}
             />
           </Button>
-          <p className="min-h-16 text-sm" aria-live="polite">
+          <div className="min-h-16 text-sm" aria-live="polite">
             {failure ? (
-              <span className="text-destructive" role="alert">
-                {failure.revoke ? "Cancel and revoke. " : "Cancel voucher only. "}
-                {failure.message}
-              </span>
+              <Alert variant="destructive" role="alert" ref={failureNotice} tabIndex={-1}>
+                <AlertTitle>{revokeOnly ? "Revocation needs review" : "Cancellation needs review"}</AlertTitle>
+                <AlertDescription>
+                  <p>{failure}</p>
+                </AlertDescription>
+              </Alert>
             ) : (
               "The result shows which tokens are revoked and the subjects they went to."
             )}
-          </p>
+          </div>
         </div>
         <AlertDialogFooter>
           <AlertDialogCancel disabled={pending !== null}>Back to voucher</AlertDialogCancel>
