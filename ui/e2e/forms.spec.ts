@@ -116,9 +116,10 @@ test("a comparison is written in text that can be read", async () => {
     directives: [],
     "lifetime-seconds": 60,
     limits: { "max-tokens": 1 },
-    ...grant("x"),
+    ...grant("x "),
   });
   await page.goto(`/templates/${id}`);
+  await expect(section(page, "Compare revisions")).toContainText("U+0020");
   const small = await section(page, "Compare revisions")
     .locator("dl")
     .evaluate((list) =>
