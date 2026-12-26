@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { expect, type Page, test } from "@playwright/test";
 import { CLIENT, submitRequest } from "./agent";
 import { checkView } from "./check";
-import { call, createTemplate, signInAs } from "./session";
+import { CONTENT, call, comeBack, createTemplate, signedIn, signInAs } from "./session";
 
 const preview = (page: Page) => page.getByRole("button", { name: /^Preview( again)?$/ });
 const approve = (page: Page) => page.getByRole("button", { name: "Approve voucher", exact: true });
@@ -39,7 +39,6 @@ test("a voucher request shows the requester and the source of fields, and approv
   await call(page, "POST", "/api/key");
   const requester = `release-coordinator-${"long-id".repeat(20)}`;
   await createTemplate(page, "team-release-voucher", {
-    "operator-choice": null,
     grants: [{ name: "merge", value: null, delegable: true }],
     limits: { "valid-for-seconds": 8 * 3600 },
   });
@@ -48,10 +47,18 @@ test("a voucher request shows the requester and the source of fields, and approv
     { template: "team-release-voucher", grants, limits: { "max-tokens": 5 } },
     requester,
   );
+  await proposed(page, { label: "Count-only voucher", grants, limits: { "max-tokens": 1 } });
+  await proposed(page, { label: "Duration-only voucher", grants, limits: { "valid-for-seconds": 8 * 3600 } });
   await page.goto("/requests");
   const row = page.getByRole("listitem").filter({ hasText: requester });
   await expect(row).toContainText("Voucher");
   await expect(row).toContainText("At most 5 tokens");
+  const countOnly = page.getByRole("listitem").filter({ hasText: "Count-only voucher" });
+  await expect(countOnly).toContainText("At most 1 token");
+  await expect(countOnly).toContainText("No time limit");
+  const durationOnly = page.getByRole("listitem").filter({ hasText: "Duration-only voucher" });
+  await expect(durationOnly).toContainText("No count limit");
+  await expect(durationOnly).toContainText("Usable for 8 hours from approval");
   await checked(page, "request-voucher-list");
   await row.getByRole("link", { name: "Review" }).click();
   await expect(page.getByRole("heading", { name: "Review voucher request" })).toBeVisible();
@@ -70,6 +77,25 @@ test("a voucher request shows the requester and the source of fields, and approv
   await preview(page).click();
   await expect(page.getByRole("heading", { name: "Voucher preview" })).toBeFocused();
   await maxTokens(page).fill("4");
+  await expect(page.getByRole("textbox", { name: "Most tokens it yields", exact: true })).toHaveValue("4");
+  await expect(page.getByRole("group", { name: "The voucher can be used for From template" })).toBeVisible();
+  await page.getByRole("textbox", { name: "Label From template", exact: true }).fill("Edited release");
+  await expect(page.getByRole("textbox", { name: "Label", exact: true })).toHaveValue("Edited release");
+  await page
+    .getByRole("group", { name: "Operator choice From template", exact: true })
+    .getByRole("checkbox", { name: "Include the operator choice" })
+    .uncheck();
+  await expect(page.getByRole("group", { name: "Operator choice", exact: true })).toBeVisible();
+  await page
+    .getByRole("group", { name: "Time to live From template", exact: true })
+    .getByRole("radio", { name: "1 hour", exact: true })
+    .check();
+  await expect(page.getByRole("group", { name: "Time to live", exact: true })).toBeVisible();
+  await page
+    .getByRole("group", { name: "The voucher can be used for From template", exact: true })
+    .getByRole("radio", { name: "24 hours", exact: true })
+    .check();
+  await expect(page.getByRole("group", { name: "The voucher can be used for", exact: true })).toBeVisible();
   await expect(approve(page)).toHaveCount(0);
   await preview(page).click();
   await expect(page.getByText("At most 4 tokens", { exact: true })).toBeVisible();
@@ -77,8 +103,9 @@ test("a voucher request shows the requester and the source of fields, and approv
     page
       .locator("section")
       .filter({ has: page.getByRole("heading", { name: "Voucher preview" }) })
-      .getByText("Usable for 8 hours from approval", { exact: true }),
+      .getByText("Usable for 24 hours from approval", { exact: true }),
   ).toBeVisible();
+  await expect(page.getByText(/^Approval lets the requester collect the voucher immediately/)).toBeVisible();
   await checked(page, "request-voucher-preview");
   const decision = page.waitForResponse((response) => response.url().endsWith(`/requests/${id}/approve`));
   await approve(page).click();
@@ -88,10 +115,13 @@ test("a voucher request shows the requester and the source of fields, and approv
   expect(answer.request.approved.limits["max-tokens"]).toBe(4);
   expect(await response.text()).not.toContain(text);
   await expect(page.getByRole("heading", { name: "Voucher approved" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Kynes release", level: 3 })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Edited release", level: 3 })).toBeFocused();
+  await expect(page.getByText("Usable for 24 hours from approval", { exact: true })).toBeVisible();
+  await expect(page.getByText(/^Usable until /)).toBeVisible();
   await checked(page, "request-voucher-approved");
   await page.getByRole("link", { name: "View voucher" }).click();
   await expect(page.getByText("At most 4 tokens", { exact: true })).toBeVisible();
+  await expect(page.getByText("Usable for 24 hours from approval", { exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "View voucher request" })).toHaveAttribute("href", `/requests/${id}`);
   await checked(page, "request-voucher-issued");
 });
@@ -100,9 +130,16 @@ test("a voucher request with no limits requires one and a refusal invalidates th
   test.setTimeout(120_000);
   await signInAs(page, "request-voucher-refusal");
   await call(page, "POST", "/api/key");
-  const { id } = await proposed(page, { label: "On-call handover", grants });
+  await createTemplate(page, "voucher-without-limits-or-lifetime", {
+    "operator-choice": null,
+    "lifetime-seconds": null,
+    grants,
+  });
+  const { id } = await proposed(page, { label: "On-call handover", template: "voucher-without-limits-or-lifetime" });
   await page.goto(`/requests/${id}`);
-  await expect(page.getByText("The agent wrote the whole proposal.")).toBeVisible();
+  for (const name of ["Operator choice", "Time to live", "The voucher can be used for"]) {
+    await expect(page.getByRole("group", { name, exact: true })).toBeVisible();
+  }
   await expect(page.getByText(/^Set at least one limit to approve/)).toBeVisible();
   await expect(maxTokens(page)).toHaveValue("");
   await preview(page).click();
@@ -154,9 +191,110 @@ test("a decision made elsewhere is read back without acting on the stale preview
   await expect(approve(page)).toBeEnabled();
   await call(page, "POST", `/api/requests/${id}/deny`);
   await approve(page).click();
-  await expect(page.getByText("Kynes checked the request again and found the decision shown here.")).toBeVisible();
+  await expect(page.getByText("This request has already been denied.", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Request denied" })).toBeVisible();
   await expect(page.getByRole("alert")).toBeFocused();
   await expect(approve(page)).toHaveCount(0);
   expect((await call(page, "GET", "/api/vouchers?state=all")).vouchers).toEqual([]);
+});
+
+test("decisions by another operator close old voucher, token and template reviews", async ({ browser, baseURL }) => {
+  test.setTimeout(120_000);
+  const viewer = await signedIn(browser, baseURL ?? "", "request-voucher-stale-viewer");
+  const decider = await signedIn(browser, baseURL ?? "", "request-voucher-stale-decider");
+  try {
+    const page = viewer.page;
+    await call(decider.page, "POST", "/api/key");
+    for (const kind of ["voucher", "token", "template"] as const) {
+      const label = `Stale ${kind} review`;
+      async function send() {
+        if (kind === "voucher") return (await proposed(page, { label, grants, limits: { "max-tokens": 1 } })).id;
+        const subject = { kind: "t3-thread", id: "other-operator-request" };
+        const body =
+          kind === "token"
+            ? { kind, label, subject, grants }
+            : { ...CONTENT, kind, label, name: "other-operator-proposal", "requested-by": subject };
+        const response = await submitRequest(page.request, baseURL ?? "", body);
+        expect(response.status()).toBe(201);
+        return (await response.json()).id as string;
+      }
+
+      async function decideElsewhere(id: string) {
+        if (kind === "voucher") {
+          await call(decider.page, "POST", `/api/requests/${id}/approve`, {
+            label,
+            grants,
+            limits: { "max-tokens": 1 },
+          });
+        } else {
+          await call(decider.page, "POST", `/api/requests/${id}/deny`);
+        }
+      }
+
+      const passive = await send();
+      await page.goto(`/requests/${passive}`);
+      await expect(page.getByRole("button", { name: "Deny request" })).toBeVisible();
+      if (kind === "voucher") {
+        await expect(page.getByText("The agent wrote the whole proposal.")).toBeVisible();
+        await expect(page.getByText("At most 1 token", { exact: true })).toBeVisible();
+        await expect(page.getByText("No time limit", { exact: true }).first()).toBeVisible();
+        await checked(page, "request-voucher-without-template");
+      }
+      await decideElsewhere(passive);
+      await comeBack(page);
+      await expect(page.getByRole("alert")).toContainText("This request is no longer available for review");
+      await expect(page.getByRole("alert")).toBeFocused();
+      await expect(page.getByRole("button", { name: /Deny request|Approve|Preview/ })).toHaveCount(0);
+      await checked(page, `request-${kind}-no-longer-available`);
+
+      const active = await send();
+      await page.goto(`/requests/${active}`);
+      await page.getByRole("button", { name: "Deny request" }).click();
+      const confirm = page.getByRole("alertdialog").getByRole("button", { name: "Deny request" });
+      await expect(confirm).toBeVisible();
+      await decideElsewhere(active);
+      await confirm.click();
+      await expect(page.getByRole("alert")).toContainText("This request has already been decided.");
+      await expect(page.getByRole("alert")).toBeFocused();
+      await expect(page.getByRole("button", { name: /Deny request|Approve|Preview|Check request again/ })).toHaveCount(
+        0,
+      );
+      await checked(page, `request-${kind}-already-decided`);
+    }
+  } finally {
+    await viewer.context.close();
+    await decider.context.close();
+  }
+});
+
+test("checking again after a lost voucher decision closes the review when the request is gone", async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  await signInAs(page, "request-voucher-check-again");
+  await call(page, "POST", "/api/key");
+  const colleague = await signedIn(browser, baseURL ?? "", "request-voucher-check-again-colleague");
+  try {
+    const { id } = await proposed(page, { label: "Lost answer", grants, limits: { "max-tokens": 1 } });
+    await page.goto(`/requests/${id}`);
+    await preview(page).click();
+    await expect(approve(page)).toBeEnabled();
+    const pattern = new RegExp(`/api/requests/${id}(?:/approve)?$`);
+    await page.route(pattern, (route) =>
+      route.fulfill({ status: 503, json: { code: "storage-unavailable", message: "Try again." } }),
+    );
+    await approve(page).click();
+    const check = page.getByRole("button", { name: "Check request again" });
+    await expect(check).toBeVisible();
+    await expect(preview(page)).toBeDisabled();
+    await call(colleague.page, "POST", `/api/requests/${id}/deny`);
+    await page.unroute(pattern);
+    await check.click();
+    await expect(page.getByRole("alert")).toContainText("This request is no longer available for review");
+    await expect(page.getByRole("alert")).toBeFocused();
+    await expect(page.getByRole("button", { name: /Deny request|Approve|Preview|Check request again/ })).toHaveCount(0);
+  } finally {
+    await colleague.context.close();
+  }
 });

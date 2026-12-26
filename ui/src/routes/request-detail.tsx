@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CircleAlertIcon, DatabaseIcon, RotateCwIcon } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { BackLink } from "@/components/back-link";
 import { CopyButton } from "@/components/copy-button";
@@ -33,6 +33,9 @@ export function RequestDetailView({ id }: { id: string }) {
   const [conflictMessage, setConflictMessage] = useState<string | null>(null);
   const [justDenied, setJustDenied] = useState(false);
   const asTemplate = useSaveAsTemplate("Back to the request");
+  const notFound = query.error instanceof ApiError && query.error.status === 404;
+  const lostRequest = notFound && query.data !== undefined;
+  const unavailable = Boolean(lostRequest || (conflictMessage && (query.isError || query.data?.status === "pending")));
 
   const deny = useMutation({
     mutationFn: () => api.denyRequest(id),
@@ -76,7 +79,9 @@ export function RequestDetailView({ id }: { id: string }) {
     return here.current;
   }
 
-  if (query.data?.kind === "voucher") return <VoucherRequestDetail key={id} entry={query.data} />;
+  if (unavailable) return <UnavailableRequest decision={conflictMessage} />;
+  if (query.data?.kind === "voucher")
+    return <VoucherRequestDetail key={id} entry={query.data} conflictMessage={conflictMessage} onDecided={onDecided} />;
   if (asTemplate.editor) return asTemplate.editor;
 
   if (signed) {
@@ -105,36 +110,19 @@ export function RequestDetailView({ id }: { id: string }) {
           <div className="bg-muted h-4 w-96 max-w-full animate-pulse rounded" />
         </div>
       ) : query.isError ? (
-        conflictMessage && query.error instanceof ApiError && query.error.status === 404 ? (
-          <>
-            <PageHeading title="Request" />
-            <Alert variant="warning">
-              <CircleAlertIcon aria-hidden />
-              <AlertTitle>This request was already decided</AlertTitle>
-              <AlertDescription>
-                <p>{conflictMessage}</p>
-              </AlertDescription>
-            </Alert>
-          </>
-        ) : (
-          <Alert variant="destructive">
-            <CircleAlertIcon aria-hidden />
-            <AlertTitle>
-              {query.error instanceof ApiError && query.error.status === 404
-                ? "Request not found"
-                : "The request could not be loaded"}
-            </AlertTitle>
-            <AlertDescription>
-              <p>{describeError(query.error)}</p>
-              {!(query.error instanceof ApiError && query.error.status === 404) && (
-                <Button variant="outline" size="sm" className="mt-2" onClick={() => query.refetch()}>
-                  <RotateCwIcon aria-hidden />
-                  Try again
-                </Button>
-              )}
-            </AlertDescription>
-          </Alert>
-        )
+        <Alert variant="destructive">
+          <CircleAlertIcon aria-hidden />
+          <AlertTitle>{notFound ? "Request not found" : "The request could not be loaded"}</AlertTitle>
+          <AlertDescription>
+            <p>{describeError(query.error)}</p>
+            {!notFound && (
+              <Button variant="outline" size="sm" className="mt-2" onClick={() => query.refetch()}>
+                <RotateCwIcon aria-hidden />
+                Try again
+              </Button>
+            )}
+          </AlertDescription>
+        </Alert>
       ) : query.data.kind === "template" ? (
         <TemplateRequestDetail
           key={query.data.id}
@@ -158,15 +146,6 @@ export function RequestDetailView({ id }: { id: string }) {
           <PageHeading title="Review token request">
             <RequestStatusBadge status="pending" />
           </PageHeading>
-          {conflictMessage && (
-            <Alert variant="warning" className="mb-6">
-              <CircleAlertIcon aria-hidden />
-              <AlertTitle>This request was already decided</AlertTitle>
-              <AlertDescription>
-                <p>{conflictMessage}</p>
-              </AlertDescription>
-            </Alert>
-          )}
           <TokenEditor
             key={query.data.id}
             initialForm={initialForm}
@@ -224,6 +203,26 @@ export function RequestDetailView({ id }: { id: string }) {
           justDenied={justDenied}
         />
       )}
+    </>
+  );
+}
+
+function UnavailableRequest({ decision }: { decision: string | null }) {
+  const notice = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    notice.current?.focus();
+  }, []);
+  return (
+    <>
+      <BackLink to="/requests">Back to requests</BackLink>
+      <PageHeading title="Request" />
+      <Alert ref={notice} tabIndex={-1} variant="warning">
+        <CircleAlertIcon aria-hidden />
+        <AlertTitle>
+          {decision ? "This request was already decided" : "This request is no longer available for review"}
+        </AlertTitle>
+        <AlertDescription>{decision ?? "The service no longer shows this request to you."}</AlertDescription>
+      </Alert>
     </>
   );
 }
