@@ -94,6 +94,7 @@ export function OperatorChoice({
   error,
   register,
   source,
+  reserveSource,
 }: {
   /** Whose handle the grant holds, in words when it is not known yet. */
   operator: string;
@@ -102,12 +103,13 @@ export function OperatorChoice({
   error?: string;
   register: Register;
   source?: TermSource;
+  reserveSource?: boolean;
 }) {
   const id = useId();
   return (
     <fieldset className="mb-6 rounded-md border p-4">
       <legend className="px-1 text-sm font-medium">
-        Operator choice <SourceMark source={source} />
+        Operator choice <SourceMark source={source} reserve={reserveSource} />
       </legend>
       <div className="flex flex-wrap items-center gap-x-8 gap-y-3">
         <div className="flex items-center gap-2">
@@ -157,6 +159,7 @@ export function TermsRows({
   changing,
   left,
   blanks = false,
+  reserveSources = false,
 }: {
   rows: Row[];
   setRows: (change: (rows: Row[]) => Row[]) => void;
@@ -165,6 +168,7 @@ export function TermsRows({
   changing: (...keys: string[]) => void;
   left: (key: string, event: FocusEvent) => void;
   blanks?: boolean;
+  reserveSources?: boolean;
 }) {
   const names = useQuery(grantNamesQuery);
   const listId = useId();
@@ -218,11 +222,17 @@ export function TermsRows({
                 </Button>
                 <div className="clear-both" />
                 {row.type === "grant" ? (
-                  <div className="grid items-start gap-4 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto]">
+                  <div
+                    className={
+                      reserveSources
+                        ? "grid items-start gap-4 md:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_14rem]"
+                        : "grid items-start gap-4 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto]"
+                    }
+                  >
                     <Field
                       label={
                         <>
-                          Name <SourceMark source={row.source?.name} />
+                          Name <SourceMark source={row.source?.name} reserve={reserveSources} />
                         </>
                       }
                       error={errors[rowField(row.key, "name")]}
@@ -245,7 +255,8 @@ export function TermsRows({
                     <Field
                       label={
                         <>
-                          Value{!blanks && row.leftBlank && " (required)"} <SourceMark source={row.source?.value} />
+                          Value{!blanks && row.leftBlank && " (required)"}{" "}
+                          <SourceMark source={row.source?.value} reserve={reserveSources} />
                         </>
                       }
                       error={errors[rowField(row.key, "value")]}
@@ -276,13 +287,14 @@ export function TermsRows({
                       checked={row.delegable}
                       onChange={(delegable) => updateRow(row.key, { delegable })}
                       source={row.source?.delegable}
+                      reserveSource={reserveSources}
                     />
                   </div>
                 ) : (
                   <Field
                     label={
                       <>
-                        Text <SourceMark source={row.source?.text} />
+                        Text <SourceMark source={row.source?.text} reserve={reserveSources} />
                       </>
                     }
                     error={errors[rowField(row.key, "text")]}
@@ -325,14 +337,16 @@ function DelegableBox({
   checked,
   onChange,
   source,
+  reserveSource,
 }: {
   checked: boolean;
   onChange: (checked: boolean) => void;
   source?: TermSource;
+  reserveSource?: boolean;
 }) {
   const id = useId();
   return (
-    <div className="flex h-10 items-center gap-2 sm:mt-6">
+    <div className={reserveSource ? "flex h-10 items-center gap-2 md:mt-8" : "flex h-10 items-center gap-2 sm:mt-6"}>
       <Checkbox id={id} className="size-5" checked={checked} onCheckedChange={(value) => onChange(value === true)} />
       <Label htmlFor={id} className="text-base font-normal">
         Delegable <SourceMark source={source} />

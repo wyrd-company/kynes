@@ -114,8 +114,9 @@ export function formFromRequest(request: ProposedToken): TokenForm {
   const parsedExpiry = expiresAt ? new Date(expiresAt) : null;
   const validExpiry = parsedExpiry && !Number.isNaN(parsedExpiry.getTime()) ? parsedExpiry : null;
   const terms = termsForm(request);
-  const source: TokenSources = { subject: "agent" };
+  let source: TokenSources | undefined;
   if (request.template) {
+    source = { subject: "agent" };
     const supplied = new Set(request.template.supplied);
     const from = (field: string): TermSource => (supplied.has(field) ? "agent" : "template");
     source.label = from("label");

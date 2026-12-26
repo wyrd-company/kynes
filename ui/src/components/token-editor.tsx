@@ -304,7 +304,7 @@ export function TokenEditor({
               <Field
                 label={
                   <>
-                    Label <SourceMark source={form.source?.label} />
+                    Label <SourceMark source={form.source?.label} reserve={Boolean(form.source)} />
                   </>
                 }
                 hint="Your name for the token, shown in your tokens and to every holder."
@@ -328,7 +328,7 @@ export function TokenEditor({
               <Hidden text={form.label} />
               <fieldset className="grid gap-4 sm:grid-cols-[14rem_1fr]">
                 <legend className="mb-2 text-sm font-medium">
-                  Subject <SourceMark source={form.source?.subject} />
+                  Subject <SourceMark source={form.source?.subject} reserve={Boolean(form.source)} />
                 </legend>
                 <Field label="Kind" error={errors["subject.kind"]}>
                   {(control) => (
@@ -391,6 +391,7 @@ export function TokenEditor({
               operator={me.data?.operator ?? "your handle"}
               form={form}
               source={form.source?.choice}
+              reserveSource={Boolean(form.source)}
               update={(change) => {
                 update(change, "choice");
                 fieldErrors.changing("operator-choice");
@@ -405,6 +406,7 @@ export function TokenEditor({
               register={register}
               changing={fieldErrors.changing}
               left={left}
+              reserveSources={Boolean(form.source)}
             />
           </Section>
 
@@ -532,7 +534,7 @@ function TimeToLive({
     <DurationChoice
       legend={
         <>
-          Time to live <SourceMark source={form.source?.lifetime} />
+          Time to live <SourceMark source={form.source?.lifetime} reserve={Boolean(form.source)} />
         </>
       }
       value={form.ttl}
