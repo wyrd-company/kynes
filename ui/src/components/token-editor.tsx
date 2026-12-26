@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { BookmarkPlusIcon, CircleAlertIcon, FileTextIcon, PenLineIcon } from "lucide-react";
-import { type FocusEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type FocusEvent, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { CopyButton } from "@/components/copy-button";
 import { Field } from "@/components/field";
@@ -155,6 +155,7 @@ export function TokenEditor({
   const [failed, setFailed] = useState(start.failed);
   const [notFilledIn, setNotFilledIn] = useState(start.notFilledIn);
   const previewHeading = useRef<HTMLHeadingElement>(null);
+  const focusPreview = useRef<Previewed | null>(null);
   const me = useMe();
   const now = useNow();
   const here = useStillHere();
@@ -163,6 +164,12 @@ export function TokenEditor({
   const latest = useRef({ form, filledIn });
   latest.current = { form, filledIn };
   const current = previewed?.form === formText ? previewed : null;
+  useLayoutEffect(() => {
+    if (previewed && previewed === focusPreview.current) {
+      focusPreview.current = null;
+      if (current) previewHeading.current?.focus();
+    }
+  }, [current, previewed]);
 
   function show(found: Errors) {
     const order = [
@@ -206,9 +213,9 @@ export function TokenEditor({
       return { request, datalog, lifetime, form };
     },
     onSuccess: (made) => {
+      focusPreview.current = made;
       setPreviewed(made);
       fieldErrors.clear();
-      requestAnimationFrame(() => previewHeading.current?.focus());
     },
     onError: (error) => serviceError(error, "previewed"),
   });
@@ -445,7 +452,7 @@ export function TokenEditor({
             id="preview-heading"
             ref={previewHeading}
             tabIndex={-1}
-            className="mb-1 text-lg font-semibold outline-none"
+            className="focus-visible:outline-ring mb-1 text-lg font-semibold outline-none focus-visible:outline-2 focus-visible:outline-offset-2"
           >
             Preview
           </h2>
