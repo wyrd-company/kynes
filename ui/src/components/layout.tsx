@@ -53,7 +53,7 @@ export function AppLayout() {
                 <li key={item.to}>
                   <Link
                     to={item.to}
-                    activeOptions={{ exact: item.exact }}
+                    activeOptions={{ exact: item.exact, includeSearch: false }}
                     className="group text-muted-foreground hover:bg-accent hover:text-accent-foreground aria-[current=page]:text-foreground aria-[current=page]:bg-accent inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-sm font-medium aria-[current=page]:font-semibold"
                   >
                     <span className="group-aria-[current=page]:underline group-aria-[current=page]:decoration-2 group-aria-[current=page]:underline-offset-[6px]">
