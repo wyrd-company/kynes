@@ -364,8 +364,11 @@ fn claim(
     pickup_hash: PickupHash,
     submission_hash: String,
 ) -> Result<(RequestRecord, Claim), ApiError> {
-    let content = presentation.narrow(&terms_of(voucher)?, now)?;
-    let to_sign = content.to_sign()?;
+    let terms = terms_of(voucher)?;
+    let content = presentation.narrow(&terms, now)?;
+    let mut to_sign = content.to_sign()?;
+    // A fixed expiry was held against the voucher's lifetime at `now`. The token is signed at another moment, which is an earlier one when the clock is set back, so the lifetime bounds it there as well.
+    to_sign.lifetime_seconds = to_sign.lifetime_seconds.or(terms.lifetime_seconds);
     token::preview(&to_sign.at(now)?, &voucher.operator, now).map_err(refused)?;
     let approved =
         serde_json::to_string(&content).map_err(|error| ApiError::internal(format!("The request could not be stored: {error}.")))?;

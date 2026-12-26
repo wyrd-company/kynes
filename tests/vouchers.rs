@@ -692,6 +692,51 @@ async fn a_use_that_was_reserved_in_time_yields_a_token_with_its_whole_lifetime(
     assert_eq!(token.expires.unwrap() - token.issued.unwrap(), time::Duration::hours(8));
 }
 
+/// The fixed expiry is as late as the voucher allows when its use is reserved. The clock is set back, or goes on, before the token is signed.
+#[tokio::test]
+async fn a_token_never_outlasts_the_voucher_s_lifetime_whatever_the_clock_does_before_it_is_signed() {
+    let bench = Bench::new().await;
+    let voucher = bench.voucher(&with(&release(json!({ "max-tokens": 100 })), json!({ "lifetime-seconds": 60 }))).await;
+    for (asked, moves, lasts) in [
+        // An expiry in so many seconds: the earlier of it and a minute from the signing.
+        (json!({ "expires-in": 60 }), -2, 60),
+        (json!({ "expires-in": 60 }), -3600, 60),
+        (json!({ "expires-in": 60 }), 0, 60),
+        (json!({ "expires-in": 60 }), 20, 40),
+        (json!({ "expires-in": 30 }), -2, 32),
+        (json!({ "expires-in": 30 }), -40, 60),
+        // A lifetime, and none that is asked for, count from the signing.
+        (json!({ "lifetime-seconds": 30 }), -40, 30),
+        (json!({}), -40, 60),
+        (json!({}), 20, 60),
+    ] {
+        let start = bench.harness.now();
+        let ends = |seconds: &Value| json!({ "expires-at": rfc3339(start + time::Duration::seconds(seconds.as_i64().unwrap())) });
+        let body = asked.get("expires-in").map_or(asked.clone(), ends);
+        bench.keys.then([Meets::Wait { signed: false }]);
+        let ((pickup, answer), ()) = tokio::join!(bench.present(&voucher, body), async {
+            bench.keys.waiting().await;
+            bench.harness.advance(time::Duration::seconds(moves));
+            bench.keys.go.notify_one();
+        });
+        assert_eq!(answer.status, APPROVED, "{asked} {moves}: {}", answer.text);
+        let token = bench.collected(&pickup).await;
+        let (issued, expires) = (token.issued.unwrap(), token.expires.unwrap());
+        assert_eq!((issued, (expires - issued).whole_seconds()), (bench.harness.now(), lasts), "{asked} {moves}");
+        // Its operator sees when it really ends.
+        let entry = bench.entry(&voucher).await["tokens"].as_array().unwrap().iter().map(|token| token["id"].clone()).collect::<Vec<_>>();
+        let mut stated = Vec::new();
+        for id in entry {
+            stated.push(
+                bench.harness.get(&format!("/api/tokens/{}", id.as_str().unwrap()), Some(&bench.alice)).await.body["expires-at"].clone(),
+            );
+        }
+        assert!(stated.contains(&json!(rfc3339(expires))), "{asked} {moves}: {stated:?}");
+        // So that no two tokens end at the same time.
+        bench.harness.advance(time::Duration::minutes(7));
+    }
+}
+
 /// The request arrives in time and has to wait for its turn, so the moment that counts is the one at which its use is reserved.
 #[tokio::test]
 async fn a_voucher_is_judged_at_the_moment_the_use_is_reserved() {
