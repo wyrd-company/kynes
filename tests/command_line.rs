@@ -1813,11 +1813,15 @@ fn the_template_listing_shows_invisible_characters_and_explains_token_and_vouche
 fn template_proposal_requires_configured_authorized_credentials_and_refuses_offline_mode() {
     let service = StandIn::start();
     let input = r#"{"name":"draft","label":"Draft"}"#;
-    let command = ["request-template", "--file", "-", "--as", SUBJECT];
+    let run = |client: &Client| {
+        let path = client.dir.path().join("proposal.json");
+        std::fs::write(&path, input).unwrap();
+        client.run("", &["request-template", "--file", path.to_str().unwrap(), "--as", SUBJECT])
+    };
     let missing = Client::new(&service.url);
     let offline = Client::with_config(&format!("service-url: {}\noffline: true\n", service.url)).credentials(&service.url, MARKING);
     for client in [&missing, &offline] {
-        assert_exit(&client.run(input, &command), 2);
+        assert_exit(&run(client), 2);
         assert!(!secret_was_read(client));
         assert!(!client.dir.path().join(".local/state/kynes/requests").exists());
     }
@@ -1825,7 +1829,7 @@ fn template_proposal_requires_configured_authorized_credentials_and_refuses_offl
 
     service.route("/api/agent/requests", 401, json!({ "code": "client-unauthorized", "message": "Credentials refused." }));
     let refused = Client::new(&service.url).credentials(&service.url, &literal());
-    assert_exit(&refused.run(input, &command), 2);
+    assert_exit(&run(&refused), 2);
     let path = refused.dir.path().join(".local/state/kynes/requests");
     let one = std::fs::read_dir(path).unwrap().next().unwrap().unwrap().path();
     assert!(one.join("submission.json").is_file());

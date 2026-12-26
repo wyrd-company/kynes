@@ -683,7 +683,7 @@ test("a long personal template request ties sources to their fields through edit
   expect(receipt.status()).toBe(201);
   const url = (await receipt.json())["review-url"];
   await dave.page.goto(url);
-  await expect(dave.page.getByText("Token request not found")).toBeVisible();
+  await expect(dave.page.getByText("Request not found")).toBeVisible();
   await page.goto(url);
   await expect(page.getByText(sourceText)).toBeVisible();
   await expect(page.getByText(whollyFromAgent, { exact: true })).toHaveCount(0);
