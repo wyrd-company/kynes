@@ -17,10 +17,10 @@ use std::time::{Duration, Instant};
 use kynes::config::secret::{Secret, SecretSource, SecretString};
 use kynes::server::auth::Sessions;
 use kynes::server::auth::clients::Clients;
-use kynes::server::custody::{BoxFuture, Custody, CustodyError, Memory, SignError};
+use kynes::server::custody::{BoxFuture, Custody, CustodyError, Memory, SignError, Signed, ToSign};
 use kynes::server::store::{FILE_NAME, Store};
-use kynes::server::{Service, router};
-use kynes::token::{PublicKey, Token, TokenRequest};
+use kynes::server::{Clock, Service, router};
+use kynes::token::PublicKey;
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
 use support::OpenApi;
@@ -80,10 +80,10 @@ impl Custody for Keys {
         self.memory.create(operator)
     }
 
-    fn sign<'a>(&'a self, operator: &'a str, request: &'a TokenRequest, now: OffsetDateTime) -> BoxFuture<'a, Result<Token, SignError>> {
+    fn sign<'a>(&'a self, operator: &'a str, request: &'a ToSign, clock: &'a Clock) -> BoxFuture<'a, Result<Signed, SignError>> {
         Box::pin(async move {
             self.reach(Step::Signing).await;
-            let signed = self.memory.sign(operator, request, now).await;
+            let signed = self.memory.sign(operator, request, clock).await;
             self.signed.fetch_add(1, Ordering::SeqCst);
             self.reach(Step::Signed).await;
             signed

@@ -24,11 +24,11 @@ use time::{OffsetDateTime, UtcOffset};
 
 use super::auth::clients::{self, Client};
 use super::auth::{Changing, Operator, sign_in};
-use super::custody::SignError;
+use super::custody::{SignError, Signed, ToSign};
 use super::store::{
     AddOutcome, ClaimOutcome, DenyOutcome, OperatorRecord, RequestKind, RequestRecord, RequestStatus, StoreError, TokenRecord,
 };
-use super::terms::{self, Nonconforming, OperatorChoice, Terms};
+use super::terms::{Nonconforming, OperatorChoice, Terms};
 use super::{Attempt, Service, Unstored};
 use crate::identity::{Identity, IdentityError, Kind};
 use crate::token::{self, Grant, GrantEntry, OPERATOR_GRANT, RequestError, TokenRequest};
@@ -307,19 +307,16 @@ pub struct TokenRequestBody {
 }
 
 impl TokenRequestBody {
-    /// The `token` module's request for a token signed at `now`, from which a lifetime counts. Only the subject and the times are checked here, because the module takes them already parsed and worked out; the module checks the rest.
-    fn to_request(&self, now: OffsetDateTime) -> Result<TokenRequest, ApiError> {
-        let expires = match (self.expires_at, self.lifetime_seconds) {
-            (Some(_), Some(_)) => {
-                return Err(ApiError::invalid("lifetime-seconds", "give either expires-at or lifetime-seconds, not both"));
-            }
-            (Some(at), None) => Some(in_utc(at).ok_or_else(|| ApiError::invalid("expires-at", "the expiry is after the year 9999"))?),
-            (None, None) => None,
-            (None, Some(seconds)) => Some(terms::after("lifetime-seconds", seconds, now)?),
-        };
+    /// What there is to sign. Only the subject and the expiry are checked here, because the `token` module takes them already parsed; the module checks the rest, and [`ToSign`] the lifetime, against a time.
+    fn to_sign(&self) -> Result<ToSign, ApiError> {
+        if self.expires_at.is_some() && self.lifetime_seconds.is_some() {
+            return Err(ApiError::invalid("lifetime-seconds", "give either expires-at or lifetime-seconds, not both"));
+        }
+        let writable = |at| in_utc(at).ok_or_else(|| ApiError::invalid("expires-at", "the expiry is after the year 9999"));
+        let expires = self.expires_at.map(writable).transpose()?;
         let kind: Kind = self.subject.kind.parse().map_err(|error: IdentityError| ApiError::invalid("subject.kind", error.to_string()))?;
         let subject = Identity::new(kind, self.subject.id.clone()).map_err(|error| ApiError::invalid("subject.id", error.to_string()))?;
-        Ok(TokenRequest {
+        let request = TokenRequest {
             label: self.label.clone(),
             subject,
             operator_choice: self.operator_choice.map(|choice| choice.delegable),
@@ -330,7 +327,8 @@ impl TokenRequestBody {
                 .collect(),
             directives: self.directives.clone(),
             expires,
-        })
+        };
+        Ok(ToSign { request, lifetime_seconds: self.lifetime_seconds })
     }
 }
 
@@ -563,7 +561,7 @@ fn in_utc(at: OffsetDateTime) -> Option<OffsetDateTime> {
     at.checked_to_offset(UtcOffset::UTC)?.replace_nanosecond(0).ok()
 }
 
-/// Writes the content as it is stored and compared. An expiry that [`in_utc`] has no form for is refused by [`TokenRequestBody::to_request`].
+/// Writes the content as it is stored and compared. An expiry that [`in_utc`] has no form for is refused by [`TokenRequestBody::to_sign`].
 fn normalize_request_body(body: &mut TokenRequestBody) {
     body.expires_at = body.expires_at.map(|at| in_utc(at).unwrap_or(at));
 }
@@ -680,7 +678,7 @@ async fn submit_request(
         return Err(ApiError::invalid("directives", format!("at most {MAX_REQUEST_ROWS} directives may be requested at once")));
     }
     let now = service.now();
-    let request = body.to_request(now)?;
+    let request = body.to_sign()?.at(now)?;
     // Reuse the token module's authority-block validation with a syntactically valid handle.
     token::preview(&request, "kynes", now).map_err(refused)?;
     normalize_request_body(&mut body);
@@ -859,32 +857,44 @@ async fn create_token(
     Changing(operator): Changing,
     JsonBody(mut body): JsonBody<TokenRequestBody>,
 ) -> Result<Response, ApiError> {
-    let now = service.now();
-    let request = body.to_request(now)?;
+    let to_sign = body.to_sign()?;
+    // A lifetime that no time can end is refused before anything is asked of the key store.
+    to_sign.at(service.now())?;
     if service.store().operator(&operator).await?.is_none() {
         return Err(no_keypair());
     }
-    let token = service.custody().sign(&operator, &request, now).await.map_err(|error| match error {
-        SignError::NoKeypair => no_keypair(),
-        SignError::Request(error) => refused(error),
-        SignError::Custody(error) => ApiError::custody(error.0),
-    })?;
+    let signed = service.custody().sign(&operator, &to_sign, service.clock()).await.map_err(unsigned)?;
     normalize_request_body(&mut body);
     let stored = serde_json::to_string(&body).map_err(|error| ApiError::internal(format!("The request could not be stored: {error}.")))?;
-    let record = TokenRecord {
-        id: random_id().map_err(ApiError::internal)?,
+    let record = token_record(random_id().map_err(ApiError::internal)?, operator, to_sign.request, stored, signed);
+    service.store().add_token(record.clone()).await?;
+    Ok((StatusCode::CREATED, Json(entry(record, service.now())?)).into_response())
+}
+
+/// A signed token as it is stored, with the times that are in it. `approved` is the content it was signed from, as JSON.
+fn token_record(id: String, operator: String, request: TokenRequest, approved: String, signed: Signed) -> TokenRecord {
+    TokenRecord {
+        id,
         operator,
         label: request.label,
         subject: request.subject.to_string(),
-        request: stored,
-        token: token.as_str().to_owned(),
-        revocation_id: token.revocation_id().to_owned(),
-        issued: now.unix_timestamp(),
-        expires: request.expires.map(OffsetDateTime::unix_timestamp),
+        request: approved,
+        token: signed.token.as_str().to_owned(),
+        revocation_id: signed.token.revocation_id().to_owned(),
+        issued: signed.issued.unix_timestamp(),
+        expires: signed.expires.map(OffsetDateTime::unix_timestamp),
         revoked: None,
-    };
-    service.store().add_token(record.clone()).await?;
-    Ok((StatusCode::CREATED, Json(entry(record, now)?)).into_response())
+    }
+}
+
+/// The response when nothing was signed.
+fn unsigned(error: SignError) -> ApiError {
+    match error {
+        SignError::NoKeypair => no_keypair(),
+        SignError::Request(error) => refused(error),
+        SignError::Time(error) => error.into(),
+        SignError::Custody(error) => ApiError::custody(error.0),
+    }
 }
 
 fn no_keypair() -> ApiError {
@@ -905,7 +915,7 @@ async fn preview_token(
     JsonBody(body): JsonBody<TokenRequestBody>,
 ) -> Result<Json<Value>, ApiError> {
     let now = service.now();
-    let request = body.to_request(now)?;
+    let request = body.to_sign()?.at(now)?;
     let datalog = token::preview(&request, &operator, now).map_err(refused)?;
     Ok(Json(json!({ "datalog": datalog, "lifetime-seconds": body.lifetime_seconds })))
 }
@@ -1022,10 +1032,10 @@ async fn approve_request(
 
     let body = body?;
     let now = service.now();
-    let request = body.to_request(now)?;
+    let to_sign = body.to_sign()?;
     let approved = text(&body)?;
     // Validate and prepare all local inputs before claiming or signing so post-sign work only persists.
-    token::preview(&request, &operator, now).map_err(refused)?;
+    token::preview(&to_sign.at(now)?, &operator, now).map_err(refused)?;
     let token_id = random_id().map_err(ApiError::internal)?;
     if service.store().operator(&operator).await?.is_none() {
         return Err(no_keypair());
@@ -1036,7 +1046,7 @@ async fn approve_request(
         async move {
             let _attempt = service.attempt(&id);
             match service.store().claim_request(&id, &operator, now.unix_timestamp(), &approved).await? {
-                ClaimOutcome::Claimed => issue_token(&service, &id, token_id, &operator, request, approved, now).await,
+                ClaimOutcome::Claimed => issue_token(&service, &id, token_id, &operator, to_sign, approved).await,
                 ClaimOutcome::NotFound => Err(no_request()),
                 ClaimOutcome::AlreadyDecided { status, decided_by } => Err(already_decided(status, decided_by.as_deref(), &operator)),
             }
@@ -1067,11 +1077,10 @@ async fn issue_token(
     id: &str,
     token_id: String,
     operator: &str,
-    request: TokenRequest,
+    to_sign: ToSign,
     approved: String,
-    now: OffsetDateTime,
 ) -> Result<(RequestRecord, TokenRecord), ApiError> {
-    let signed = match service.custody().sign(operator, &request, now).await {
+    let signed = match service.custody().sign(operator, &to_sign, service.clock()).await {
         Ok(signed) => signed,
         Err(error) => {
             // Nothing was signed, so the request can be approved again.
@@ -1080,25 +1089,10 @@ async fn issue_token(
                     "error: the request {id} was not signed and cannot be approved again, and is interrupted at the next start: {error}"
                 );
             }
-            return Err(match error {
-                SignError::NoKeypair => no_keypair(),
-                SignError::Request(error) => refused(error),
-                SignError::Custody(error) => ApiError::custody(error.0),
-            });
+            return Err(unsigned(error));
         }
     };
-    let token = TokenRecord {
-        id: token_id,
-        operator: operator.to_owned(),
-        label: request.label,
-        subject: request.subject.to_string(),
-        request: approved.clone(),
-        token: signed.as_str().to_owned(),
-        revocation_id: signed.revocation_id().to_owned(),
-        issued: now.unix_timestamp(),
-        expires: request.expires.map(OffsetDateTime::unix_timestamp),
-        revoked: None,
-    };
+    let token = token_record(token_id, operator.to_owned(), to_sign.request, approved.clone(), signed);
     store_token(service, id, Unstored { approved, token }).await
 }
 
@@ -1207,7 +1201,8 @@ mod tests {
                 let request =
                     TokenRequest { label, subject, operator_choice: None, grants: Vec::new(), directives: Vec::new(), expires: None };
                 let attempt = service.attempt(id);
-                issue_token(&service, id, "a-token".to_owned(), "alice", request, "{}".to_owned(), service.now()).await.unwrap();
+                let to_sign = ToSign { request, lifetime_seconds: None };
+                issue_token(&service, id, "a-token".to_owned(), "alice", to_sign, "{}".to_owned()).await.unwrap();
                 drop(attempt);
             }
             let answer = submitted_again(&service, read, "the submission").await;

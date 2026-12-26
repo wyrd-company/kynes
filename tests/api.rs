@@ -13,13 +13,15 @@ use axum::http::{Method, Request, StatusCode, header};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use harness::*;
+use kynes::config::KeyCustody;
 use kynes::config::secret::{Secret, SecretSource};
+use kynes::config::vault::{VaultAddress, VaultAuth, VaultConnection};
 use kynes::server::auth::Sessions;
 use kynes::server::auth::clients::Clients;
-use kynes::server::custody::{BoxFuture, Custody, CustodyError, Memory, SignError};
+use kynes::server::custody::{BoxFuture, Custody, CustodyError, Memory, OpenBao, SignError, Signed, ToSign};
 use kynes::server::store::{FILE_NAME, Store};
-use kynes::server::{Service, api, router};
-use kynes::token::{self, Context, PublicKey, Reason, Token, TokenRequest};
+use kynes::server::{Clock, Service, api, router};
+use kynes::token::{self, Context, PublicKey, Reason};
 use reqwest::Url;
 use serde_json::{Value, json};
 use support::OpenApi;
@@ -673,7 +675,7 @@ impl Custody for FailingCustody {
         Box::pin(async move { Err(CustodyError(format!("OpenBao at {detail} refused the request"))) })
     }
 
-    fn sign<'a>(&'a self, _operator: &'a str, _request: &'a TokenRequest, _now: OffsetDateTime) -> BoxFuture<'a, Result<Token, SignError>> {
+    fn sign<'a>(&'a self, _operator: &'a str, _request: &'a ToSign, _clock: &'a Clock) -> BoxFuture<'a, Result<Signed, SignError>> {
         let detail = self.0;
         Box::pin(async move { Err(SignError::Custody(CustodyError(format!("OpenBao at {detail} refused the request")))) })
     }
@@ -898,11 +900,11 @@ impl Custody for DelayedCountingCustody {
         self.inner.create(operator)
     }
 
-    fn sign<'a>(&'a self, operator: &'a str, request: &'a TokenRequest, now: OffsetDateTime) -> BoxFuture<'a, Result<Token, SignError>> {
+    fn sign<'a>(&'a self, operator: &'a str, request: &'a ToSign, clock: &'a Clock) -> BoxFuture<'a, Result<Signed, SignError>> {
         self.sign_calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-            self.inner.sign(operator, request, now).await
+            self.inner.sign(operator, request, clock).await
         })
     }
 
@@ -1070,12 +1072,12 @@ impl Custody for FailOnceCustody {
         self.inner.create(operator)
     }
 
-    fn sign<'a>(&'a self, operator: &'a str, request: &'a TokenRequest, now: OffsetDateTime) -> BoxFuture<'a, Result<Token, SignError>> {
+    fn sign<'a>(&'a self, operator: &'a str, request: &'a ToSign, clock: &'a Clock) -> BoxFuture<'a, Result<Signed, SignError>> {
         self.sign_calls.fetch_add(1, Ordering::SeqCst);
         if self.fail_next.swap(false, Ordering::SeqCst) {
             return Box::pin(async { Err(SignError::Custody(CustodyError("transient custody outage".to_owned()))) });
         }
-        self.inner.sign(operator, request, now)
+        self.inner.sign(operator, request, clock)
     }
 
     fn check(&self) -> BoxFuture<'_, Result<(), CustodyError>> {
@@ -1210,14 +1212,14 @@ impl Custody for BarrierCustody {
         self.inner.create(operator)
     }
 
-    fn sign<'a>(&'a self, operator: &'a str, request: &'a TokenRequest, now: OffsetDateTime) -> BoxFuture<'a, Result<Token, SignError>> {
+    fn sign<'a>(&'a self, operator: &'a str, request: &'a ToSign, clock: &'a Clock) -> BoxFuture<'a, Result<Signed, SignError>> {
         self.sign_calls.fetch_add(1, Ordering::SeqCst);
         let entered = self.entered.clone();
         let release = self.release.clone();
         Box::pin(async move {
             entered.notify_one();
             release.notified().await;
-            self.inner.sign(operator, request, now).await
+            self.inner.sign(operator, request, clock).await
         })
     }
 
@@ -1685,6 +1687,76 @@ async fn a_token_that_could_not_be_stored_is_stored_by_the_same_approval_or_the_
     assert_eq!((&stored.body["request"]["status"], &stored.body["token"]["state"]), (&json!("approved"), &json!("expired")));
     assert_eq!(harness.collect(&by_operator, 0).await.body, json!({ "status": "expired" }));
     assert_eq!(custody.sign_calls.load(Ordering::SeqCst), 2, "each was signed once");
+    assert_eq!(harness.get("/api/tokens?state=all", Some(&alice)).await.body["tokens"].as_array().unwrap().len(), 2);
+}
+
+/// An OpenBao that keeps keys, and takes two seconds of the service's clock to give one back.
+struct SlowOpenBao {
+    custody: Arc<OpenBao>,
+    clock: Arc<Mutex<Option<Arc<Mutex<OffsetDateTime>>>>>,
+}
+
+impl SlowOpenBao {
+    async fn start() -> SlowOpenBao {
+        use axum::extract::State;
+        use axum::routing::get;
+        type Kept = (Arc<Mutex<Option<Value>>>, Arc<Mutex<Option<Arc<Mutex<OffsetDateTime>>>>>);
+        let clock: Arc<Mutex<Option<Arc<Mutex<OffsetDateTime>>>>> = Arc::default();
+        let read = async |State((kept, clock)): State<Kept>| {
+            if let Some(clock) = &*clock.lock().unwrap() {
+                *clock.lock().unwrap() += time::Duration::seconds(2);
+            }
+            match &*kept.lock().unwrap() {
+                Some(key) => (StatusCode::OK, axum::Json(json!({ "data": { "data": key } }))),
+                None => (StatusCode::NOT_FOUND, axum::Json(json!({ "errors": [] }))),
+            }
+        };
+        let write = async |State((kept, _)): State<Kept>, axum::Json(body): axum::Json<Value>| {
+            *kept.lock().unwrap() = Some(body["data"].clone());
+            axum::Json(json!({ "data": {} }))
+        };
+        let app = axum::Router::new().route("/v1/secret/data/kynes/operators/alice", get(read).post(write));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let app = app.with_state((Arc::default(), clock.clone()));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let connection =
+            VaultConnection { address: VaultAddress::parse(&address).unwrap(), namespace: None, ca_file: None, auth: VaultAuth::None };
+        let custody = OpenBao::new(connection, KeyCustody { mount: "secret".to_owned(), path_prefix: "kynes".to_owned() });
+        SlowOpenBao { custody: Arc::new(custody), clock }
+    }
+}
+
+/// The shortest lifetime there is, and an OpenBao that takes longer than that to give the key. The lifetime counts from when the key is at hand, or the token would be over before anyone has it.
+#[tokio::test]
+async fn a_lifetime_counts_from_when_the_key_is_at_hand() {
+    let openbao = SlowOpenBao::start().await;
+    let harness = Harness::with_custody(tempfile::tempdir().unwrap(), openbao.custody.clone());
+    let alice = harness.operator_with_keypair("alice").await;
+    let key = harness.get("/api/me", Some(&alice)).await.body["public-key"].clone();
+    *openbao.clock.lock().unwrap() = Some(harness.clock.clone());
+    let mut request = json!({ "label": "Brief", "subject": { "kind": "other", "id": "x" }, "lifetime-seconds": 1 });
+
+    let created = harness.post("/api/tokens", &alice, request.clone()).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.text);
+    let times = |token: &Value| ["issued-at", "expires-at", "state"].map(|field| token[field].as_str().unwrap().to_owned());
+    assert_eq!(times(&created.body), ["2026-12-16T08:00:02Z", "2026-12-16T08:00:03Z", "live"]);
+    assert_eq!(signed_expiry(&harness, &created.body["token"], &key), Some(datetime!(2026-12-16 08:00:03 UTC)), "as the token has it");
+
+    let pickup = harness.submit_to_collect(&request).await;
+    let approved = harness.approve(&pickup, &alice, &request).await;
+    assert_eq!(times(&approved.body["token"]), ["2026-12-16T08:00:04Z", "2026-12-16T08:00:05Z", "live"], "{}", approved.text);
+    assert_eq!(signed_expiry(&harness, &approved.body["token"]["token"], &key), Some(datetime!(2026-12-16 08:00:05 UTC)));
+    assert_eq!(harness.collect(&pickup, 0).await.body["status"], "approved", "the agent gets it while it lasts");
+
+    // A date that passes while the key is fetched signs nothing, and leaves the request to be approved with another.
+    request["lifetime-seconds"] = Value::Null;
+    request["expires-at"] = json!("2026-12-16T08:00:05Z");
+    let pickup = harness.submit_to_collect(&request).await;
+    for refused in [harness.approve(&pickup, &alice, &request).await, harness.post("/api/tokens", &alice, request.clone()).await] {
+        assert_eq!((refused.status, &refused.body["field"]), (StatusCode::UNPROCESSABLE_ENTITY, &json!("expires-at")), "{}", refused.text);
+    }
+    assert_eq!(harness.collect(&pickup, 0).await.body, json!({ "status": "pending" }));
     assert_eq!(harness.get("/api/tokens?state=all", Some(&alice)).await.body["tokens"].as_array().unwrap().len(), 2);
 }
 

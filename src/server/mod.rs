@@ -29,6 +29,12 @@ use store::{Store, TokenRecord};
 /// Where the service reads the time. Tests replace it to move time on.
 pub type Clock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
 
+/// The time `clock` gives, to the second.
+fn to_the_second(clock: &Clock) -> OffsetDateTime {
+    let now = clock();
+    now.replace_nanosecond(0).unwrap_or(now)
+}
+
 /// A token that was signed for an approved request and could not be stored yet. It is held in memory, so that storing it again signs nothing.
 #[derive(Clone, Debug)]
 pub(crate) struct Unstored {
@@ -136,8 +142,12 @@ impl Service {
 
     /// The current time to the second, which is as precise as a token's times are.
     pub fn now(&self) -> OffsetDateTime {
-        let now = (self.clock)();
-        now.replace_nanosecond(0).unwrap_or(now)
+        to_the_second(&self.clock)
+    }
+
+    /// The clock itself, for what takes the time later.
+    pub fn clock(&self) -> &Clock {
+        &self.clock
     }
 
     /// Holds a token that could not be stored for the request `id`.
