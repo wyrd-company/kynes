@@ -128,7 +128,8 @@ test("every tab is left empty at once when the operator signs out, also when the
   }
   // Nothing but the sign-out gets an answer from here on.
   const release = await hold(erin.context, /\/(api\/|sign-in$|$)/);
-  await erin.page.getByRole("button", { name: "Sign out" }).click();
+  // The click would wait for the page it goes to, which is held.
+  await erin.page.getByRole("button", { name: "Sign out" }).click({ noWaitAfter: true });
   await expect.poll(() => left, { timeout: 2000 }).toBe(0);
   await release();
   for (const tab of tabs) await expect(tab).toHaveURL(/\/sign-in$/);
