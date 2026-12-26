@@ -930,7 +930,10 @@ async fn submit_request(
     }
     check_body(&bytes, Some("voucher"))?;
     let SubmittedKind { kind, voucher } = deserialize(&bytes)?;
-    if kind == RequestKind::Token && voucher.is_some() {
+    if voucher.is_some() {
+        if kind != RequestKind::Token {
+            return Err(ApiError::invalid("kind", "a voucher only approves a token request"));
+        }
         return vouchers::submit(&service, client, pickup_hash?, submission_hash, &bytes).await;
     }
     let now = service.now();
