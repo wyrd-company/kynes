@@ -29,13 +29,25 @@ export function RequestDetailView({ id }: { id: string }) {
   const me = useMe();
   const queryClient = useQueryClient();
   const query = useQuery(requestQuery(id));
+  const entry = query.data;
+  const [reviewed, setReviewed] = useState(false);
   const [signed, setSigned] = useState<TokenEntry | null>(null);
   const [conflictMessage, setConflictMessage] = useState<string | null>(null);
   const [justDenied, setJustDenied] = useState(false);
   const asTemplate = useSaveAsTemplate("Back to the request");
   const notFound = query.error instanceof ApiError && query.error.status === 404;
-  const lostRequest = notFound && query.data !== undefined;
-  const unavailable = Boolean(lostRequest || (conflictMessage && (query.isError || query.data?.status === "pending")));
+  const reviewing = entry?.status === "pending";
+  const decisionNotice =
+    entry && ((notFound && reviewing) || (conflictMessage && (query.isError || reviewing))) ? (
+      <RequestDecisionNotice label={entry.requested.label} decision={conflictMessage} />
+    ) : null;
+
+  useEffect(() => {
+    if (query.isSuccess && query.dataUpdatedAt > 0 && reviewing) {
+      setReviewed(true);
+      setConflictMessage(null);
+    }
+  }, [query.isSuccess, query.dataUpdatedAt, reviewing]);
 
   const deny = useMutation({
     mutationFn: () => api.denyRequest(id),
@@ -75,14 +87,24 @@ export function RequestDetailView({ id }: { id: string }) {
   async function onDecided(error: ApiError) {
     if (error.code === "request-already-decided") setConflictMessage(error.message);
     await queryClient.invalidateQueries({ queryKey: ["requests"] });
-    await query.refetch();
+    const refreshed = await query.refetch();
+    if (refreshed.isSuccess && refreshed.data.status === "pending") setConflictMessage(null);
     return here.current;
   }
 
-  if (unavailable) return <UnavailableRequest decision={conflictMessage} />;
-  if (query.data?.kind === "voucher")
-    return <VoucherRequestDetail key={id} entry={query.data} conflictMessage={conflictMessage} onDecided={onDecided} />;
   if (asTemplate.editor) return asTemplate.editor;
+  if (entry?.kind === "voucher")
+    return (
+      <VoucherRequestDetail
+        key={id}
+        entry={entry}
+        conflictMessage={conflictMessage}
+        decisionNotice={decisionNotice}
+        keepDraft={reviewed}
+        pendingReadAt={query.isSuccess && reviewing ? query.dataUpdatedAt : 0}
+        onDecided={onDecided}
+      />
+    );
 
   if (signed) {
     const collected = query.data?.client != null;
@@ -109,7 +131,7 @@ export function RequestDetailView({ id }: { id: string }) {
           <div className="bg-muted mb-3 h-6 w-64 animate-pulse rounded" />
           <div className="bg-muted h-4 w-96 max-w-full animate-pulse rounded" />
         </div>
-      ) : query.isError ? (
+      ) : !entry ? (
         <Alert variant="destructive">
           <CircleAlertIcon aria-hidden />
           <AlertTitle>{notFound ? "Request not found" : "The request could not be loaded"}</AlertTitle>
@@ -123,103 +145,113 @@ export function RequestDetailView({ id }: { id: string }) {
             )}
           </AlertDescription>
         </Alert>
-      ) : query.data.kind === "template" ? (
+      ) : entry.kind === "template" ? (
         <TemplateRequestDetail
-          key={query.data.id}
-          entry={query.data}
+          key={entry.id}
+          entry={entry}
           conflictMessage={conflictMessage}
+          decisionNotice={decisionNotice}
+          keepDraft={reviewed}
           onDecided={onDecided}
           denyPending={deny.isPending}
           denyButton={
             <DenyButton
-              label={
-                "revises" in query.data.requested ? query.data.requested["source-name"] : query.data.requested.name
-              }
+              label={"revises" in entry.requested ? entry.requested["source-name"] : entry.requested.name}
               kind="template"
               isPending={deny.isPending}
               onConfirm={() => deny.mutate()}
             />
           }
         />
-      ) : query.data.status === "pending" && initialForm ? (
-        <>
-          <PageHeading title="Review token request">
-            <RequestStatusBadge status="pending" />
-          </PageHeading>
-          <TokenEditor
-            key={query.data.id}
-            initialForm={initialForm}
-            draft={asTemplate.draft}
-            onSaveAsTemplate={asTemplate.onSaveAsTemplate}
-            intro={
-              <>
-                <p className="mb-2">
-                  <RequestClient client={query.data.client} />
-                </p>
-                <p>
-                  Submitted {formatDateTime(query.data["created-at"])}.{" "}
-                  {query.data.client === null &&
-                    "It was sent before clients had credentials, so anyone who could reach Kynes may have sent it. "}
-                  Review every field below—agent-submitted text is untrusted. You can edit any field before previewing
-                  and signing, or deny the request.
-                </p>
-                <RequestSource entry={query.data} />
-                {query.data.requested.template?.owner && (
-                  <p className="mt-2">
-                    If you approve, the agent can collect the token and read the terms you signed, including any kept
-                    from your personal template.
-                  </p>
-                )}
-              </>
-            }
-            signLabel="Approve and sign token"
-            signFn={approve}
-            onSigned={onSigned}
-            onDecided={onDecided}
-            locked={deny.isPending}
-            secondaryActions={
-              <DenyButton
-                label={query.data.requested.label}
-                isPending={deny.isPending}
-                onConfirm={() => deny.mutate()}
-              />
-            }
-          />
-        </>
-      ) : query.data.status === "issuing" && query.data.approved ? (
-        <UnstoredRequest
-          entry={query.data}
-          approved={query.data.approved}
-          operator={me.data?.operator ?? ""}
-          store={approve}
-          onStored={onSigned}
-          onDecided={onDecided}
-        />
       ) : (
-        <DecidedRequest
-          entry={query.data}
-          operator={me.data?.operator ?? ""}
-          conflictMessage={conflictMessage}
-          justDenied={justDenied}
-        />
+        <>
+          {decisionNotice ? (
+            decisionNotice
+          ) : entry.status === "pending" ? (
+            <PageHeading title="Review token request">
+              <RequestStatusBadge status="pending" />
+            </PageHeading>
+          ) : entry.status === "issuing" && entry.approved ? (
+            <UnstoredRequest
+              entry={entry}
+              approved={entry.approved}
+              operator={me.data?.operator ?? ""}
+              store={approve}
+              onStored={onSigned}
+              onDecided={onDecided}
+            />
+          ) : (
+            <DecidedRequest
+              entry={entry}
+              operator={me.data?.operator ?? ""}
+              conflictMessage={conflictMessage}
+              justDenied={justDenied}
+            />
+          )}
+          {initialForm && (reviewing || (reviewed && !justDenied)) && (
+            <TokenEditor
+              key={entry.id}
+              initialForm={initialForm}
+              draft={asTemplate.draft}
+              onSaveAsTemplate={asTemplate.onSaveAsTemplate}
+              requestClosed={Boolean(decisionNotice) || !reviewing}
+              intro={
+                decisionNotice || !reviewing ? (
+                  <p className="mt-8">Your draft. You can still save these terms as a template.</p>
+                ) : (
+                  <>
+                    <p className="mb-2">
+                      <RequestClient client={entry.client} />
+                    </p>
+                    <p>
+                      Submitted {formatDateTime(entry["created-at"])}.{" "}
+                      {entry.client === null &&
+                        "It was sent before clients had credentials, so anyone who could reach Kynes may have sent it. "}
+                      Review every field below—agent-submitted text is untrusted. You can edit any field before
+                      previewing and signing, or deny the request.
+                    </p>
+                    <RequestSource entry={entry} />
+                    {entry.requested.template?.owner && (
+                      <p className="mt-2">
+                        If you approve, the agent can collect the token and read the terms you signed, including any
+                        kept from your personal template.
+                      </p>
+                    )}
+                  </>
+                )
+              }
+              signLabel="Approve and sign token"
+              signFn={approve}
+              onSigned={onSigned}
+              onDecided={onDecided}
+              locked={deny.isPending}
+              secondaryActions={
+                <DenyButton label={entry.requested.label} isPending={deny.isPending} onConfirm={() => deny.mutate()} />
+              }
+            />
+          )}
+        </>
       )}
     </>
   );
 }
 
-function UnavailableRequest({ decision }: { decision: string | null }) {
+function RequestDecisionNotice({ label, decision }: { label: string; decision: string | null }) {
   const notice = useRef<HTMLDivElement>(null);
   useEffect(() => {
     notice.current?.focus();
   }, []);
   return (
     <>
-      <BackLink to="/requests">Back to requests</BackLink>
       <PageHeading title="Request" />
-      <Alert ref={notice} tabIndex={-1} variant="warning">
+      <Alert ref={notice} tabIndex={-1} variant="warning" className="mb-6">
         <CircleAlertIcon aria-hidden />
-        <AlertTitle className="line-clamp-none wrap-anywhere">{decision ?? "Request no longer available"}</AlertTitle>
-        {!decision && <AlertDescription>The service no longer shows this request to you.</AlertDescription>}
+        <AlertTitle className="line-clamp-none wrap-anywhere">
+          {decision ?? "This request has already been decided."}
+        </AlertTitle>
+        <AlertDescription className="min-w-0 wrap-anywhere">
+          <VisibleText text={label} />
+        </AlertDescription>
       </Alert>
     </>
   );

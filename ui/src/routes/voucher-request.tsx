@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CircleAlertIcon, EyeIcon } from "lucide-react";
-import { type FocusEvent, type FormEvent, useEffect, useRef, useState } from "react";
+import { type FocusEvent, type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { BackLink, FormBackButton } from "@/components/back-link";
 import { DenyButton } from "@/components/deny-button";
 import { Field } from "@/components/field";
@@ -40,13 +40,21 @@ interface Preview {
   datalog: string;
 }
 
+const DECISION_UNKNOWN = "Kynes could not confirm the decision. Check the request again before acting.";
+
 export function VoucherRequestDetail({
   entry,
   conflictMessage,
+  decisionNotice,
+  keepDraft,
+  pendingReadAt,
   onDecided,
 }: {
   entry: VoucherRequestEntry;
   conflictMessage: string | null;
+  decisionNotice: ReactNode;
+  keepDraft: boolean;
+  pendingReadAt: number;
   onDecided: (error: ApiError) => Promise<boolean>;
 }) {
   const { id, requested } = entry;
@@ -70,7 +78,8 @@ export function VoucherRequestDetail({
   const heading = useRef<HTMLHeadingElement>(null);
   const { errors, register, show, left, changing } = useFieldErrors();
   const current = preview?.form === form ? preview : undefined;
-  const locked = working !== undefined || checkAgain;
+  const reviewing = entry.status === "pending" && !decisionNotice;
+  const locked = reviewing && (working !== undefined || checkAgain);
   const order = [
     "label",
     "operator-choice",
@@ -90,9 +99,15 @@ export function VoucherRequestDetail({
     if (preview) previewHeading.current?.focus();
   }, [preview]);
   useEffect(() => {
+    if (editingTemplate) return;
     if (decisionMessage) notice.current?.focus();
     else if (confirmed || entry.status !== "pending") heading.current?.focus();
-  }, [decisionMessage, confirmed, entry.status]);
+  }, [decisionMessage, confirmed, entry.status, editingTemplate]);
+  useEffect(() => {
+    if (!pendingReadAt) return;
+    setCheckAgain(false);
+    setMessage((previous) => (previous === DECISION_UNKNOWN ? undefined : previous));
+  }, [pendingReadAt]);
 
   function update(
     change: Partial<VoucherForm>,
@@ -113,7 +128,7 @@ export function VoucherRequestDetail({
 
   async function previewVoucher(event: FormEvent) {
     event.preventDefault();
-    if (inFlight.current || checkAgain) return;
+    if (!reviewing || inFlight.current || checkAgain) return;
     if (show(voucherErrors(form, new Date()), order)) return;
     inFlight.current = true;
     setWorking("preview");
@@ -160,7 +175,7 @@ export function VoucherRequestDetail({
   }
 
   async function decide(action: "approve" | "deny") {
-    if (inFlight.current || checkAgain || entry.status !== "pending") return;
+    if (!reviewing || inFlight.current || checkAgain) return;
     if (action === "approve" && (!current || !me.data?.["has-keypair"])) return;
     inFlight.current = true;
     setWorking(action);
@@ -190,7 +205,7 @@ export function VoucherRequestDetail({
       const status = await reloadDecision();
       setMessage(
         status === undefined
-          ? "Kynes could not confirm the decision. Check the request again before acting."
+          ? DECISION_UNKNOWN
           : status === "pending"
             ? `${describeError(error)} The request is still pending.`
             : "Kynes checked the request again and found the decision shown here.",
@@ -201,7 +216,7 @@ export function VoucherRequestDetail({
     }
   }
 
-  if (editingTemplate && entry.status === "pending")
+  if (editingTemplate)
     return (
       <>
         <FormBackButton onClick={() => setEditingTemplate(false)}>Back to the request</FormBackButton>
@@ -221,10 +236,12 @@ export function VoucherRequestDetail({
   return (
     <>
       <BackLink to="/requests">Back to requests</BackLink>
-      <PageHeading title={entry.status === "pending" ? "Review voucher request" : "Voucher request"}>
-        <RequestStatusBadge status={entry.status} />
-      </PageHeading>
-      {decisionMessage && (
+      {decisionNotice ?? (
+        <PageHeading title={reviewing ? "Review voucher request" : "Voucher request"}>
+          <RequestStatusBadge status={entry.status} />
+        </PageHeading>
+      )}
+      {!decisionNotice && decisionMessage && (
         <Alert ref={notice} tabIndex={-1} variant="warning" className="mb-6">
           <CircleAlertIcon aria-hidden />
           <AlertTitle>Voucher request decision</AlertTitle>
@@ -249,7 +266,7 @@ export function VoucherRequestDetail({
         </Alert>
       )}
       <div className="grid min-w-0 gap-6">
-        {entry.status === "pending" ? (
+        {decisionNotice ? null : reviewing ? (
           <Section title="Proposal">
             <div className="grid min-w-0 gap-5 md:grid-cols-2">
               <div className="grid min-w-0 content-start gap-2">
@@ -307,7 +324,7 @@ export function VoucherRequestDetail({
               {entry.status === "denied" ? (
                 <p>The agent cannot use this voucher.</p>
               ) : (
-                <p>The agent can collect the voucher with Kynes.</p>
+                <p>The agent can collect this voucher only if it has not expired or been cancelled.</p>
               )}
               {entry["voucher-id"] && (
                 <Button asChild className="justify-self-start">
@@ -319,9 +336,10 @@ export function VoucherRequestDetail({
             </div>
           </Section>
         )}
-        {entry.status === "pending" ? (
+        {(reviewing || (keepDraft && !confirmed)) && (
           <form noValidate onSubmit={previewVoucher}>
             <fieldset disabled={locked} className="grid min-w-0 gap-6">
+              {!reviewing && <p>Your draft. You can still save these terms as a template.</p>}
               <Section title="What each token grants">
                 <div className="grid gap-3">
                   <Field
@@ -456,13 +474,15 @@ export function VoucherRequestDetail({
                 </p>
               )}
               <div className="flex flex-wrap items-center gap-3">
-                <Button type="submit" variant={current ? "outline" : "default"}>
-                  <SteadyLabel
-                    icon={<EyeIcon aria-hidden />}
-                    labels={["Preview", "Previewing…", "Preview again"]}
-                    shown={working === "preview" ? "Previewing…" : preview ? "Preview again" : "Preview"}
-                  />
-                </Button>
+                {reviewing && (
+                  <Button type="submit" variant={current ? "outline" : "default"}>
+                    <SteadyLabel
+                      icon={<EyeIcon aria-hidden />}
+                      labels={["Preview", "Previewing…", "Preview again"]}
+                      shown={working === "preview" ? "Previewing…" : preview ? "Preview again" : "Preview"}
+                    />
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="outline"
@@ -474,20 +494,25 @@ export function VoucherRequestDetail({
                 >
                   Save as template
                 </Button>
-                <SetApart>
-                  <DenyButton
-                    kind="voucher"
-                    label={requested.label}
-                    isPending={working === "deny"}
-                    disabled={locked}
-                    onConfirm={() => void decide("deny")}
-                  />
-                </SetApart>
+                {reviewing && (
+                  <SetApart>
+                    <DenyButton
+                      kind="voucher"
+                      label={requested.label}
+                      isPending={working === "deny"}
+                      disabled={locked}
+                      onConfirm={() => void decide("deny")}
+                    />
+                  </SetApart>
+                )}
               </div>
-              {preview && !current && <p role="status">The form changed. Preview it again before approving.</p>}
+              {reviewing && preview && !current && (
+                <p role="status">The form changed. Preview it again before approving.</p>
+              )}
             </fieldset>
           </form>
-        ) : (
+        )}
+        {!reviewing && !decisionNotice && (
           <Section title={entry.approved ? "Approved terms and limits" : "Proposed terms and limits"}>
             <TermsSummary
               terms={entry.approved ?? requested}
@@ -496,7 +521,7 @@ export function VoucherRequestDetail({
             />
           </Section>
         )}
-        {entry.status === "pending" && current && (
+        {reviewing && current && (
           <Section title="Approval">
             <div className="grid min-w-0 gap-3">
               <h3 ref={previewHeading} tabIndex={-1} className="font-semibold">
@@ -514,7 +539,7 @@ export function VoucherRequestDetail({
               </pre>
               <p>
                 Approval lets the requester collect the voucher immediately and whoever holds it get tokens on these
-                terms within the limits without asking again.
+                terms within the limits without asking again, and you can cancel the voucher at any time.
               </p>
               {me.data && !me.data["has-keypair"] && (
                 <p>

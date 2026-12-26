@@ -71,7 +71,7 @@ export function voucherRequestForm(request: ProposedVoucher) {
     source: source && {
       label: source.label,
       "operator-choice": source.choice,
-      lifetime: lifetime == null ? undefined : source.lifetime,
+      lifetime: source.lifetime,
       validFor: expiresAt ? from("limits.expires-at") : validFor != null ? from("limits.valid-for-seconds") : undefined,
       maxTokens: limits?.["max-tokens"] != null ? from("limits.max-tokens") : undefined,
     },
@@ -83,9 +83,10 @@ function voucherExpiry(form: VoucherForm, now: Date) {
 }
 
 export function voucherTemplate(form: VoucherForm): TemplateForm {
-  const { date: _date, exactExpiresAt: _exact, validFor, ...terms } = form;
+  const { date: _date, exactExpiresAt: _exact, validFor, rows, ...terms } = form;
   return {
     ...terms,
+    rows: rows.map(({ source: _source, ...row }) => row),
     scope: "personal",
     name: "",
     validFor: validFor === "date" ? null : validFor,
