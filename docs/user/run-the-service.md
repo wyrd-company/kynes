@@ -150,11 +150,16 @@ The service reads a client's secret for each request, so a changed secret takes 
 
 Each release publishes three image tags to GitHub Container Registry: the exact version (`ghcr.io/wyrd-company/kynes:X.Y.Z`), the minor line (`ghcr.io/wyrd-company/kynes:X.Y`), and `ghcr.io/wyrd-company/kynes:latest`. Pin to `:X.Y.Z` for controlled rollouts or `:X.Y` to follow patch releases.
 
-To upgrade the service container, pull the target tag, stop the running container, and [restrict access to its state directory](#restrict-an-existing-state-directory). Then remove the stopped container and start a new one mounted to the same configuration, secrets and `/data` volume or host directory:
+To upgrade the service container, pull the target tag and stop the running container:
 
 ```sh
 docker pull ghcr.io/wyrd-company/kynes:0.2.0 &&
-docker stop kynes &&
+docker stop kynes
+```
+
+While the service is stopped, make a private backup of `kynes.db` so you can roll back. An earlier version cannot read the migrated database. [Restrict access to the state directory](#restrict-an-existing-state-directory), then remove the stopped container and start the new one mounted to the same configuration, secrets and `/data` volume or host directory:
+
+```sh
 docker rm kynes &&
 docker run -d --name kynes \
   -p 8080:8080 \
@@ -164,7 +169,7 @@ docker run -d --name kynes \
   ghcr.io/wyrd-company/kynes:0.2.0
 ```
 
-Replace `0.2.0` with the version you are upgrading to. Each command runs only when the one before it succeeded: when one fails, correct what its message says and go on from that command. The running container is stopped only once the new image is there. Operators' private keys live in OpenBao, and the tokens, requests and grant names live in `/data/kynes.db` (upgraded automatically on start-up), so both survive the container replacement. A token that is being signed at the moment the service stops does not: its request becomes **Interrupted**, and the agent submits a new one. An agent that waits for a decision goes on by itself when the service is back within five minutes. An earlier version does not read a database that a later one has upgraded, so keep a copy of `kynes.db`, taken while the service is stopped, if you may want to go back. Check `/healthz` or `docker inspect --format '{{.State.Health.Status}}' kynes` once it starts.
+Replace `0.2.0` with the version you are upgrading to. In each block, when a command fails, correct what its message says and go on from that command. Operators' private keys live in OpenBao, and the tokens, requests and grant names live in `/data/kynes.db` (upgraded automatically on start-up), so both survive the container replacement. A token that is being signed at the moment the service stops does not: its request becomes **Interrupted**, and the agent submits a new one. An agent that waits for a decision goes on by itself when the service is back within five minutes. Check `/healthz` or `docker inspect --format '{{.State.Health.Status}}' kynes` once it starts.
 
 The `kynes request` command in 0.1.4 stops working with the upgraded service. [Configure each client](#let-agents-submit-requests), upgrade the command line on agent machines with Homebrew, and re-export the bundled skill if your agents keep a copy:
 
