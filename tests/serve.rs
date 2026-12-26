@@ -159,9 +159,18 @@ fn the_service_starts_from_the_server_configuration_and_serves_the_interface_and
 
 #[test]
 fn the_service_stops_cleanly_when_terminated() {
+    assert_stops_cleanly("-TERM");
+}
+
+#[test]
+fn the_service_stops_cleanly_when_interrupted() {
+    assert_stops_cleanly("-INT");
+}
+
+fn assert_stops_cleanly(signal: &str) {
     let setup = Setup::new("200 OK");
     let mut service = Running::start(&setup);
-    let terminated = Command::new("kill").args(["-TERM", &service.child.id().to_string()]).status().unwrap();
+    let terminated = Command::new("kill").args([signal, &service.child.id().to_string()]).status().unwrap();
     assert!(terminated.success());
     let status = service.child.wait().unwrap();
     assert!(status.success(), "{status}");

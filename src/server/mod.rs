@@ -164,25 +164,24 @@ pub async fn serve(config: &ServerConfig) -> Result<(), ServeError> {
     let address = config.listen_address;
     let listener = TcpListener::bind(address).await.map_err(|error| ServeError(format!("cannot listen on {address}: {error}")))?;
     let bound = listener.local_addr().map_err(|error| ServeError(format!("cannot listen on {address}: {error}")))?;
+    let stopped = stopped()?;
     eprintln!("listening on http://{bound}");
     axum::serve(listener, router(Arc::new(service)))
-        .with_graceful_shutdown(stopped())
+        .with_graceful_shutdown(stopped)
         .await
         .map_err(|error| ServeError(format!("the service stopped: {error}")))
 }
 
 /// Resolves on an interrupt or a terminate signal, which a container runtime sends to stop the service.
-async fn stopped() {
-    let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut signal) => {
-                signal.recv().await;
-            }
-            Err(_) => std::future::pending().await,
+fn stopped() -> Result<impl std::future::Future<Output = ()>, ServeError> {
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+        .map_err(|error| ServeError(format!("cannot register interrupt handler: {error}")))?;
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|error| ServeError(format!("cannot register terminate handler: {error}")))?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
         }
-    };
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        () = terminate => {}
-    }
+    })
 }
