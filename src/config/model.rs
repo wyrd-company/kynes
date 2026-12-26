@@ -25,6 +25,8 @@ pub struct ServerConfig {
     pub state_dir: PathBuf,
     pub oidc: OidcConfig,
     pub cookie_key: Secret,
+    /// The secret of each client whose agents may call the service, by the client's name.
+    pub clients: BTreeMap<String, Secret>,
     /// The OpenBao server that keeps operators' private keys.
     pub vault: VaultConnection,
     pub key_custody: KeyCustody,
@@ -95,7 +97,7 @@ impl Builder<'_> {
 
     fn problem(&mut self, at: &[String], message: impl Into<String>) {
         let source = sources_under(&self.merged.origins, at);
-        self.problems.push(Problem::new(at, source, message.into()));
+        self.problems.push(Problem::new(&self.schema.shown(at), source, message.into()));
     }
 
     fn check_required(&mut self) {
@@ -167,6 +169,9 @@ impl Builder<'_> {
             .and_then(Value::as_array)
             .map(|scopes| scopes.iter().filter_map(Value::as_str).map(str::to_owned).collect());
         let cookie_key = self.secret(&path("cookie-key"));
+        let names: Vec<String> =
+            self.get(&path("clients")).and_then(Value::as_object).map(|clients| clients.keys().cloned().collect()).unwrap_or_default();
+        let clients = names.into_iter().filter_map(|name| Some((name.clone(), self.secret(&join(&path("clients"), &name))?))).collect();
         let vault = self.top_level_vault();
         let key_custody =
             KeyCustody { mount: self.string(&path("key-custody.mount"))?, path_prefix: self.string(&path("key-custody.path-prefix"))? };
@@ -182,6 +187,7 @@ impl Builder<'_> {
                 scopes: scopes?,
             },
             cookie_key: cookie_key?,
+            clients,
             vault: vault?,
             key_custody,
         })

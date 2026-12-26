@@ -315,7 +315,7 @@ Each source overrides the ones before it:
 
 Mappings merge key by key. A list replaces the lower source's list whole, and so does a secret's source and an OpenBao `auth` mapping, so no field of a lower source's survives. A source that does not set a value leaves it as it was, and an explicit `false`, empty string or empty list does override.
 
-Every scalar setting and list of strings has an environment variable and a flag derived from its path: `oidc.client-id` is `KYNES_OIDC_CLIENT_ID` and `--oidc-client-id`. A boolean flag has a `--no-` form. A list is written as a JSON array in a variable or flag, such as `KYNES_OIDC_SCOPES='[\"openid\",\"profile\"]'`. Maps, such as `pinned-keys`, and a secret's own OpenBao `auth` are set only in files. Other `KYNES_` variables, such as `KYNES_TOKEN`, are not settings.
+Every scalar setting and list of strings has an environment variable and a flag derived from its path: `oidc.client-id` is `KYNES_OIDC_CLIENT_ID` and `--oidc-client-id`. A boolean flag has a `--no-` form. A list is written as a JSON array in a variable or flag, such as `KYNES_OIDC_SCOPES='[\"openid\",\"profile\"]'`. Maps, such as `pinned-keys` and `clients`, and a secret's own OpenBao `auth` are set only in files. Other `KYNES_` variables, such as `KYNES_TOKEN`, are not settings.
 
 A relative path in a file is relative to that file's directory, and one from a variable or flag to the working directory. A leading `~/` is the home directory. Each source is validated on its own before they are merged, so a broken file is reported even when a later source overrides it, and every problem names the setting and where it came from.
 
@@ -350,7 +350,8 @@ fn settings_section(page: &mut String, root: &Value, node: &Node, path: &mut Vec
             if let Some(keys) = keys {
                 write!(text, ", whose keys match {}", code(keys)).unwrap();
             }
-            write!(text, ". Each value: {}", value_type(&value)).unwrap();
+            let kind = if value.is("secret") { "a [secret](#secrets).".to_owned() } else { value_type(&value) };
+            write!(text, ". Each value: {kind}").unwrap();
             if let Some(description) = value.descriptions().first() {
                 write!(text, " {}", prose(description)).unwrap();
             }

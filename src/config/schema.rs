@@ -159,10 +159,10 @@ impl Schema {
         let mut view = Some(self.view(&self.root));
         path.iter()
             .map(|segment| {
-                let property = view.as_ref().and_then(|view| view.properties().find_map(|properties| properties.get(segment)));
+                let named = view.as_ref().is_some_and(|view| view.properties().any(|properties| properties.contains_key(segment)));
                 let is_map = view.as_ref().is_some_and(|view| matches!(view.get("additionalProperties"), Some(Value::Object(_))));
-                view = property.map(|node| self.view(node));
-                if view.is_some() || (!is_map && segment.parse::<usize>().is_ok()) { segment.clone() } else { "<name>".to_owned() }
+                view = view.as_ref().and_then(|view| self.child(view, segment));
+                if named || (!is_map && segment.parse::<usize>().is_ok()) { segment.clone() } else { "<name>".to_owned() }
             })
             .collect()
     }

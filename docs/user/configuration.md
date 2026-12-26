@@ -22,7 +22,7 @@ Each source overrides the ones before it:
 
 Mappings merge key by key. A list replaces the lower source's list whole, and so does a secret's source and an OpenBao `auth` mapping, so no field of a lower source's survives. A source that does not set a value leaves it as it was, and an explicit `false`, empty string or empty list does override.
 
-Every scalar setting and list of strings has an environment variable and a flag derived from its path: `oidc.client-id` is `KYNES_OIDC_CLIENT_ID` and `--oidc-client-id`. A boolean flag has a `--no-` form. A list is written as a JSON array in a variable or flag, such as `KYNES_OIDC_SCOPES='["openid","profile"]'`. Maps, such as `pinned-keys`, and a secret's own OpenBao `auth` are set only in files. Other `KYNES_` variables, such as `KYNES_TOKEN`, are not settings.
+Every scalar setting and list of strings has an environment variable and a flag derived from its path: `oidc.client-id` is `KYNES_OIDC_CLIENT_ID` and `--oidc-client-id`. A boolean flag has a `--no-` form. A list is written as a JSON array in a variable or flag, such as `KYNES_OIDC_SCOPES='["openid","profile"]'`. Maps, such as `pinned-keys` and `clients`, and a secret's own OpenBao `auth` are set only in files. Other `KYNES_` variables, such as `KYNES_TOKEN`, are not settings.
 
 A relative path in a file is relative to that file's directory, and one from a variable or flag to the working directory. A leading `~/` is the home directory. Each source is validated on its own before they are merged, so a broken file is reported even when a later source overrides it, and every problem names the setting and where it came from.
 
@@ -59,6 +59,12 @@ The URL of the Kynes service that publishes operators' public keys and the revok
 ## Server settings
 
 The settings of `kynes serve`, read from `/etc/kynes/server.yml`. Every layer (a file, the environment, the command line) validates against this schema on its own. A setting marked Required below must be set by some layer once they are merged. The JSON Schema is [`configuration.server.schema.json`](schemas/configuration.server.schema.json).
+
+### `clients`
+
+The clients whose agents may submit requests, by name. A client is a place where agents run, such as one workspace, and every agent there shares its secret. Without any, the service accepts no request. The service reads the map when it starts, and a client's secret each time that client calls.
+
+- Type: a map, set only in a file, whose keys match `^[a-z0-9][a-z0-9-]*$`. Each value: a [secret](#secrets). The client's secret: random text of at least 32 characters, such as the output of `openssl rand -base64 48`.
 
 ### `cookie-key`
 
