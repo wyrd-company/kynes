@@ -49,6 +49,19 @@ async function openCreated(page: Page) {
   await expect(heading(page, "Voucher created")).toBeVisible();
   const value = await text(page).innerText();
   expect(WIRE.test(value)).toBe(true);
+  const footprint = await page.evaluate(
+    (secret) => ({
+      copies: document.body.textContent.split(secret).length - 1,
+      persisted: [
+        location.href,
+        JSON.stringify(history.state),
+        JSON.stringify(localStorage),
+        JSON.stringify(sessionStorage),
+      ].some((part) => part.includes(secret)),
+    }),
+    value,
+  );
+  expect(footprint).toEqual({ copies: 1, persisted: false });
   return { value, id: (await answer.json()).voucher.id as string };
 }
 
@@ -191,6 +204,12 @@ test("fixed dates become a choice when the operator saves a voucher as a templat
   await limits(page).getByRole("radio", { name: "Until a date" }).click();
   await page.getByLabel("Last date and time it can be used").fill("2090-08-01T08:00");
   await page.getByLabel("Most tokens it yields").fill("5");
+  await page.getByRole("button", { name: "Save as template" }).click();
+  await expect(heading(page, "Save as template")).toBeVisible();
+  await expect(limits(page).getByRole("radio", { checked: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Back to new voucher" }).click();
+  await expect(page.getByLabel("Last date and time it can be used")).toHaveValue("2090-08-01T08:00");
+  await expect(page.getByLabel("Most tokens it yields")).toHaveValue("5");
   await preview(page).click();
   await openCreated(page);
   await page.getByRole("link", { name: "View voucher" }).click();

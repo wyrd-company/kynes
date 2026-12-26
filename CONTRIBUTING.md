@@ -89,7 +89,10 @@ task demo
 task demo:request
 task docs:capture:request
 task docs:capture:templates
+task docs:capture:vouchers
 ```
+
+The voucher recording and detail screenshot use the local development service with synthetic data and the one-time text covered. `task docs:capture:vouchers` uses Playwright and FFmpeg to regenerate `docs/user/assets/voucher-detail.png` and `docs/user/assets/voucher-workflow.gif`.
 
 ## Working on the web interface
 

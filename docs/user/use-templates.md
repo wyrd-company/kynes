@@ -8,7 +8,7 @@ Save what a token grants under a name, with what varies left blank, and start th
 
 ## Create a template
 
-Open **Templates** and click **New template**. To start from something you already filled in, use **Save as template**: on a token in **Tokens**, on the new-token form, or on a request you are reviewing.
+Open **Templates** and click **New template**. To start from something you already filled in, use **Save as template**: on a token in **Tokens**, on the new-token form, on a request you are reviewing, or on a [voucher](use-vouchers.md).
 
 1. **Name**: lower-case letters, digits and hyphens, such as `release`.
 2. **Scope**: **Personal** for a template that only you can see, or **Team** for one that every operator can read, change and delete, and that the agents of every configured client can read. Do not put anything in a team template that they should not all know.
@@ -25,6 +25,8 @@ A token's subject is not part of a template. When you save a token that ends at 
 Click **New token** on the template, or open the new-token form and choose it under **Start from a template**. It fills in everything but the subject. Give each value that was left blank, change whatever else you want, then preview and sign.
 
 ![The new-token form filled in from the team template release: the form names the template and its revision, the value of the release grant is an empty field that the template leaves to the operator, and the time to live is 8 hours from signing.](assets/new-token-from-template.png)
+
+To start a voucher from the same terms, choose **New voucher** on the template, or choose the template on the voucher form. Its voucher limits, if set, fill in the form too. [Choose limits and create the voucher.](use-vouchers.md#choose-terms-and-limits)
 
 The token holds a copy of what you signed. Changing or deleting the template later does not change it.
 
