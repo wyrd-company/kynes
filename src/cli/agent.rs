@@ -44,14 +44,17 @@ pub struct AgentArgs<M: FlagModes = ClientModes> {
 pub(super) enum Answer<T> {
     /// It did what was asked. This is exactly what it sent.
     Done(T),
-    /// It refused.
+    /// It refused, with a status and a code that Kynes gives here.
     Refused(ServiceError),
     /// It did not answer, for the reason given: nothing came, or a server
     /// error, a redirect, or something Kynes does not send. A proxy in front
-    /// of a service that is restarting may answer 404 or a page of its own,
+    /// of a service that is restarting may answer 404 or an error of its own,
     /// which says nothing about the request.
     None(String),
 }
+
+/// The statuses and codes with which an endpoint of Kynes refuses a request.
+pub type Refusals = &'static [(u16, &'static str)];
 
 /// The body of an answer of Kynes that is an error.
 #[derive(Deserialize)]
@@ -140,8 +143,9 @@ impl AgentService {
 
     /// Sends `body` to the agent endpoint at `path`, which may hold the request
     /// open for as long as `hold`, and returns its answer. A successful one
-    /// that `whole` does not accept is none that Kynes gives. Refused
-    /// credentials stop the command.
+    /// that `whole` does not accept is none that Kynes gives, and neither is a
+    /// refusal whose status and code are not in `refusals`. Refused credentials
+    /// stop the command.
     ///
     /// The service may repeat a secret. In an error it is replaced. A
     /// successful answer is never changed, because a changed id, URL or token
@@ -153,6 +157,7 @@ impl AgentService {
         body: String,
         hold: Duration,
         whole: impl Fn(&T) -> bool,
+        refusals: Refusals,
     ) -> Result<Answer<T>, Stop> {
         let mut url = self.base.clone();
         let prefix = url.path().trim_end_matches('/').to_owned();
@@ -190,8 +195,10 @@ impl AgentService {
             Ok(body) => body,
             Err(error) => return unreachable("could not read the answer from", error),
         };
-        let not_kynes =
-            || Ok(Answer::None(format!("{shown} answered {status}, but not as Kynes does: check that service-url leads to Kynes")));
+        let not_kynes = |said: Option<String>| {
+            let said = said.map(|said| format!(". It said: {said}")).unwrap_or_default();
+            Ok(Answer::None(format!("{shown} answered {status}, but not as Kynes does: check that service-url leads to Kynes{said}")))
+        };
         if status.is_success() {
             let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
             if self.is_in(&body) {
@@ -203,11 +210,12 @@ impl AgentService {
             }
             return match serde_json::from_value(body) {
                 Ok(done) if whole(&done) => Ok(Answer::Done(done)),
-                _ => not_kynes(),
+                _ => not_kynes(None),
             };
         }
         let error = serde_json::from_slice(&body).ok().map(|ServiceError { code, message, field }| ServiceError {
-            code: self.redacted(&code),
+            // Compared below, and shown only when it is one of Kynes's.
+            code,
             message: self.redacted(&message),
             field: field.map(|field| self.redacted(&field)),
         });
@@ -215,7 +223,10 @@ impl AgentService {
             let message = error.map(|error| format!(": {}", error.message)).unwrap_or_default();
             return Ok(Answer::None(format!("the service at {shown} answered {status}{message}")));
         }
-        error.map_or_else(not_kynes, |error| Ok(Answer::Refused(error)))
+        match error {
+            Some(error) if refusals.contains(&(status.as_u16(), error.code.as_str())) => Ok(Answer::Refused(error)),
+            other => not_kynes(other.map(|error| error.message)),
+        }
     }
 
     /// The secrets the service receives, in the forms it does: the client's as

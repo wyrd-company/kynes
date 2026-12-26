@@ -6,7 +6,7 @@
 //! "Exit codes". Each step leaves the directory so that `kynes collect` can go
 //! on from there, because the command can be stopped at any point.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -21,15 +21,19 @@ use reqwest::Url;
 use ring::rand::SecureRandom;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use tokio::time::{Instant, sleep, timeout_at};
+use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 
-use super::agent::{AgentArgs, AgentService, Answer, ServiceError};
+use super::agent::{AgentArgs, AgentService, Answer, Refusals, ServiceError};
 use super::config::RecordedServiceModes;
 use super::holder::{self, Stop, usage};
 use crate::config::secret::SecretString;
 
 /// How long a service that does not answer is tried again.
 const TRY_AGAIN_FOR: Duration = Duration::from_secs(5 * 60);
+
+/// How long before the end of that the last attempt begins, so that it can
+/// still be answered.
+const LAST_ATTEMPT: Duration = Duration::from_secs(5);
 
 /// The pause before the first of those attempts. It doubles after each one.
 const SHORTEST_PAUSE: Duration = Duration::from_secs(1);
@@ -38,6 +42,15 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(15);
 /// How long the service is asked to hold a pickup open for a decision, which
 /// is the longest it does.
 const HOLD: Duration = Duration::from_secs(30);
+
+/// With what the service refuses a submission. Nothing else ends a request,
+/// because its directory is removed then.
+pub const SUBMISSION_REFUSALS: Refusals = &[(400, "bad-request"), (409, "pickup-hash-in-use"), (415, "not-json"), (422, "invalid-request")];
+
+/// With what the service refuses a pickup.
+pub const PICKUP_REFUSALS: Refusals = &[(400, "bad-request"), (404, NOT_FOUND), (415, "not-json"), (422, "invalid-request")];
+
+const NOT_FOUND: &str = "not-found";
 
 /// Whether a command waits for the decision, and for how long.
 #[derive(Debug, Args)]
@@ -131,7 +144,7 @@ impl Status {
 }
 
 /// What the service answers to a submission it has stored.
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct Receipt {
     id: RequestId,
@@ -148,8 +161,7 @@ struct Pickup {
 }
 
 /// What a command knows about its request, as `--json` prints it. The creation
-/// time and the review URL are a request command's to print. `collect` learns
-/// them only when it has to send the submission again.
+/// time and the review URL are there for a request command alone.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
 struct Outcome {
@@ -177,6 +189,8 @@ const PICKUP_SECRET: &str = "pickup-secret";
 const SERVICE_URL: &str = "service-url";
 /// The submission's body, until the service says whether it is stored.
 const SUBMISSION: &str = "submission.json";
+/// The service's answer that it is, which alone holds the review URL.
+const RECEIPT: &str = "receipt.json";
 /// The collected token.
 const TOKEN: &str = "token";
 
@@ -192,13 +206,15 @@ impl Saved {
         Ok(Saved { dir: state.join("kynes/requests").join(&id.0), id })
     }
 
-    /// Creates the directory with the submission that is about to be sent.
+    /// Creates the directory with the submission that is about to be sent. The
+    /// secret comes last, so that what a stopped command leaves half made is
+    /// not taken for a request that was sent.
     fn create(&self, pickup_secret: &SecretString, service: &Url, body: &str) -> Result<(), Stop> {
         let written = private_directory(self.dir.parent().unwrap_or(&self.dir), true)
             .and_then(|()| private_directory(&self.dir, false))
-            .and_then(|()| self.write(PICKUP_SECRET, pickup_secret.expose()))
+            .and_then(|()| self.write(SUBMISSION, body))
             .and_then(|()| self.write(SERVICE_URL, service.as_str()))
-            .and_then(|()| self.write(SUBMISSION, body));
+            .and_then(|()| self.write(PICKUP_SECRET, pickup_secret.expose()));
         written.map_err(|error| {
             self.remove();
             self.unusable(&error)
@@ -228,9 +244,19 @@ impl Saved {
         }
     }
 
-    /// Deletes the body, once the service has stored the request.
-    fn submitted(&self) {
-        warn_unless_removed(&self.dir.join(SUBMISSION), |path| fs::remove_file(path));
+    /// Keeps the service's answer that the request is stored, and then deletes
+    /// the body. While there is no receipt the body stays, because sending it
+    /// again is the only other way to the review URL.
+    fn submitted(&self, receipt: &Receipt) {
+        match self.write(RECEIPT, &json!(receipt).to_string()) {
+            Ok(()) => warn_unless_removed(&self.dir.join(SUBMISSION), |path| fs::remove_file(path)),
+            Err(error) => eprintln!("warning: cannot keep the service's answer in {}: {error}", self.dir.display()),
+        }
+    }
+
+    /// The service's answer that the request is stored, once there is one.
+    fn receipt(&self) -> Option<Receipt> {
+        serde_json::from_str(&fs::read_to_string(self.dir.join(RECEIPT)).ok()?).ok()
     }
 
     /// Writes the token to its file, and returns the file's path.
@@ -248,9 +274,18 @@ impl Saved {
     /// half a token.
     fn write(&self, name: &str, text: &str) -> io::Result<()> {
         let staged = self.dir.join(format!(".{name}.{}", std::process::id()));
-        let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&staged)?;
-        file.write_all(text.as_bytes())?;
-        fs::rename(&staged, self.dir.join(name))
+        let written = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&staged)
+            .and_then(|mut file| file.write_all(text.as_bytes()))
+            .and_then(|()| fs::rename(&staged, self.dir.join(name)));
+        if written.is_err() {
+            warn_unless_removed(&staged, |path| fs::remove_file(path));
+        }
+        written
     }
 
     fn unusable(&self, error: &dyn std::fmt::Display) -> Stop {
@@ -307,6 +342,9 @@ struct Follow {
     /// The request, once `kynes collect` can resume it.
     resumable: RefCell<Option<RequestId>>,
     last: RefCell<Last>,
+    /// Whether it has said that the request is undecided, and where an
+    /// operator reviews it.
+    said_undecided: Cell<bool>,
 }
 
 /// Submits a request of `kind` with `content`, and follows it as `wait` says.
@@ -334,7 +372,15 @@ impl Follow {
             }
             None => None,
         };
-        Ok(Follow { collects, wait: wait.wait, json, ends_at, resumable: RefCell::default(), last: RefCell::default() })
+        Ok(Follow {
+            collects,
+            wait: wait.wait,
+            json,
+            ends_at,
+            resumable: RefCell::default(),
+            last: RefCell::default(),
+            said_undecided: Cell::default(),
+        })
     }
 
     /// Runs `work` until it ends or `--timeout` ends it, wherever it is.
@@ -380,6 +426,18 @@ impl Follow {
         }
     }
 
+    /// Says that the request is undecided, with the review URL, which whoever
+    /// runs the command has to pass on to an operator.
+    fn say_undecided(&self, outcome: &Outcome) {
+        if outcome.status != Status::Pending || self.said_undecided.replace(true) {
+            return;
+        }
+        match &outcome.review_url {
+            Some(url) => eprintln!("The request {} is stored and not decided yet. An operator reviews it at {url}", outcome.id),
+            None => eprintln!("The request {} is not decided yet.", outcome.id),
+        }
+    }
+
     async fn submit(&self, kind: &str, mut content: Map<String, Value>, agent: &AgentArgs) -> Result<u8, Stop> {
         let service = AgentService::open(agent, None).await?;
         let (pickup_secret, pickup_hash, id) = new_pickup_secret()?;
@@ -410,6 +468,7 @@ impl Follow {
         self.resumable.replace(Some(args.id.clone()));
         let service = AgentService::open(&args.agent, Some(&url)).await?.about(pickup_secret.clone());
         let mut outcome = Outcome { id: args.id.clone(), status: Status::Pending, created_at: None, review_url: None, token_file: None };
+        outcome.review_url = saved.receipt().map(|receipt| receipt.review_url);
         if let Some(body) = saved.submission()? {
             outcome = self.send(&service, &saved, body).await?;
             if let Some(why) = outcome.status.why_no_token() {
@@ -422,29 +481,30 @@ impl Follow {
     /// Sends the saved submission until the service answers whether it is
     /// stored. The same body never makes a second request.
     async fn send(&self, service: &AgentService, saved: &Saved, body: String) -> Result<Outcome, Stop> {
-        let attempt = async |_| service.post("requests", body.clone(), Duration::ZERO, |receipt: &Receipt| receipt.id == saved.id).await;
-        let answer = self.answered(attempt, |receipt| Outcome {
-            id: receipt.id,
-            status: receipt.status,
-            created_at: Some(receipt.created_at),
-            review_url: Some(receipt.review_url),
-            token_file: None,
+        let whole = |receipt: &Receipt| receipt.id == saved.id;
+        let attempt = async |_| service.post("requests", body.clone(), Duration::ZERO, whole, SUBMISSION_REFUSALS).await;
+        let answer = self.answered(attempt, |receipt: Receipt| {
+            saved.submitted(&receipt);
+            Outcome {
+                id: receipt.id,
+                status: receipt.status,
+                created_at: Some(receipt.created_at),
+                review_url: Some(receipt.review_url),
+                token_file: None,
+            }
         });
         match answer.await? {
             Ok(outcome) => {
-                saved.submitted();
                 // The command that only submits prints it as its result.
-                if outcome.status == Status::Pending
-                    && (self.wait || self.collects)
-                    && let Some(review_url) = &outcome.review_url
-                {
-                    eprintln!("The request {} is stored. An operator reviews it at {review_url}", outcome.id);
+                if self.wait || self.collects {
+                    self.say_undecided(&outcome);
                 }
                 Ok(outcome)
             }
             Err(ServiceError { code, message, field }) => {
                 let about = field.filter(|field| !field.is_empty()).unwrap_or(code);
                 eprintln!("error: token request rejected ({about}): {message}");
+                // Only now, so that a command that is stopped before it has said so can be run again and say it.
                 saved.remove();
                 Err(Stop(1))
             }
@@ -463,17 +523,27 @@ impl Follow {
                 // The first time, and after no answer, it is not held open, so that it says at once whether the service answers.
                 let hold = if again { Duration::ZERO } else { hold };
                 let body = json!({ "pickup-secret": pickup_secret.expose(), "wait-seconds": hold.as_secs() }).to_string();
-                service.post(&path, body, hold, |pickup: &Pickup| (pickup.status == Status::Approved) == pickup.token.is_some()).await
+                service
+                    .post(
+                        &path,
+                        body,
+                        hold,
+                        |pickup: &Pickup| (pickup.status == Status::Approved) == pickup.token.is_some(),
+                        PICKUP_REFUSALS,
+                    )
+                    .await
             };
             let answer = self.answered(attempt, |pickup| {
                 token = pickup.token;
                 Outcome { status: pickup.status, ..known.clone() }
             });
-            let outcome = answer.await?.map_err(|ServiceError { message, .. }| {
+            let outcome = answer.await?.map_err(|ServiceError { code, message, .. }| {
                 eprintln!("error: the service at {} does not hand over the result of the request {}: {message}", service.url(), saved.id);
+                if code == NOT_FOUND {
+                    eprintln!("It does not hold this request. It may be another service, or its database was replaced.");
+                }
                 eprintln!(
-                    "It may be another service, or its database was replaced. The request's directory {} is kept: try again when that is \
-                     settled, or submit a new request.",
+                    "The request's directory {} is kept: try again when that is settled, or submit a new request.",
                     saved.dir.display()
                 );
                 Stop(1)
@@ -486,9 +556,9 @@ impl Follow {
             if let Some(why) = outcome.status.why_no_token() {
                 return Ok(self.no_token(saved, &outcome, why));
             }
+            self.say_undecided(&outcome);
             if !self.wait {
                 self.print_json(&outcome);
-                eprintln!("The request {} is not decided yet.", saved.id);
                 self.say_how_to_resume();
                 return Ok(5);
             }
@@ -503,17 +573,27 @@ impl Follow {
     /// Makes an attempt until the service answers, and returns the outcome
     /// that `known` makes of the answer, or the service's refusal. When the
     /// command waits or submits, a service that does not answer is tried again
-    /// for up to [`TRY_AGAIN_FOR`]. `attempt` is told whether the last one was
-    /// not answered.
+    /// until [`TRY_AGAIN_FOR`] after the first attempt it did not answer began,
+    /// and an attempt that is under way then ends with it. `attempt` is told
+    /// whether the last one was not answered.
     async fn answered<T>(
         &self,
         mut attempt: impl AsyncFnMut(bool) -> Result<Answer<T>, Stop>,
         known: impl FnOnce(T) -> Outcome,
     ) -> Result<Result<Outcome, ServiceError>, Stop> {
-        let mut unanswered_since = None;
+        // Why the last attempt was not answered, and when trying again ends.
+        let mut unanswered: Option<(String, Instant)> = None;
         let mut pause = SHORTEST_PAUSE;
         loop {
-            let reason = match attempt(unanswered_since.is_some()).await.inspect_err(|_| self.say_how_to_resume())? {
+            let began = Instant::now();
+            let answer = match &unanswered {
+                None => attempt(false).await,
+                Some((reason, end)) => match timeout_at(*end, attempt(true)).await {
+                    Ok(answer) => answer,
+                    Err(_) => return Err(self.give_up(reason)),
+                },
+            };
+            let reason = match answer.inspect_err(|_| self.say_how_to_resume())? {
                 Answer::Done(done) => {
                     let outcome = known(done);
                     self.last.replace(Last::Answered(outcome.clone()));
@@ -522,28 +602,36 @@ impl Follow {
                 Answer::Refused(refusal) => return Ok(Err(refusal)),
                 Answer::None(reason) => reason,
             };
-            let left = TRY_AGAIN_FOR.saturating_sub(unanswered_since.get_or_insert_with(Instant::now).elapsed());
-            if (self.collects && !self.wait) || left.is_zero() {
-                eprintln!("error: {reason}");
-                self.say_how_to_resume();
-                return Err(Stop(3));
+            let end = unanswered.map_or(began + TRY_AGAIN_FOR, |(_, end)| end);
+            let last_attempt = end - LAST_ATTEMPT;
+            if (self.collects && !self.wait) || Instant::now() >= last_attempt {
+                return Err(self.give_up(&reason));
             }
             if pause == SHORTEST_PAUSE * 2 {
                 // Not after the first one: a proxy that ends a long wait is no news.
                 eprintln!("Trying again for up to {} minutes: {reason}", TRY_AGAIN_FOR.as_secs() / 60);
             }
-            self.last.replace(Last::NotAnswered(reason));
-            sleep(pause.min(left)).await;
+            self.last.replace(Last::NotAnswered(reason.clone()));
+            unanswered = Some((reason, end));
+            sleep_until((Instant::now() + pause).min(last_attempt)).await;
             pause = (pause * 2).min(LONGEST_PAUSE);
         }
+    }
+
+    /// Ends a command whose service does not answer, for `reason`.
+    fn give_up(&self, reason: &str) -> Stop {
+        eprintln!("error: {reason}");
+        self.say_how_to_resume();
+        Stop(3)
     }
 
     /// Ends the command for a request that yields no token, for the reason
     /// `why`.
     fn no_token(&self, saved: &Saved, outcome: &Outcome, why: &str) -> u8 {
-        saved.remove();
         self.print_json(outcome);
         eprintln!("error: {why}");
+        // Only now, so that a command that is stopped before it has said so can be run again and say it.
+        saved.remove();
         1
     }
 
@@ -610,28 +698,46 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_service_that_does_not_answer_is_tried_again_for_five_minutes_and_no_longer() {
-        let (never, at_once) = (Duration::MAX, Duration::ZERO);
+        let (never, seconds) = (Duration::MAX, Duration::from_secs);
         for follow in [follow(false, false, None), follow(false, true, None), follow(true, true, None)] {
+            // One that says no at once: the last attempt begins five seconds before the end.
             let start = Instant::now();
-            let (code, began) = try_again(&follow, at_once, never).await;
-            assert_eq!((code, start.elapsed()), (Some(3), Duration::from_secs(300)));
-            assert_eq!(began.first(), Some(&Duration::ZERO));
-            assert_eq!(began.last(), Some(&Duration::from_secs(300)), "the last attempt is at the end of the five minutes");
+            let (code, began) = try_again(&follow, Duration::ZERO, never).await;
+            assert_eq!((code, start.elapsed()), (Some(3), seconds(295)));
+            assert_eq!((began.first(), began.last()), (Some(&Duration::ZERO), Some(&seconds(295))));
             let pauses: Vec<u64> = began.windows(2).map(|pair| (pair[1] - pair[0]).as_secs()).collect();
             assert_eq!(pauses[..5], [1, 2, 4, 8, 15]);
             assert!(pauses[5..].iter().all(|pause| (1..=15).contains(pause)), "{pauses:?}");
 
+            // One that takes its time to fail, and one that never does: the attempt that is under way at the end ends then.
+            for each in [seconds(3), seconds(10), seconds(40)] {
+                let start = Instant::now();
+                let (code, began) = try_again(&follow, each, never).await;
+                assert_eq!(code, Some(3));
+                assert!((seconds(295)..=seconds(300)).contains(&start.elapsed()), "{each:?}: {:?}", start.elapsed());
+                assert!(began.last().unwrap() <= &seconds(295), "{each:?}: {began:?}");
+            }
+
             // One that answers just in time is in time, and each wait for an answer has five minutes of its own.
             for _ in 0..2 {
-                let (code, _) = try_again(&follow, at_once, Duration::from_secs(299)).await;
-                assert_eq!(code, None);
+                assert_eq!(try_again(&follow, Duration::ZERO, seconds(294)).await.0, None);
+                assert_eq!(try_again(&follow, seconds(4), seconds(298)).await.0, None);
             }
         }
-        // They count from the first attempt that was not answered, however long that took to fail.
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_that_never_ends_ends_with_the_five_minutes() {
+        let follow = follow(false, true, None);
         let start = Instant::now();
-        let (code, _) = try_again(&follow(false, false, None), Duration::from_secs(10), never).await;
-        assert_eq!(code, Some(3));
-        assert!((310..=320).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
+        let attempt = async |again: bool| {
+            if again {
+                std::future::pending::<()>().await;
+            }
+            Ok(Answer::<()>::None("nobody answered".to_owned()))
+        };
+        let ended = follow.answered(attempt, pending).await.err().map(|Stop(code)| code);
+        assert_eq!((ended, start.elapsed()), (Some(3), TRY_AGAIN_FOR));
     }
 
     #[tokio::test(start_paused = true)]
@@ -643,7 +749,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_timeout_longer_than_the_attempts_leaves_the_exit_code_to_them() {
         let minutes = |count: u64| Some(Duration::from_secs(count * 60));
-        for (timeout, ended_after) in [(minutes(6), 300), (minutes(4), 240)] {
+        for (timeout, ended_after) in [(minutes(6), 295), (minutes(4), 240)] {
             let follow = follow(false, true, timeout);
             let start = Instant::now();
             let attempts = try_again(&follow, Duration::ZERO, Duration::MAX);

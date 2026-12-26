@@ -2,14 +2,14 @@
 //!
 //! Each test covers ways these commands can end: the exit code, what is left in the state directory and what the database holds.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use kynes::config::secret::{Secret, SecretSource, SecretString};
@@ -377,6 +377,8 @@ fn forward(service: Option<SocketAddr>, head: &str, body: &str) -> Option<String
 struct Agent {
     home: TempDir,
     env: BTreeMap<String, String>,
+    /// Every pickup secret that was in the state directory, also of requests whose directory is gone.
+    secrets: Mutex<BTreeSet<String>>,
 }
 
 /// What a command printed and how it ended.
@@ -406,7 +408,7 @@ impl Agent {
         std::fs::create_dir_all(&config).unwrap();
         std::fs::write(config.join("client.yml"), format!("service-url: {service}\n")).unwrap();
         let env = BTreeMap::from([("T3CODE_THREAD_ID".to_owned(), LEAD.to_owned())]);
-        let agent = Agent { home, env };
+        let agent = Agent { home, env, secrets: Mutex::default() };
         agent.credentials(service, &format!("value: {SECRET}"));
         agent
     }
@@ -433,6 +435,7 @@ impl Agent {
     /// Runs `kynes` to its end. It never prints a pickup secret, the client's secret or a token.
     #[track_caller]
     fn run(&self, args: &[&str], code: i32) -> Ended {
+        self.note_secrets();
         self.check(self.command(args).output().unwrap().into(), code)
     }
 
@@ -441,10 +444,17 @@ impl Agent {
         assert_eq!(ended.code, Some(code), "stdout:\n{}\nstderr:\n{}", ended.stdout, ended.stderr);
         let printed = format!("{}{}", ended.stdout, ended.stderr);
         assert!(!printed.contains(SECRET) && !printed.contains("kynes.alice."), "{printed}");
-        for id in self.kept() {
-            assert!(!printed.contains(&self.file(&id, "pickup-secret")), "{printed}");
+        self.note_secrets();
+        for secret in self.secrets.lock().unwrap().iter() {
+            assert!(!printed.contains(secret), "{printed}");
         }
         ended
+    }
+
+    /// Notes the pickup secret of each request before a command may remove it.
+    fn note_secrets(&self) {
+        let secrets = self.kept().into_iter().filter_map(|id| std::fs::read_to_string(self.dir(&id).join("pickup-secret")).ok());
+        self.secrets.lock().unwrap().extend(secrets);
     }
 
     /// Starts `kynes`, and returns once it has printed the id of its request.
@@ -454,6 +464,7 @@ impl Agent {
         let mut line = String::new();
         stderr.read_line(&mut line).unwrap();
         let id = line.strip_prefix("Request ").and_then(|rest| rest.split_once(':')).unwrap_or_else(|| panic!("{line}")).0.to_owned();
+        self.note_secrets();
         Started { id, child, stderr, printed: line }
     }
 
@@ -524,8 +535,8 @@ const REQUEST: &[&str] = &["request", "--label", "Kynes release night", "--grant
 
 /// What is in the directory while the service has not said that the request is stored, and afterwards.
 const UNSENT: &[&str] = &["pickup-secret", "service-url", "submission.json"];
-const SENT: &[&str] = &["pickup-secret", "service-url"];
-const COLLECTED: &[&str] = &["pickup-secret", "service-url", "token"];
+const SENT: &[&str] = &["pickup-secret", "receipt.json", "service-url"];
+const COLLECTED: &[&str] = &["pickup-secret", "receipt.json", "service-url", "token"];
 
 fn with<'a>(args: &[&'a str], more: &[&'a str]) -> Vec<&'a str> {
     [args, more].concat()
@@ -618,8 +629,13 @@ fn collect_says_that_a_request_is_not_decided_and_that_it_ended_without_a_token(
     let (id, denied) = (submit(&agent), submit(&agent));
     let undecided = agent.run(&["collect", &id, "--json"], 5);
     assert_eq!(undecided.json(), json!({ "id": id, "status": "pending" }));
-    assert!(undecided.stderr.contains(&format!("The request {id} is not decided yet.")), "{}", undecided.stderr);
-    assert_eq!(agent.run(&["collect", &id], 5).stdout, "");
+    // Whoever collects may be the first to have the review URL to pass on, so it is there each time.
+    let review = format!("The request {id} is stored and not decided yet. An operator reviews it at {}/requests/{id}\n", world.gate.url);
+    assert!(undecided.stderr.contains(&review), "{}", undecided.stderr);
+    for args in [&["collect", &id][..], &["collect", &id, "--wait", "--timeout", "1s"]] {
+        let undecided = agent.run(args, 5);
+        assert_eq!((undecided.stdout.as_str(), undecided.stderr.matches(&review).count()), ("", 1), "{}", undecided.stderr);
+    }
     assert_eq!(agent.files(&id), SENT);
 
     world.deny(&denied);
@@ -637,13 +653,84 @@ fn collect_says_that_a_request_is_not_decided_and_that_it_ended_without_a_token(
     assert_eq!((&ended.json()["id"], &ended.json()["status"]), (&json!(denied), &json!("denied")));
     assert!(ended.json()["review-url"].as_str().unwrap().ends_with(&denied), "{}", ended.stdout);
     assert_eq!(agent.kept(), std::slice::from_ref(&id));
+}
 
-    // A token that expired before it was collected.
+#[test]
+fn a_token_that_expired_or_was_revoked_ends_every_command_and_removes_what_was_collected() {
+    std::thread::scope(|scope| {
+        for (status, says) in [("expired", "the token has expired"), ("revoked", "the operator revoked the token")] {
+            scope.spawn(move || {
+                let world = World::new();
+                let agent = world.agent();
+                let end_tokens = || {
+                    if status == "expired" {
+                        *world.ahead.lock().unwrap() = Duration::from_secs(25 * 3600);
+                        return;
+                    }
+                    let (_, listed) = world.operate(Method::GET, "/api/tokens", None);
+                    for token in listed["tokens"].as_array().unwrap() {
+                        let revoke = format!("/api/tokens/{}/revoke", token["id"].as_str().unwrap());
+                        assert_eq!(world.operate(Method::POST, &revoke, None).0, 200);
+                    }
+                };
+                // One that was collected before, once and waiting.
+                for args in [&["--json"][..], &["--wait", "--json"]] {
+                    *world.ahead.lock().unwrap() = Duration::ZERO;
+                    let id = submit(&agent);
+                    assert_eq!(world.approve(&id).0, 201);
+                    agent.run(&["collect", &id], 0);
+                    assert_eq!(agent.files(&id), COLLECTED);
+                    end_tokens();
+                    let ended = agent.run(&with(&["collect", &id], args), 1);
+                    assert_eq!(ended.json(), json!({ "id": id, "status": status }));
+                    assert!(ended.stderr.contains(says), "{}", ended.stderr);
+                    assert!(!agent.dir(&id).exists(), "the token's file goes too");
+                }
+                // One that ended before the command that waits for it could collect it.
+                *world.ahead.lock().unwrap() = Duration::ZERO;
+                world.gate.then([At::Pass, At::LoseRequest]);
+                let waiting = agent.start(&with(REQUEST, &["--wait", "--json"]));
+                world.gate.await_arrival("/pickup");
+                let id = waiting.id.clone();
+                assert_eq!(world.approve(&id).0, 201);
+                end_tokens();
+                let ended = agent.check(waiting.wait(), 1);
+                assert_eq!((&ended.json()["id"], &ended.json()["status"]), (&json!(id), &json!(status)));
+                assert!(agent.kept().is_empty());
+            });
+        }
+    });
+}
+
+#[test]
+fn a_command_that_waits_has_the_service_hold_its_request_for_longer_than_others_may_take() {
+    let world = World::new();
+    let agent = world.agent();
+    let waiting = agent.start(&with(REQUEST, &["--wait", "--json"]));
+    world.gate.await_arrival("/pickup");
+    world.gate.await_arrival("/pickup");
+    // Any other request is given ten seconds.
+    std::thread::sleep(Duration::from_millis(11_500));
+    let waits = || -> Vec<Value> {
+        let arrived = world.gate.arrived.lock().unwrap();
+        let pickups = arrived.iter().filter(|(path, _)| path.ends_with("/pickup"));
+        pickups.map(|(_, body)| serde_json::from_str::<Value>(body).unwrap()["wait-seconds"].clone()).collect()
+    };
+    assert_eq!(waits(), [0, 30], "it asks once, and then has one request held");
+    let id = waiting.id.clone();
     assert_eq!(world.approve(&id).0, 201);
-    *world.ahead.lock().unwrap() = Duration::from_secs(25 * 3600);
-    let ended = agent.run(&["collect", &id, "--wait", "--json"], 1);
-    assert_eq!(ended.json(), json!({ "id": id, "status": "expired" }));
-    assert!(agent.kept().is_empty());
+    let ended = agent.check(waiting.wait(), 0).json();
+    assert_eq!(waits(), [0, 30]);
+    // Everything a request command prints when it waits.
+    let (_, entry) = world.operate(Method::GET, &format!("/api/requests/{id}"), None);
+    let expected = json!({
+        "id": id,
+        "status": "approved",
+        "created-at": entry["created-at"],
+        "review-url": format!("{}/requests/{id}", world.gate.url),
+        "token-file": agent.dir(&id).join("token"),
+    });
+    assert_eq!(ended, expected);
 }
 
 // Sending again.
@@ -657,6 +744,10 @@ fn a_submission_whose_request_or_answer_is_lost_is_sent_again_and_stored_once() 
         (502, "<html>Bad gateway</html>"),
         (404, "404 page not found"),
         (404, r#"{"message":"no Route matched with those values"}"#),
+        // In the form of Kynes's errors, with a code it does not have, or not here.
+        (403, r#"{"code":"forbidden","message":"The gateway does not allow this."}"#),
+        (404, r#"{"code":"not-found","message":"There is no such host."}"#),
+        (422, r#"{"code":"not-json","message":"The gateway takes no JSON."}"#),
         (200, "<html>Back soon</html>"),
         (307, ""),
     ];
@@ -679,7 +770,7 @@ fn a_submission_whose_request_or_answer_is_lost_is_sent_again_and_stored_once() 
         }
     });
     let requests = world.requests();
-    assert_eq!(requests.len(), 7, "{requests:?}");
+    assert_eq!(requests.len(), 10, "{requests:?}");
     let mut kept = agent.kept();
     kept.sort();
     assert_eq!(kept, requests.into_keys().collect::<Vec<_>>());
@@ -736,6 +827,39 @@ fn a_command_killed_after_the_service_stored_the_request_is_resumed_from_the_id_
     assert_eq!(world.requests().len(), 2);
     agent.run(&["collect", &id], 5);
     assert_eq!(world.requests()[&id], "pending");
+}
+
+/// The command is stopped after it has deleted the submission and before anyone has read its result.
+#[test]
+fn a_command_stopped_before_its_result_is_read_leaves_the_review_url_to_the_command_that_resumes() {
+    let world = World::new();
+    let agent = world.agent();
+    // A full pipe that nobody reads.
+    let (reader, writer) = std::io::pipe().unwrap();
+    let mut filler = writer.try_clone().unwrap();
+    std::thread::spawn(move || while filler.write_all(&[b'x'; 1024]).is_ok() {});
+    std::thread::sleep(Duration::from_millis(300));
+    let mut child = agent.command(REQUEST).stdout(writer).stderr(Stdio::null()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let id = loop {
+        if let Some(id) =
+            agent.kept().pop().filter(|id| agent.dir(id).join("receipt.json").exists() && !agent.dir(id).join("submission.json").exists())
+        {
+            break id;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(child.try_wait().unwrap().is_none(), "it cannot print its result");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    drop(reader);
+    assert_eq!(agent.files(&id), SENT);
+    let resumed = agent.run(&["collect", &id, "--json"], 5);
+    assert_eq!(resumed.json(), json!({ "id": id, "status": "pending" }));
+    assert!(resumed.stderr.contains(&format!("An operator reviews it at {}/requests/{id}\n", world.gate.url)), "{}", resumed.stderr);
+    assert_eq!(world.gate.submissions().len(), 1, "the submission is not sent again for it");
 }
 
 #[test]
@@ -1066,6 +1190,71 @@ fn a_stop_at_each_step_of_signing_yields_one_token_or_none() {
     });
 }
 
+/// The answer to the submission itself says that the request was interrupted, so the command has nothing to ask a pickup for.
+#[test]
+fn a_submission_answered_as_interrupted_ends_the_command_without_a_pickup() {
+    std::thread::scope(|scope| {
+        for resumed in [false, true] {
+            for args in [&["--json"][..], &["--wait", "--json"]] {
+                scope.spawn(move || {
+                    let world = World::new();
+                    let agent = world.agent();
+                    world.gate.then([if resumed { At::HoldAnswer } else { At::LoseAnswer }]);
+                    let running = agent.start(&with(REQUEST, args));
+                    let id = running.id.clone();
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while !world.requests().contains_key(&id) {
+                        assert!(Instant::now() < deadline);
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    let running = if resumed {
+                        running.kill();
+                        None
+                    } else {
+                        // The attempts that follow do not reach the service before it has been stopped and started.
+                        *world.gate.service.lock().unwrap() = None;
+                        Some(running)
+                    };
+                    let reached = world.keys.stop_at(Step::Signing);
+                    std::thread::scope(|scope| {
+                        scope.spawn(|| world.approve(&id));
+                        reached.recv_timeout(Duration::from_secs(10)).unwrap();
+                        world.stop();
+                    });
+                    world.start();
+                    let ended = match running {
+                        Some(running) => agent.check(running.wait(), 1),
+                        None => agent.run(&with(&["collect", &id], args), 1),
+                    };
+                    assert_eq!((&ended.json()["id"], &ended.json()["status"]), (&json!(id), &json!("interrupted")));
+                    assert!(ended.stderr.contains("the service stopped while it was signing the token"), "{}", ended.stderr);
+                    assert!(agent.kept().is_empty(), "{args:?}");
+                    let arrived = world.gate.arrived.lock().unwrap();
+                    assert!(arrived.iter().all(|(path, _)| path == "/api/agent/requests"), "no pickup: {arrived:?}");
+                });
+            }
+        }
+    });
+}
+
+#[test]
+fn a_request_the_service_cannot_store_yet_is_sent_again_until_it_can() {
+    let world = World::new();
+    let agent = world.agent();
+    let database = rusqlite::Connection::open(world.state.path().join(FILE_NAME)).unwrap();
+    let refuse = "CREATE TRIGGER fail_request BEFORE INSERT ON requests BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+    database.execute_batch(refuse).unwrap();
+    let running = agent.start(&with(REQUEST, &["--json"]));
+    world.gate.await_arrival("/requests");
+    world.gate.await_arrival("/requests");
+    assert_eq!(agent.files(&running.id), UNSENT);
+    assert!(world.requests().is_empty());
+    database.execute_batch("DROP TRIGGER fail_request;").unwrap();
+    let id = running.id.clone();
+    assert_eq!(agent.check(running.wait(), 0).json()["status"], "pending");
+    assert_eq!(world.requests(), BTreeMap::from([(id, "pending".to_owned())]));
+}
+
 #[test]
 fn a_token_that_could_not_be_stored_reaches_the_agent_once_the_operator_finishes() {
     let world = World::new();
@@ -1151,6 +1340,68 @@ fn the_state_is_kept_where_the_environment_says_and_a_place_that_cannot_be_used_
     assert!(dir.is_dir());
 }
 
+impl Agent {
+    /// Runs `kynes` with no file allowed to grow beyond 1 KiB, as on a disk that fills up. The write fails, or with `kill` it ends the process there.
+    fn run_on_a_full_disk(&self, args: &[&str], kill: bool) -> Ended {
+        self.note_secrets();
+        // Standard output and error are pipes, which the limit does not touch.
+        let limit = format!("ulimit -c 0; {} ulimit -f 1; exec \"$0\" \"$@\"", if kill { "" } else { "trap '' XFSZ;" });
+        let command = self.command(args);
+        let mut shell = Command::new("bash");
+        shell.args(["-c", &limit]).arg(command.get_program()).args(command.get_args()).current_dir(self.home.path());
+        shell.env_clear().envs(command.get_envs().filter_map(|(name, value)| Some((name, value?)))).stdin(Stdio::null());
+        shell.output().unwrap().into()
+    }
+}
+
+/// A request that takes more than 1 KiB, as does its token.
+fn long_request() -> Vec<&'static str> {
+    static DIRECTIVE: LazyLock<String> = LazyLock::new(|| "Do not merge until CI is green. ".repeat(60));
+    with(REQUEST, &["--directive", &DIRECTIVE])
+}
+
+#[test]
+fn a_disk_that_fills_up_while_the_state_is_written_leaves_nothing_sent() {
+    let world = World::new();
+    let agent = world.agent();
+    // Half of the submission is written: that goes, with the directory made for it.
+    let ended = agent.check(agent.run_on_a_full_disk(&long_request(), false), 2);
+    assert!(ended.stderr.starts_with("error: the state directory") && ended.stderr.contains("cannot be used"), "{}", ended.stderr);
+    assert!(agent.kept().is_empty() && agent.requests_dir().is_dir(), "it was there and is gone");
+    // Killed at the same place: it has printed no id, and what is left was never sent.
+    let ended = agent.run_on_a_full_disk(&long_request(), true);
+    assert_eq!((ended.code, ended.stderr.contains("Request ")), (None, false), "{ended:?}");
+    let left = agent.kept().pop().unwrap();
+    assert!(!agent.files(&left).iter().any(|name| UNSENT.contains(&name.as_str())), "{:?}", agent.files(&left));
+    assert!(world.gate.arrived.lock().unwrap().is_empty() && world.requests().is_empty());
+    agent.run(&["collect", &left], 2);
+    assert!(world.gate.arrived.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_token_that_cannot_be_written_whole_leaves_the_one_that_was_there() {
+    let world = World::new();
+    let agent = world.agent();
+    let id = agent.run(&with(&long_request(), &["--json"]), 0).json()["id"].as_str().unwrap().to_owned();
+    assert_eq!(world.approve(&id).0, 201);
+    // The first time there is none, so there is still none.
+    agent.check(agent.run_on_a_full_disk(&["collect", &id], false), 2);
+    assert_eq!(agent.files(&id), SENT);
+    agent.run(&["collect", &id], 0);
+    let token = agent.file(&id, "token");
+    assert!(token.len() > 1024, "{}", token.len());
+
+    // Then the write fails half way, and then the command is killed there.
+    let ended = agent.check(agent.run_on_a_full_disk(&["collect", &id], false), 2);
+    assert!(ended.stderr.contains("cannot be used"), "{}", ended.stderr);
+    assert_eq!((agent.files(&id), agent.file(&id, "token")), (COLLECTED.iter().map(|name| name.to_string()).collect(), token.clone()));
+    let killed = agent.run_on_a_full_disk(&["collect", &id], true);
+    assert_eq!(killed.code, None, "{killed:?}");
+    assert_eq!(agent.file(&id, "token"), token);
+    agent.run(&["collect", &id], 0);
+    assert_eq!(agent.file(&id, "token"), token);
+}
+
 #[test]
 fn collect_calls_the_service_the_request_was_sent_to_whatever_is_configured_now() {
     let (world, other) = (World::new(), World::new());
@@ -1188,7 +1439,8 @@ fn no_answer_makes_the_command_print_a_secret_or_a_token() {
     assert_eq!((secret.len(), world.requests().len()), (43, 1), "32 bytes in base64 without padding");
 
     // An error that repeats the pickup secret is shown without it. `run` checks what is printed.
-    let echo = |status: u16| At::Answer(status, json!({ "code": "an-error", "message": format!("got {secret} and {SECRET}") }).to_string());
+    let echo =
+        |status: u16| At::Answer(status, json!({ "code": "invalid-request", "message": format!("got {secret} and {SECRET}") }).to_string());
     for (status, code) in [(422, 1), (503, 3)] {
         world.gate.then([echo(status)]);
         let ended = agent.run(&["collect", &id], code);
