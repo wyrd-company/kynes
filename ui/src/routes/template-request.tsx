@@ -48,43 +48,45 @@ export function TemplateRequestDetail(props: DetailProps) {
       <PageHeading title="Template proposal">
         <RequestStatusBadge status={entry.status} />
       </PageHeading>
-      {conflictMessage && (
-        <Alert variant="warning">
-          <CircleAlertIcon aria-hidden />
-          <AlertTitle>This request was already decided</AlertTitle>
-          <AlertDescription>
-            <p>{conflictMessage}</p>
-          </AlertDescription>
-        </Alert>
-      )}
-      <Section title="Decision">
-        <p>
-          {decisionWord(entry.status)} by {entry["decided-by"]}
-          {entry["decided-at"] && ` on ${formatDateTime(entry["decided-at"])}`}.
-        </p>
-        {approved && (
-          <>
-            <p className="wrap-anywhere">
-              Saved revision {approved.revision} of{" "}
-              <Link className="underline" to="/templates/$id" params={{ id: approved.id }}>
-                {templateName(approved, entry["decided-by"] ?? "")}
-              </Link>
-              .
-            </p>
-            <p>
-              {approved.scope === "personal"
-                ? "The agent can see that it was approved."
-                : "The agent can collect this approved revision."}
-            </p>
-          </>
+      <div className="flex flex-col gap-6">
+        {conflictMessage && (
+          <Alert variant="warning">
+            <CircleAlertIcon aria-hidden />
+            <AlertTitle>This request was already decided</AlertTitle>
+            <AlertDescription>
+              <p>{conflictMessage}</p>
+            </AlertDescription>
+          </Alert>
         )}
-      </Section>
-      <Section title={approved ? "Approved terms" : "Proposed terms"}>
-        <TermsSummary terms={approved ?? entry.requested} />
-      </Section>
-      <Section title="Who asked">
-        <Proposer entry={entry} />
-      </Section>
+        <Section title="Decision">
+          <p>
+            {decisionWord(entry.status)} by {entry["decided-by"]}
+            {entry["decided-at"] && ` on ${formatDateTime(entry["decided-at"])}`}.
+          </p>
+          {approved && (
+            <>
+              <p className="wrap-anywhere">
+                Saved revision {approved.revision} of{" "}
+                <Link className="underline" to="/templates/$id" params={{ id: approved.id }}>
+                  {templateName(approved, entry["decided-by"] ?? "")}
+                </Link>
+                .
+              </p>
+              <p>
+                {approved.scope === "personal"
+                  ? "The agent can see that it was approved."
+                  : "The agent can collect this approved revision."}
+              </p>
+            </>
+          )}
+        </Section>
+        <Section title={approved ? "Approved terms" : "Proposed terms"}>
+          <TermsSummary terms={approved ?? entry.requested} />
+        </Section>
+        <Section title="Who asked">
+          <Proposer entry={entry} />
+        </Section>
+      </div>
     </>
   );
 }
@@ -166,7 +168,7 @@ function ReviewProposal({
         initialForm={initial}
         intro={<Proposer entry={entry} />}
         isNew={creating}
-        revisionScope={selected?.scope}
+        revisionScope={selected?.scope ?? null}
         locked={denyPending}
         save={save}
         onRefused={refused}

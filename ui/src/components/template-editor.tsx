@@ -53,7 +53,7 @@ export function TemplateEditor({
   keep?: RefObject<TemplateForm>;
   isNew?: boolean;
   locked?: boolean;
-  revisionScope?: TemplateScope;
+  revisionScope?: TemplateScope | null;
   /** The destination and comparison for a request, inside the fieldset that the save locks. */
   destination?: (form: TemplateForm) => ReactNode;
   intro: ReactNode;
@@ -146,6 +146,7 @@ export function TemplateEditor({
 
   const operator = me.data?.operator ?? "";
   const nothingToSave = blocked(form);
+  const savedScope = isNew || revisionScope === undefined ? form.scope : revisionScope;
   return (
     <form noValidate onSubmit={onSave} aria-describedby="template-editor-intro">
       {/* What is saved is what was sent, so nothing can be written until the answer is there. */}
@@ -351,7 +352,7 @@ export function TemplateEditor({
               </Alert>
             </div>
           )}
-          {(isNew ? form.scope : (revisionScope ?? form.scope)) === "team" && (
+          {savedScope === "team" && (
             <p className="text-muted-foreground max-w-prose text-sm">
               This is a team template: every operator and every configured client can read what you save.
             </p>
