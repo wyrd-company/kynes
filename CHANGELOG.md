@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.2.0
+
+### Breaking
+
+- **Agent requests require a client name and secret.** The `kynes request` command from 0.1.4 and earlier stops working against the upgraded service. Installed copies of `kynes verify` and `kynes attenuate` still work without client credentials when they can reach the service.
+  
+  Direct HTTP callers now submit token requests to `POST /api/agent/requests` in place of `POST /api/public/token-requests`. Use HTTP Basic with the configured client name and secret, and add `"kind": "token"` and `pickup-hash` to the existing JSON body. The `pickup-hash` is the lowercase hexadecimal SHA-256 digest of the request's pickup secret. The session list, detail, approve and deny paths move from `/api/token-requests` and its subpaths to `/api/requests` and the corresponding subpaths. On every session `POST`, `PUT` and `DELETE` under `/api/`, including previews, send one `Kynes-Operator` header matching the signed-in operator. [HTTP reference](https://wyrd.foo/docs/kynes/http-api)
+  
+  **Before upgrading, decide when to roll back.** After rollback, a token signed after the backup works if it has not expired, even if you revoked it before the restore. Nobody can revoke it on the restored service, so it stays valid until it expires, or indefinitely if it has no expiry. While rollback is an option, sign only short-lived tokens and give every token an expiry. Requests, templates and vouchers made since the backup are lost. Have every operator keep their own decision and revocation record. [Rollback guide](https://wyrd.foo/docs/kynes/run-the-service#decide-when-to-roll-back)
+  
+  1. Prepare a secret for each requesting workspace. [Check any existing OpenBao AppRole secret ID](https://wyrd.foo/docs/kynes/keep-keys-in-openbao#check-an-existing-secret-id-first), [extend the policy](https://wyrd.foo/docs/kynes/keep-keys-in-openbao#write-a-policy-for-the-service) and [create the client secrets](https://wyrd.foo/docs/kynes/keep-keys-in-openbao#store-the-secret-of-each-client).
+  2. Stop the old service and back up `server.yml` and `kynes.db`. During either an upgrade or a rollback, online `kynes verify` exits `3` while the service is stopped. Keep the 0.1.4 image and [restrict access to the state directory](https://wyrd.foo/docs/kynes/run-the-service#restrict-an-existing-state-directory).
+  3. [Add the clients](https://wyrd.foo/docs/kynes/run-the-service#let-agents-submit-requests) and start the new service. It upgrades SQLite in place. Give any reverse proxy a timeout of at least 40 seconds for agents that wait. Save any text you need from unsaved drafts, then reload all open Kynes tabs before using them.
+  4. Once the service is healthy, upgrade requesting workspaces, [configure their credentials](https://wyrd.foo/docs/kynes/install#let-its-agents-submit-requests), and refresh installed copies of `kynes skill`. Confirm a new request shows its client name. Pending requests from 0.1.4 can still be approved, with the token handed to the agent manually.
+
+### Features
+
+- Agents and operators can use the same approval flow for tokens, vouchers and templates.
+  
+  - **Collect approvals from the command line.** An agent sends the operator a review link, waits for a decision with `--wait`, and collects the result itself. `kynes collect` resumes after a stopped command or service restart, and can restore a lost token while it is live. A request can name another thread as the token's holder. A duration supplied with `kynes request --ttl` now counts from signing. In 0.1.4 it counted from submission. A token that was signed but could not be stored can be stored without signing again. Signing interrupted by a service stop is shown as interrupted and needs a new request.
+  - **Reuse terms with templates.** Operators keep personal and team templates with revisions they can compare and restore. Templates can leave a value blank and include voucher limits. Agents can list team templates, request a token or voucher from one, and propose a template or a team revision for operator approval.
+  - **Approve several tokens with a voucher.** Operators can create a voucher or edit and approve one an agent proposes. A voucher fixes the terms for tokens and limits how many it can produce, when it can be used, or both. The holder can get a token for itself or another thread, and can ask for fewer grants or a shorter token lifetime. Operators can see each use, stop issuance and revoke the issued tokens together. An interrupted signing can spend a use without yielding a token.
+
+### Fixes
+
+- The operator interface keeps decisions tied to the signed-in operator.
+  
+  - Refuse changes and previews from a page for a different signed-in operator and load the current session.
+  - Mark hidden characters and spaces in terms and previews. Use the copy button when the exact text matters. Keep destructive actions apart, move focus to the preview, and keep the Requests count clear of the active underline.
+  - Show the result of voucher cancellation and help operators find a voucher when creation's answer is lost.
+  - Keep new container state directories private and stop the service cleanly as soon as it reports that it is listening.
+
 ## 0.1.4
 
 ### Fixes
