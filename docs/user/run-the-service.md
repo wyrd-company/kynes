@@ -152,7 +152,7 @@ Each release publishes three image tags to GitHub Container Registry: the exact 
 
 ### Decide when to roll back
 
-Keep signing paused through the backup and the trial of the upgraded service. Before stopping it, ask every operator to stop signing tokens and approving token or voucher requests. The 0.1.4 service has no vouchers. On the upgraded service, each operator must cancel any voucher that can still issue tokens before the rollback record is taken. In **Vouchers**, open each live voucher and choose **Cancel voucher only**. Wait for each cancellation to be confirmed. During the trial, leave voucher creation and approval paused. If the trial requires issuing tokens, give every token a short lifetime, including tokens from any voucher you deliberately test, and never select **No expiry** while rollback is an option.
+Keep signing paused through the backup and the trial of the upgraded service. Before stopping it, ask every operator to stop signing tokens and approving token or voucher requests. The 0.1.4 service has no vouchers. On the upgraded service, each operator must cancel any voucher that can still issue tokens before the rollback record is taken. In **Vouchers**, open each live voucher, choose **Cancel voucher**, then **Cancel voucher only**. Wait for each cancellation to be confirmed. During the trial, leave voucher creation and approval paused. If the trial requires issuing tokens, give every token a short lifetime, including tokens from any voucher you deliberately test, and never select **No expiry** while rollback is an option.
 
 Restoring the backup restores both its token list and its revocation list:
 
@@ -161,9 +161,11 @@ Restoring the backup restores both its token list and its revocation list:
 
 Requests return to their state at the backup. A request pending then becomes **Pending** again if you approved or denied it afterwards. Approving it again signs a second token while the first stays valid and unlisted. Requests submitted afterwards disappear, along with templates, revisions, vouchers and their history created during the trial.
 
-Before you stop the upgraded service, have every operator sign in with their own account, wait for any signatures in progress to finish, and make their own rollback record. In **Requests**, turn on **Show decided requests** and record the ID, label, and approval or denial for each request they decided since the backup. In **Tokens**, turn on **Show expired and revoked tokens** and record the label, subject, and expiry of each token they revoked since the backup, including tokens revoked through vouchers. Each operator's lists show their own decisions and revocations. Keep the records available during the restore.
+Before you stop the upgraded service, have every operator sign in with their own account, wait for any signatures in progress to finish, and make their own rollback record. In **Requests**, turn on **Show decided requests** and record the label and approval or denial of each request decided since the backup. Choose **View** on that row and record the ID from the last part of the page address. In **Tokens**, record the label, subject and expiry shown on the token's row before revoking it, including when revoking through a voucher. Turn on **Show expired and revoked tokens** to see which tokens were revoked since the backup. Each operator's lists show their own decisions and revocations. Keep the records available during the restore.
 
 Make the decision to keep the upgrade before you resume issuing tokens. If you already issued any during the trial, keep the upgraded database and fix the service in place while any of them still has authority you may need to revoke. If any has no expiry, keep the upgraded database.
+
+### Upgrade the service
 
 Upgrade the service before any agent's CLI. The 0.1.4 `kynes request` command fails against the upgraded service, and the upgraded command fails against a 0.1.4 service. If a command fails during the upgrade or rollback, fix the error before continuing.
 
