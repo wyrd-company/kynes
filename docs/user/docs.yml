@@ -38,8 +38,7 @@ products:
     highlights:
       - Sign a token for one T3 Code thread, Dagu workflow or run, with grants, directives and a time to live.
       - Submit token, voucher and template requests from the command line for an operator to review in the web interface.
-      - Approve tokens in advance with a voucher, track uses and revoke issued tokens together.
-      - Keep personal or team templates with revisions to compare and restore. Start a token or voucher from a template.
+      - Reuse terms with personal or team templates, and approve tokens in advance with a voucher whose uses you can track and stop.
       - Verify a token with the operator's public key and read who granted what to whom. A bundled skill guides agents.
       - Delegate by keeping a subset of the grants you may pass on; a delegation never adds to what it received.
       - See your live tokens and revoke one together with every token delegated from it.
