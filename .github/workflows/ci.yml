@@ -71,6 +71,36 @@ jobs:
       - run: echo /home/linuxbrew/.linuxbrew/bin >>"$GITHUB_PATH"
       - run: task test:release
 
+  # The user documentation against wyrd.foo's own validator, at the commit publish-docs.yml publishes with, so that a page or a docs.yml the website refuses fails here and not during a release.
+  docs:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - id: site
+        run: |
+          ref="$(sed -nE 's|^ *uses: wyrd-company/wyrd\.foo/\.github/workflows/publish-docs\.yml@([0-9a-f]{40}).*|\1|p' .github/workflows/publish-docs.yml)"
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No single wyrd.foo commit in publish-docs.yml."; exit 1; }
+          echo "ref=$ref" >>"$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: wyrd-company/wyrd.foo
+          ref: ${{ steps.site.outputs.ref }}
+          path: .wyrd.foo
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
+        with:
+          package_json_file: .wyrd.foo/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 26
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+        working-directory: .wyrd.foo
+      - run: node .wyrd.foo/publisher/cli.ts validate . --owner "$GITHUB_REPOSITORY" --offline
+
   # The container image, built as a release builds it but not pushed, and the end-to-end test of the acceptance scenario against the local stack that runs it. It needs Docker, so it is not part of `task check`.
   image:
     runs-on: ubuntu-latest
