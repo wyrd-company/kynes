@@ -656,7 +656,7 @@ for (const kind of ["token", "voucher"] as const) {
       await expect(name).toHaveValue(`independent-${kind}`);
       await expect(label).toHaveValue(`Independent ${kind} terms`);
       await page.getByRole("button", { name: "Save template", exact: true }).click();
-      await expect(page.getByRole("button", { name: "Save as template" })).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: "Save as template" })).toHaveCount(0);
       const { templates } = await call(page, "GET", "/api/templates");
       const saved = templates.find((template: { name: string }) => template.name === `independent-${kind}`);
       expect(saved?.label).toBe(`Independent ${kind} terms`);
@@ -707,6 +707,7 @@ test("request outcomes: returning to the original terms after saving a template 
       await page.getByRole("button", { name: "Save as template" }).click();
       await page.getByRole("textbox", { name: "Name", exact: true }).fill(`then-revert-${kind}`);
       await page.getByRole("button", { name: "Save template", exact: true }).click();
+      await expect(page.getByRole("heading", { name: "Save as template" })).toHaveCount(0);
       await expect(field).toHaveValue(`Save these ${kind} terms`);
       await field.fill(original);
       await call(colleague.page, "POST", `/api/requests/${id}/deny`);
