@@ -1033,6 +1033,10 @@ test("a phone keyboard operator revokes all tokens while a script keeps using th
       const reply = await issue(page, value, subject);
       if (reply.status() === 403) return (await reply.json()).code;
       expect(reply.status()).toBe(201);
+      // A use that the cancellation overtakes while its token is being signed is accepted, and answered as denied.
+      const { status } = await reply.json();
+      if (status === "denied") continue;
+      expect(status).toBe("approved");
       issued.push(subject);
       await delay(100);
     }
