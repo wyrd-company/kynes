@@ -29,7 +29,7 @@ features:
   delegate: >-
     Appends a block that names the delegating holder and the recipient and keeps a subset of the delegable grants.
   admit-known-clients: >-
-    Accepts requests only from the places an operator of the service configured, each with its own secret. Verifying a token stays open to anyone.
+    Lets any signed-in operator approve an enrolled SSH public key or trust an SSH certificate authority for many clients. Agents sign requests over HTTPS. Verifying a token stays open to anyone.
   verify: >-
     Checks a token and reports the chain of authority, the grants the holder holds and the directives that bind it.
   instruct-agents: >-
@@ -38,7 +38,7 @@ exclusions:
   - >-
       Enforcement inside Kynes itself. Kynes issues, delegates, verifies and revokes tokens; any decision to block or allow an action based on a token belongs to the external agent or tool (such as a workspace's Git shim) that checks it.
   - >-
-      Dishonest agents. A holder states its own identity, and nothing proves it. A client's secret shows which workspace a request came from, not which thread.
+      Dishonest agents. A holder states its own identity, and nothing proves it. Agents sharing a client can sign as that client regardless of which thread is asking.
   - >-
       Passing on part of a voucher. A holder passes on the tokens a voucher produces.
   - >-

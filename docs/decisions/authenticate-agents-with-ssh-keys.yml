@@ -1,0 +1,31 @@
+$schema: https://refinery.systems/ontology/decision-record
+status: accepted
+relationships:
+  supersedes:
+    - authenticate-agents-with-a-secret-for-each-client
+  contextualizes:
+    - architecture
+    - http-api
+    - command-line
+    - configuration
+description: >-
+  Workspaces and build hosts come and go. A shared secret for each client makes an operator provision both ends and restart the service for every addition or removal. Operators need to recognise where requests come from and withdraw access while a client waits for a result.
+considered-options:
+  "1": >-
+    Sign each HTTPS request with an SSH key. An operator trusts a certificate authority (CA) for a group of clients or approves an individual public key by fingerprint.
+  "2": >-
+    Move shared secrets into the service database and let operators manage them online.
+  "3": >-
+    Require every client to present a certificate signed by a trusted CA.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    A workspace can use a short-lived OpenSSH user certificate on its SSH agent as soon as an operator trusts its CA. A standalone host can enroll without a CA. Both prove possession over the existing HTTPS interface and keep the private key local. Option 2 still requires distributing and protecting a shared secret. Option 3 excludes hosts whose operators run no CA.
+expected-outcomes:
+  positive:
+    - Operators see the certificate principal or approved key label on each request and manage trust without a restart.
+    - The same reverse proxy serves agents and operators. Only a signed-in operator can grant authority.
+  negative:
+    - The service and client need clocks that agree and proxies that preserve the signed request target and body.
+    - Trusting a CA delegates naming to its issuer. Trusting a URL also lets its publisher replace that CA key.
+    - The 0.3.0 service refuses HTTP Basic authentication. Clients need an SSH identity to submit or collect requests, including requests already in progress.
