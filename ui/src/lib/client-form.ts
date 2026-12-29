@@ -20,7 +20,7 @@ export interface CaForm {
   source: "pasted" | "url";
   publicKey: string;
   url: string;
-  /** The allowed principals as written: separated by spaces, commas or line breaks. */
+  /** The allowed principals as written, one on each line. */
   principals: string;
 }
 
@@ -29,19 +29,25 @@ export const emptyCaForm = (): CaForm => ({ label: "", source: "pasted", publicK
 /** The form's fields in the order they are on the page. */
 export const CA_FIELDS = ["label", "publicKey", "url", "principals", "form"];
 
-const principalsIn = (text: string) => text.split(/[\s,]+/).filter(Boolean);
+/** Each line that is not blank is one whole name, so a malformed line fails the check instead of allowing other names, or any. */
+const principalsIn = (text: string) =>
+  text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
 
 /** What the interface checks before it asks the service, which checks the key and the URL. */
 export function caErrors(form: CaForm): Errors {
   const errors: Errors = {};
-  const label = labelError(form.label, "Give the CA a label, so every operator knows which one it is.");
+  const label = labelError(form.label.trim(), "Give the CA a label, so every operator knows which one it is.");
   if (label) errors.label = label;
   if (form.source === "pasted" && !form.publicKey.trim()) errors.publicKey = "Paste the CA's OpenSSH public key.";
   if (form.source === "url" && !form.url.trim()) errors.url = "Give the HTTPS URL of the CA's public key.";
   const principals = principalsIn(form.principals);
   const wrong = principals.find((name) => clientNameError(name));
   const twice = principals.find((name, index) => principals.indexOf(name) < index);
-  if (wrong !== undefined) errors.principals = `${wrong} cannot be a client's name. ${CLIENT_NAME_RULE}`;
+  if (wrong !== undefined)
+    errors.principals = `“${wrong}” cannot be a client's name. Put one name on each line. ${CLIENT_NAME_RULE}`;
   else if (twice !== undefined) errors.principals = `${twice} is listed twice.`;
   return errors;
 }
