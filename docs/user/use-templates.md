@@ -11,7 +11,7 @@ Save the terms of a token or voucher under a name, with what varies left blank, 
 Open **Templates** and click **New template**. To start from something you already filled in, use **Save as template**: on a token in **Tokens**, on the new-token form, on a request you are reviewing, or on a [voucher](use-vouchers.md).
 
 1. **Name**: lower-case letters, digits and hyphens, such as `release`.
-2. **Scope**: **Personal** for a template that only you can see, or **Team** for one that every operator can read, change and delete, and that the agents of every configured client can read. Do not put anything in a team template that they should not all know.
+2. **Scope**: **Personal** for a template that only you can see, or **Team** for one that every operator can read, change and delete, and that the agents of every authenticated client can read. Do not put anything in a team template that they should not all know.
 3. **Label**, **Operator choice**, **Grants** and **Directives**: as on [a token](create-a-token.md#create-a-token). Leave a grant's value empty when it varies, such as the repository to release: the form says that it is left blank, and whoever makes a token from the template has to give it. The operator choice stands for whoever signs.
 4. **Time to live**: how long each token lasts, counted from when it is signed.
 5. **Voucher limits**: optional. A token made from the template ignores them.

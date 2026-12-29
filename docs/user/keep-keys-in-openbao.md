@@ -22,7 +22,7 @@ To use another mount or prefix, set `key-custody.mount` and `key-custody.path-pr
 
 Skip this step for a new service, and for one that does not sign in to OpenBao with an AppRole.
 
-The policy in the next step lets whoever holds the service's AppRole secret id read every client's secret, as it already lets them read operators' private keys. So before you write it, check who can read the file that holds the secret id. The commands here use `secrets/kynes-openbao-secret-id`; use the path of yours.
+The policy in the next step lets whoever holds the service's AppRole secret id read operators' private keys. So before you write it, check who can read the file that holds the secret id. The commands here use `secrets/kynes-openbao-secret-id`; use the path of yours.
 
 ```sh
 ls -l secrets/kynes-openbao-secret-id*
@@ -92,9 +92,9 @@ Each block below prints a last line that says what it did. Go on only when you s
 
 ## Write a policy for the service
 
-**When the service already signs in to OpenBao with an AppRole, do not write this policy yet.** First follow [Check an existing secret id first](#check-an-existing-secret-id-first) to its end, and stop there if a step of it fails: with this policy, whoever holds the secret id reads every client's secret.
+**When the service already signs in to OpenBao with an AppRole, do not write this policy yet.** First follow [Check an existing secret id first](#check-an-existing-secret-id-first) to its end, and stop there if a step of it fails: with this policy, whoever holds the secret id reads operators' private keys.
 
-The service creates and reads keys under its prefix and reads its own secrets and its clients'. For an upgrade, read your policy with `bao policy read kynes`, keep its existing rules, and add the clients' read rule below at the mount and prefix you use. `bao policy write` replaces the whole named policy. For a new service, save this example as `kynes.hcl`:
+The service creates and reads keys under its prefix and reads its own secrets. For an upgrade, read your policy with `bao policy read kynes` and keep the rules below at the mount and prefix you use. The service no longer reads `kynes/clients/`, so you can remove that rule and those secrets. `bao policy write` replaces the whole named policy. For a new service, save this example as `kynes.hcl`:
 
 ```hcl
 path "secret/data/kynes/operators/*" {
@@ -104,17 +104,13 @@ path "secret/data/kynes/operators/*" {
 path "secret/data/kynes/service" {
   capabilities = ["read"]
 }
-
-path "secret/data/kynes/clients/*" {
-  capabilities = ["read"]
-}
 ```
 
 ```sh
 bao policy write kynes kynes.hcl
 ```
 
-The second path is for the secrets the service reads from OpenBao, such as the cookie key below, and the third for the secrets of the clients whose agents submit requests. Leave out each one whose secrets come from files.
+The second path is for the secrets the service reads from OpenBao, such as the cookie key below. Leave it out when they come from files.
 
 ## Store the service's own secrets
 
@@ -133,39 +129,13 @@ cookie-key:
     key: cookie-key
 ```
 
-## Store the secret of each client
-
-A [client](run-the-service.md#let-agents-submit-requests) and the service read the same secret. A service that was set up without clients has a policy that does not allow it: to change that, begin with [Check an existing secret id first](#check-an-existing-secret-id-first), which leads to the policy. Keep each client's secret at a path of its own. Use the existing secret if that client already has one. This command creates a secret only at a path that has never been written:
-
-```sh
-(value=$(openssl rand -base64 48) && printf %s "$value" | bao kv put -mount=secret -cas=0 kynes/clients/my-workspace secret=-)
-```
-
-The service's configuration names it for that client:
-
-```yaml
-clients:
-  my-workspace:
-    vault:
-      path: kynes/clients/my-workspace
-      key: secret
-```
-
-The client's agents read it with OpenBao credentials of their own, which need to reach that one path and no other client's:
-
-```hcl
-path "secret/data/kynes/clients/my-workspace" {
-  capabilities = ["read"]
-}
-```
-
 ## Let the service sign in to OpenBao
 
 Choose how the service authenticates, and write it under `vault.auth` in its configuration. Every secret read from OpenBao uses the same server and authentication unless it names its own.
 
 **AppRole**, for a service that runs on its own:
 
-The service signs in to OpenBao again for each signature, for each request with a session when the cookie key is kept in OpenBao, and for each request from a client whose secret is, so give its tokens a short lifetime: each sign-in creates a token that OpenBao keeps until it expires.
+The service signs in to OpenBao again for each signature, and for each request with a session when the cookie key is kept in OpenBao, so give its tokens a short lifetime: each sign-in creates a token that OpenBao keeps until it expires.
 
 Enable the AppRole method, unless your server has it at `approle/` already:
 

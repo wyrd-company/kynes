@@ -8,8 +8,7 @@ use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use super::agent::AgentArgs;
-use super::holder::{self, Stop, usage};
+use super::holder::{self, ClientArgs, Stop, usage};
 use super::pickup::{self, RequestKind, WaitArgs};
 use super::request::{check_template, operator_choice, parse_rfc3339, request_grants, request_identity};
 use crate::identity::Identity;
@@ -59,7 +58,7 @@ pub struct RequestVoucherArgs {
     #[arg(long)]
     json: bool,
     #[command(flatten)]
-    agent: AgentArgs,
+    agent: ClientArgs,
 }
 
 pub async fn run(args: RequestVoucherArgs) -> u8 {

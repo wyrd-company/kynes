@@ -308,7 +308,7 @@ test("an agent submits token requests and the operator edits and approves one, d
 }) => {
   const futureExpiry = new Date(Date.now() + 24 * 3_600_000).toISOString().replace(/\.\d{3}Z$/, "Z");
 
-  // 1. Agent submits a token request with its client's credentials (no session or Origin needed).
+  // 1. Agent submits a token request signed with its client's key (no session or Origin needed).
   const submitted = await submitRequest(request, baseURL ?? "", {
     label: "Agent requested deploy",
     subject: { kind: "t3-thread", id: "agent-thread-1" },
@@ -489,7 +489,7 @@ test("a request whose signing was interrupted says that it yields no token", asy
   await checkView(page, "request-interrupted");
 });
 
-test("a request from before clients had credentials is shown as not authenticated", async ({
+test("a request from before clients were authenticated is shown as not authenticated", async ({
   page,
   request,
   baseURL,

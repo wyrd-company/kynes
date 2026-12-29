@@ -10,11 +10,11 @@ use std::time::Duration;
 use reqwest::Url;
 use serde_json::Value;
 
-use super::credentials::Credential;
 use super::layer::{Source, sources_under};
 use super::merge::{Merged, lookup, vault_path};
 use super::schema::Schema;
 use super::secret::{Secret, SecretSource, SecretString, VaultRead, parse_duration};
+use super::ssh_identity::SshIdentity;
 use super::vault::{VaultAddress, VaultAuth, VaultConnection};
 use super::{Config, Inputs, Mode, Problem};
 
@@ -26,8 +26,6 @@ pub struct ServerConfig {
     pub state_dir: PathBuf,
     pub oidc: OidcConfig,
     pub cookie_key: Secret,
-    /// The secret of each client whose agents may call the service, by the client's name.
-    pub clients: BTreeMap<String, Secret>,
     /// The OpenBao server that keeps operators' private keys.
     pub vault: VaultConnection,
     pub key_custody: KeyCustody,
@@ -54,6 +52,8 @@ pub struct KeyCustody {
 #[derive(Clone, Debug)]
 pub struct ClientConfig {
     pub service_url: Option<Url>,
+    /// What signs the calls of the agent commands.
+    pub ssh_identity: Option<SshIdentity>,
     pub offline: bool,
     /// Operators' public keys in the `ed25519/<hex>` form, by handle.
     pub pinned_keys: BTreeMap<String, String>,
@@ -75,25 +75,6 @@ pub(super) fn build(schema: &Schema, mode: Mode, merged: &Merged, inputs: &Input
         Mode::Client => builder.client().map(Config::Client),
         Mode::Server => builder.server().map(|config| Config::Server(Box::new(config))),
     }
-}
-
-/// The client's credentials from the merged credentials files: `services`
-/// holds each service and the URL its entry is written under.
-pub(super) fn credentials(
-    schema: &Schema,
-    merged: &Merged,
-    inputs: &Inputs,
-    problems: &mut Vec<Problem>,
-    services: BTreeMap<String, String>,
-) -> BTreeMap<String, Credential> {
-    let mut builder = Builder { schema, merged, inputs, problems };
-    services
-        .into_iter()
-        .filter_map(|(service, url)| {
-            let at = [url];
-            Some((service, Credential { name: builder.string(&join(&at, "name"))?, secret: builder.secret(&join(&at, "secret"))? }))
-        })
-        .collect()
 }
 
 fn path(text: &str) -> Vec<String> {
@@ -167,7 +148,9 @@ impl Builder<'_> {
             Some(Value::Object(keys)) => keys.iter().filter_map(|(handle, key)| Some((handle.clone(), key.as_str()?.to_owned()))).collect(),
             _ => BTreeMap::new(),
         };
-        Some(ClientConfig { service_url, offline, pinned_keys })
+        // The schema has checked its form.
+        let ssh_identity = self.string(&path("ssh-identity")).and_then(|text| SshIdentity::parse(&text));
+        Some(ClientConfig { service_url, ssh_identity, offline, pinned_keys })
     }
 
     fn server(&mut self) -> Option<ServerConfig> {
@@ -189,9 +172,6 @@ impl Builder<'_> {
             .and_then(Value::as_array)
             .map(|scopes| scopes.iter().filter_map(Value::as_str).map(str::to_owned).collect());
         let cookie_key = self.secret(&path("cookie-key"));
-        let names: Vec<String> =
-            self.get(&path("clients")).and_then(Value::as_object).map(|clients| clients.keys().cloned().collect()).unwrap_or_default();
-        let clients = names.into_iter().filter_map(|name| Some((name.clone(), self.secret(&join(&path("clients"), &name))?))).collect();
         let vault = self.top_level_vault();
         let key_custody =
             KeyCustody { mount: self.string(&path("key-custody.mount"))?, path_prefix: self.string(&path("key-custody.path-prefix"))? };
@@ -207,7 +187,6 @@ impl Builder<'_> {
                 scopes: scopes?,
             },
             cookie_key: cookie_key?,
-            clients,
             vault: vault?,
             key_custody,
         })

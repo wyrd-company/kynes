@@ -8,12 +8,9 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt;
 use kynes::config::secret::{Secret, SecretSource, SecretString};
 use kynes::server::auth::Sessions;
-use kynes::server::auth::clients::Clients;
 use kynes::server::custody::{Custody, Memory};
 use kynes::server::store::{FILE_NAME, Store};
 use kynes::server::{Service, router};
@@ -26,6 +23,7 @@ use time::macros::datetime;
 use tower::ServiceExt;
 
 use crate::support::OpenApi;
+use crate::support::ssh::{Identity, approve_in};
 
 pub const PUBLIC_URL: &str = "https://kynes.example.com";
 pub const COOKIE_KEY: &str = "a cookie key for the tests, at least 32 bytes";
@@ -62,16 +60,20 @@ pub struct Session {
     pub cookie: String,
 }
 
-/// The clients of the services under test, and the secret each has.
-pub const WORKSPACE: (&str, &str) = ("workspace", "the-workspace-client-secret-at-least-32-characters");
-pub const OTHER: (&str, &str) = ("other", "the-other-client-secret-of-at-least-32-characters");
-
-pub fn clients() -> Clients {
-    Clients::new([WORKSPACE, OTHER].map(|(name, secret)| (name.to_owned(), key_secret(secret))).into())
+/// A client of the services under test, whose key an operator has approved.
+#[derive(Clone, Copy, Debug)]
+pub struct Client {
+    pub name: &'static str,
+    seed: u8,
 }
 
-pub fn basic((name, secret): (&str, &str)) -> String {
-    format!("Basic {}", STANDARD.encode(format!("{name}:{secret}")))
+pub const WORKSPACE: Client = Client { name: "workspace", seed: 1 };
+pub const OTHER: Client = Client { name: "other", seed: 2 };
+
+impl Client {
+    pub fn identity(self) -> Identity {
+        Identity::plain(self.seed)
+    }
 }
 
 pub fn key_secret(text: &str) -> Secret {
@@ -91,12 +93,20 @@ impl Harness {
 
     /// A service on the state in `state_dir` that signs with `custody`.
     pub fn with_custody(state_dir: TempDir, signer: Arc<dyn Custody>) -> Harness {
+        Harness::at(PUBLIC_URL, state_dir, signer)
+    }
+
+    /// The same, published at `public_url`.
+    pub fn at(public_url: &str, state_dir: TempDir, signer: Arc<dyn Custody>) -> Harness {
         let store = Store::open(state_dir.path()).unwrap();
-        let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse(PUBLIC_URL).unwrap());
+        for client in [WORKSPACE, OTHER] {
+            approve_in(store.path(), &client.identity(), client.name);
+        }
+        let sessions = Sessions::new(key_secret(COOKIE_KEY), &Url::parse(public_url).unwrap());
         let clock = Arc::new(Mutex::new(datetime!(2026-12-16 08:00 UTC)));
         let read = clock.clone();
-        let service =
-            Arc::new(Service::new(store, signer, sessions).with_clients(clients()).with_clock(Arc::new(move || *read.lock().unwrap())));
+        let service = Service::new(store, signer, sessions).with_loopback_client_cas().with_clock(Arc::new(move || *read.lock().unwrap()));
+        let service = Arc::new(service);
         let custody = Arc::new(Memory::new());
         Harness { router: router(service.clone()), service, custody, clock, openapi: OpenApi::load(), state_dir }
     }
@@ -146,19 +156,29 @@ impl Harness {
         self.call(Method::POST, uri, Some(session), Some(body)).await
     }
 
-    /// Calls an agent endpoint with an `Authorization` header, as the command line does.
-    pub async fn agent_call(&self, method: Method, uri: &str, authorization: Option<&str>, body: Option<Value>) -> Answer {
-        let mut request = Request::builder().method(method).uri(uri).header(header::CONTENT_TYPE, "application/json");
-        if let Some(authorization) = authorization {
-            request = request.header(header::AUTHORIZATION, authorization);
+    /// Calls an agent endpoint, signed with the key of `client`, as the command line does.
+    pub async fn agent_call(&self, method: Method, uri: &str, client: Option<&Client>, body: Option<Value>) -> Answer {
+        self.signed_call(method, uri, client.map(|client| client.identity()).as_ref(), body).await
+    }
+
+    /// Calls an agent endpoint, signed by `signer`.
+    pub async fn signed_call(&self, method: Method, uri: &str, signer: Option<&Identity>, body: Option<Value>) -> Answer {
+        let text = body.as_ref().map(Value::to_string).unwrap_or_default();
+        let mut request = Request::builder().method(method.clone()).uri(uri).header(header::CONTENT_TYPE, "application/json");
+        for (name, value) in signer.into_iter().flat_map(|signer| self.proof(signer, &method, uri, text.as_bytes())) {
+            request = request.header(name, value);
         }
-        let body_text = body.as_ref().map(Value::to_string).unwrap_or_default();
-        self.send(request.body(Body::from(body_text)).unwrap(), body.as_ref()).await
+        self.send(request.body(Body::from(text)).unwrap(), body.as_ref()).await
+    }
+
+    /// The headers that prove that `signer` makes this call now.
+    pub fn proof(&self, signer: &Identity, method: &Method, uri: &str, body: &[u8]) -> [(&'static str, String); 3] {
+        signer.headers(method.as_str(), PUBLIC_URL, uri, body, self.now().unix_timestamp())
     }
 
     /// Submits a request for the token that `proposed` describes, from the client `workspace`.
     pub async fn submit(&self, proposed: &Value) -> Answer {
-        self.agent_call(Method::POST, "/api/agent/requests", Some(&basic(WORKSPACE)), Some(submission(proposed))).await
+        self.agent_call(Method::POST, "/api/agent/requests", Some(&WORKSPACE), Some(submission(proposed))).await
     }
 
     /// Submits a request for the token that `proposed` describes, and returns what collects it.
@@ -171,13 +191,13 @@ impl Harness {
 
     /// Submits exactly `body`, from the client `workspace`.
     pub async fn submit_body(&self, body: &Value) -> Answer {
-        self.agent_call(Method::POST, "/api/agent/requests", Some(&basic(WORKSPACE)), Some(body.clone())).await
+        self.agent_call(Method::POST, "/api/agent/requests", Some(&WORKSPACE), Some(body.clone())).await
     }
 
     /// Collects what `pickup` is for, waiting for up to `wait` seconds, from the client `workspace`.
     pub async fn collect(&self, pickup: &Pickup, wait: u64) -> Answer {
         let body = json!({ "pickup-secret": pickup.secret, "wait-seconds": wait });
-        self.agent_call(Method::POST, &pickup.uri(), Some(&basic(WORKSPACE)), Some(body)).await
+        self.agent_call(Method::POST, &pickup.uri(), Some(&WORKSPACE), Some(body)).await
     }
 
     pub async fn approve(&self, pickup: &Pickup, session: &Session, content: &Value) -> Answer {

@@ -1,6 +1,6 @@
 //! The service: sign-in, the HTTP interface, storage, key custody and the embedded web interface.
 //!
-//! It does nothing in the background: expiry is computed when tokens and vouchers are listed, and the revoked list is a query.
+//! It does nothing in the background: expiry is computed when tokens and vouchers are listed, the revoked list is a query, and a client CA's key is fetched when a call needs it.
 
 pub mod api;
 pub mod auth;
@@ -22,6 +22,7 @@ use tokio::sync::watch;
 
 use crate::config::ServerConfig;
 use auth::Sessions;
+use auth::authorities::Authorities;
 use auth::clients::Clients;
 use auth::sign_in::SignIn;
 use custody::{Custody, OpenBao};
@@ -76,7 +77,7 @@ pub struct Service {
     unstored: Mutex<HashMap<String, Unstored>>,
     /// The id of each request whose token is being signed or stored now, once for each attempt.
     attempts: Mutex<Vec<String>>,
-    /// Told of each decision and each end of an attempt, for whoever waits for one.
+    /// Told of each decision, each end of an attempt and each change of client trust, for whoever waits for one.
     progress: watch::Sender<()>,
     stopping: AtomicBool,
 }
@@ -114,9 +115,9 @@ impl Service {
         Service { sign_in: Some(sign_in), ..self }
     }
 
-    /// The same service, accepting these clients' agents. Without it, no agent is accepted.
-    pub fn with_clients(self, clients: Clients) -> Service {
-        Service { clients, ..self }
+    /// The same service, which also takes the URL of a client CA on a loopback address over `http`, so that a test can serve one. `kynes serve` never does.
+    pub fn with_loopback_client_cas(self) -> Service {
+        Service { clients: Clients::new(Authorities::for_tests()), ..self }
     }
 
     /// The same service on another clock.
@@ -197,7 +198,7 @@ impl Service {
         self.progress.subscribe()
     }
 
-    /// Tells whoever waits that a request was decided, or that an attempt ended.
+    /// Tells whoever waits that a request was decided, that an attempt ended or that client trust changed.
     pub(crate) fn progressed(&self) {
         self.progress.send_replace(());
     }
@@ -242,8 +243,7 @@ pub async fn start(config: &ServerConfig) -> Result<Service, ServeError> {
     let custody = OpenBao::new(config.vault.clone(), config.key_custody.clone());
     custody.check().await.map_err(|error| ServeError(format!("OpenBao is not usable: {error}")))?;
     let sign_in = SignIn::new(config.oidc.clone(), &config.public_url);
-    let clients = Clients::new(config.clients.clone());
-    Ok(Service::new(store, Arc::new(custody), sessions).with_clients(clients).with_sign_in(sign_in))
+    Ok(Service::new(store, Arc::new(custody), sessions).with_sign_in(sign_in))
 }
 
 /// Runs the service until it is interrupted or terminated. It reports the address it listens on on standard error.

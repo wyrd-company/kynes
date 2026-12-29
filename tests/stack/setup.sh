@@ -11,10 +11,6 @@ path "secret/data/kynes/operators/*" {
 path "secret/data/kynes/service" {
   capabilities = ["read"]
 }
-
-path "secret/data/kynes/clients/local-workspace" {
-  capabilities = ["read"]
-}
 EOF
 
 if ! bao auth list -format=json | grep -q '"approle/"'; then
@@ -34,18 +30,23 @@ if ! bao kv get -mount=secret -field=cookie-key kynes/service > /dev/null 2>&1; 
   bao kv put -mount=secret kynes/service cookie-key="$(head -c 48 /dev/urandom | base64 | tr -d '\n')"
 fi
 
-# The local client may read only its own secret. Keep it when the stack is started again.
+# An SSH CA for the machines that agents run on. It keeps its key when the stack is started again.
+if ! bao secrets list -format=json | grep -q '"ssh/"'; then
+  bao secrets enable ssh
+  bao write ssh/config/ca generate_signing_key=true
+fi
+# A certificate from this role names the client `local-workspace` and nobody else.
+bao write ssh/roles/kynes-client key_type=ca allow_user_certificates=true allowed_users=local-workspace default_user=local-workspace ttl=15m max_ttl=1h
+
+# The local client may have its key certified, and nothing else.
 bao policy write kynes-stack-client - <<'EOF'
-path "secret/data/kynes/clients/local-workspace" {
-  capabilities = ["read"]
+path "ssh/sign/kynes-client" {
+  capabilities = ["update"]
 }
 EOF
 bao write auth/approle/role/kynes-stack-client token_policies=kynes-stack-client token_ttl=1m token_max_ttl=5m
 bao write auth/approle/role/kynes-stack-client/role-id role_id=kynes-stack-client
 bao write -f -field=secret_id auth/approle/role/kynes-stack-client/secret-id > /secrets/client-secret-id
-if ! bao kv get -mount=secret -field=secret kynes/clients/local-workspace > /dev/null 2>&1; then
-  head -c 48 /dev/urandom | base64 | tr -d '\n' | bao kv put -mount=secret kynes/clients/local-workspace secret=-
-fi
 
 # The image's user, nonroot.
 chown 65532:65532 /data

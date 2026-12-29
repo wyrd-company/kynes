@@ -144,13 +144,23 @@ Act on the exit code of `kynes collect`, `kynes request`, `kynes request-templat
 | `5` | The operator has not decided, or the time was up before the result was collected. Standard error says which. | When it is approved, collect again. When it is not decided, make sure the operator has the review URL, which standard error repeats, do the work that needs no token, and collect again later. |
 | `1` | Standard error explains the refusal, unknown request, denial, interrupted signing, expired or revoked token, or expired or cancelled voucher. | Correct a refusal and submit again. Submit again if signing was interrupted or the result expired and you still need it. Tell the operator if the service no longer knows the request. Treat denial, revocation and cancellation as the operator's answer. Do what you can without the authority and report what remains. |
 | `3` | The service did not answer, or not in a way that can be shown. | Use `kynes collect` if an id was printed. Run the original command again when the message says nothing was sent. |
-| `2` | The command or its configuration is wrong, or the service refused this machine's credentials. | Fix the command from the message. For credentials, tell the operator what it says. Once they are right, `kynes collect` goes on with the same request. |
+| `2` | The command or its configuration is wrong, or this machine's SSH identity is missing or was refused. | Fix the command from the message. For the SSH identity, tell the operator what it says. Once it is trusted, `kynes collect` goes on with the same request. |
 
 A request command prints the id before it sends anything, so when it is stopped at any point, `kynes collect` with that id sends what was not sent, once, and goes on. It is then the first to print the review URL: whenever `kynes collect` prints one that you have not passed on, after a stopped command or an exit `2` or `3`, give it to the operator.
 
-## Agent credentials
+## Your SSH identity
 
-`kynes request`, `kynes request-template`, `kynes request-voucher`, `kynes collect` and `kynes templates` send the name and secret of the client you run in, such as this workspace, which whoever set the workspace up keeps in `~/.config/kynes/credentials.yml`. Do not look for a secret elsewhere, and do not read or print the one they use. `kynes verify` and `kynes attenuate` need no credentials.
+`kynes request`, `kynes request-template`, `kynes request-voucher`, `kynes collect`, `kynes templates` and `kynes enroll` sign what they send with one SSH key or certificate: the one that `ssh-identity` names in `~/.config/kynes/client.yml`, which whoever set this machine up chose. `kynes config show --mode client` prints it. `kynes verify` and `kynes attenuate` need none.
+
+When a command exits `2` and its message is about the SSH identity, do not select another key, make one, or read a private key. Tell the operator what the message says. It gives the key's fingerprint when the service refused it.
+
+Run `kynes enroll` only when the operator or whoever set this machine up asks for it. It submits this machine's public key for an operator to approve:
+
+```sh
+kynes enroll --label build-box --wait --timeout 10m
+```
+
+Give the operator the fingerprint it prints, in the thread and not in a request, so that they can compare it with the one they see. It exits `0` when the key is approved, `1` when it was rejected or revoked, and `5` when nobody has decided yet: run it again to go on waiting. An approved key grants nothing. It only lets this machine ask.
 
 ## Request a voucher
 
@@ -178,7 +188,7 @@ No operator reviews this request, so the command collects the token at once and 
 
 The voucher states the label, the directives and how long a token lasts, so leave out `--label`, `--directive` and `--template`. The token holds every grant of the voucher, until you name the ones that the work needs. `--grant`, `--delegable-grant` and the operator choice flags then name all that it holds, `--no-grants` asks for none, and `--ttl` ends it earlier.
 
-**For another thread.** When you start a thread that needs this authority, get it a token of its own with `--as t3-thread:<its thread id>` and pass that on, as you do with a token you requested for it. The voucher stays with you: whoever has its text can use all that is left of it from any configured client, for any thread. If the text leaks, tell the operator which voucher it was without repeating the text. They can cancel it and revoke its tokens in Vouchers. Pass on the voucher itself only when the operator said that the other thread is to have it. Do not print it, or write it to a file that others read.
+**For another thread.** When you start a thread that needs this authority, get it a token of its own with `--as t3-thread:<its thread id>` and pass that on, as you do with a token you requested for it. The voucher stays with you: whoever has its text can use all that is left of it from any authenticated client, for any thread. If the text leaks, tell the operator which voucher it was without repeating the text. They can cancel it and revoke its tokens in Vouchers. Pass on the voucher itself only when the operator said that the other thread is to have it. Do not print it, or write it to a file that others read.
 
 **Each token is one use.** When you have lost a token, run `kynes collect <request id>` instead of presenting the voucher again. The same command goes on after one that was stopped or exited `3` or `5`, without a second use.
 

@@ -2,9 +2,11 @@
 
 #[path = "support/oidc.rs"]
 mod oidc;
+#[path = "support/ssh.rs"]
+mod ssh;
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Output, Stdio};
@@ -17,6 +19,7 @@ use kynes::config::secret::{Secret, SecretSource, SecretString};
 use kynes::server::auth::Sessions;
 use kynes::token::PrivateKey;
 use reqwest::Url;
+use ssh::{Identity, approve_in};
 use tempfile::TempDir;
 use time::OffsetDateTime;
 
@@ -49,6 +52,8 @@ fn stand_in_openbao(path: &Path, answer: impl Fn(&str) -> (&'static str, String)
 /// A scratch directory with a server configuration whose relative paths are in it.
 struct Setup {
     dir: TempDir,
+    /// Where the service listens and is published, which are the same because a client signs for the URL that it calls.
+    address: String,
 }
 
 impl Setup {
@@ -58,7 +63,9 @@ impl Setup {
     }
 
     fn with_openbao(answer: impl Fn(&str) -> (&'static str, String) + Send + 'static) -> Setup {
-        let setup = Setup { dir: tempfile::tempdir().unwrap() };
+        // The port is free again when this returns, and the system does not give it out soon.
+        let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let setup = Setup { dir: tempfile::tempdir().unwrap(), address: free.to_string() };
         stand_in_openbao(&setup.path("openbao.sock"), answer);
         setup.configure(&[]);
         setup
@@ -71,18 +78,42 @@ impl Setup {
     /// Writes `server.yml`, with each `(from, to)` replacement applied.
     fn configure(&self, replacements: &[(&str, &str)]) {
         let mut text = format!(
-            "listen-address: 127.0.0.1:0\n\
-             public-url: http://kynes.test\n\
+            "listen-address: {address}\n\
+             public-url: http://{address}\n\
              state-dir: state\n\
              oidc:\n  issuer-url: https://id.example.com\n  client-id: kynes\n  client-secret: {{ value: client-secret }}\n\
              cookie-key: {{ value: {COOKIE_KEY} }}\n\
-             vault:\n  address: unix://openbao.sock\n  auth: {{ mode: token, token: {{ value: a-token }} }}\n"
+             vault:\n  address: unix://openbao.sock\n  auth: {{ mode: token, token: {{ value: a-token }} }}\n",
+            address = self.address,
         );
         for (from, to) in replacements {
             assert!(text.contains(from), "{from}");
             text = text.replace(from, to);
         }
         std::fs::write(self.path("server.yml"), text).unwrap();
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    /// The command line on this machine, signing with a key that the service of this setup trusts as `workspace`.
+    fn client(&self) -> Command {
+        let key = Identity::plain(1);
+        std::fs::write(self.path("key"), key.file()).unwrap();
+        approve_in(&self.path("state/kynes.db"), &key, "workspace");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kynes"));
+        command.env_clear().env("HOME", self.dir.path()).current_dir(self.dir.path());
+        command.envs([("KYNES_SERVICE_URL", self.url()), ("KYNES_SSH_IDENTITY", "file:key".to_owned())]);
+        command
+    }
+
+    /// The operator alice's session cookie.
+    fn cookie(&self) -> String {
+        let key = Secret { source: SecretSource::Value(SecretString::new(COOKIE_KEY.to_owned())), dir: Default::default() };
+        let sessions = Sessions::new(key, &Url::parse(&self.url()).unwrap());
+        let cookie = tokio::runtime::Runtime::new().unwrap().block_on(sessions.start("alice", OffsetDateTime::now_utc())).unwrap();
+        cookie.to_str().unwrap().split(';').next().unwrap().to_owned()
     }
 
     /// `kynes serve` with this configuration and an environment that names no other.
@@ -110,7 +141,11 @@ struct Running {
 
 impl Running {
     fn start(setup: &Setup) -> Running {
-        let mut child = setup.command().stderr(Stdio::piped()).spawn().unwrap();
+        Running::start_with(setup.command())
+    }
+
+    fn start_with(mut command: Command) -> Running {
+        let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
         let mut stderr = BufReader::new(child.stderr.take().unwrap());
         let mut line = String::new();
         stderr.read_line(&mut line).unwrap();
@@ -145,8 +180,8 @@ impl Running {
     fn post(&self, path: &str, cookie: &str, body: &str) -> Option<(String, String)> {
         let mut stream = TcpStream::connect(&self.address).ok()?;
         let head = format!(
-            "POST {path} HTTP/1.0\r\nHost: {}\r\nOrigin: http://kynes.test\r\nCookie: {cookie}\r\nKynes-Operator: alice",
-            self.address
+            "POST {path} HTTP/1.0\r\nHost: {}\r\nOrigin: http://{}\r\nCookie: {cookie}\r\nKynes-Operator: alice",
+            self.address, self.address
         );
         write!(stream, "{head}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).ok()?;
         let mut response = String::new();
@@ -218,7 +253,7 @@ fn assert_stops_cleanly(signal: &str) {
 #[test]
 fn an_invalid_configuration_exits_2_and_names_the_setting() {
     let setup = Setup::new("200 OK");
-    setup.configure(&[("public-url: http://kynes.test\n", "")]);
+    setup.configure(&[(&format!("public-url: {}\n", setup.url()), "")]);
     let (output, stderr) = setup.fails();
     assert_eq!(output.status.code(), Some(2), "{stderr}");
     assert!(stderr.contains("public-url") && stderr.contains("is required"), "{stderr}");
@@ -264,49 +299,118 @@ fn a_cookie_key_that_is_too_short_exits_1_and_says_so() {
     assert!(stderr.starts_with("error: the cookie key is not usable: it is 9 bytes long, and at least 32 are needed"), "{stderr}");
 }
 
+/// What an operator and an agent do, with the released form of both: a key is enrolled and approved, a CA is trusted, and nothing of it needs a restart.
 #[test]
-fn the_service_accepts_the_agents_of_its_clients_and_no_log_line_holds_a_secret() {
-    const SECRET: &str = "the-workspace-secret-of-at-least-32-characters";
-    const WRONG: &str = "another-secret-that-has-at-least-32-characters";
+fn the_service_accepts_the_agents_that_an_operator_trusts_and_logs_no_proof() {
     let setup = Setup::new("200 OK");
-    std::fs::write(setup.path("workspace.secret"), format!("{SECRET}\n")).unwrap();
-    let clients = "clients: { workspace: { file: workspace.secret }, broken: { file: missing.secret } }\ncookie-key:";
-    setup.configure(&[("cookie-key:", clients)]);
     let service = Running::start(&setup);
-    let url = format!("http://{}", service.address);
-    let request = |name: &str, secret: &str| {
-        let credentials = format!("{url}: {{ name: {name}, secret: {{ value: {secret} }} }}\n");
-        std::fs::write(setup.path("credentials.yml"), credentials).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_kynes"))
-            .env_clear()
-            .env("HOME", setup.dir.path())
-            .current_dir(setup.dir.path())
-            .args(["request", "--as", "other:x", "--label", "demo", "--service-url", &url, "--credentials", "credentials.yml"])
-            .args(["--wait", "--timeout", "1s"])
-            .output()
-            .unwrap();
-        (output.status.code(), String::from_utf8(output.stderr).unwrap())
+    let cookie = setup.cookie();
+    let kynes = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kynes"));
+        command.env_clear().env("HOME", setup.dir.path()).current_dir(setup.dir.path());
+        let output = command.args(args).args(["--service-url", &setup.url()]).output().unwrap();
+        (output.status.code().unwrap(), format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
     };
-    let (code, stderr) = request("workspace", SECRET);
-    assert_eq!(code, Some(5), "nobody decides it: {stderr}");
-    for (name, secret) in [("workspace", WRONG), ("unknown", SECRET)] {
-        let (code, stderr) = request(name, secret);
-        assert_eq!(code, Some(2), "{name}: {stderr}");
+    let request = ["request", "--as", "other:x", "--label", "demo", "--wait", "--timeout", "1s", "--ssh-identity"];
+    let as_identity = |identity: &'static str| kynes(&[&request[..], &[identity]].concat());
+    for name in ["ed25519", "ed25519-cert.pub"] {
+        std::fs::copy(ssh::fixture(name), setup.path(name)).unwrap();
     }
-    let (code, stderr) = request("broken", SECRET);
-    assert_eq!(code, Some(3), "{stderr}");
-    assert!(stderr.contains("The client's secret could not be read."), "{stderr}");
-    assert!(!stderr.contains("missing.secret"), "{stderr}");
+    for identity in ["file:ed25519", "cert-file:ed25519"] {
+        let (code, text) = as_identity(identity);
+        assert_eq!(code, 2, "{text}");
+        assert!(text.contains("refused the SSH identity"), "{text}");
+    }
+
+    let (code, text) = kynes(&["enroll", "--label", "build-box", "--ssh-identity", "file:ed25519"]);
+    assert_eq!(code, 0, "{text}");
+    let (_, listed) = service.get_with_headers("/api/client-keys", &[("Cookie", &cookie)]);
+    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    let key = &listed["client-keys"][0];
+    assert!(text.contains(key["fingerprint"].as_str().unwrap()), "both show the same fingerprint: {text}");
+    let approve = format!("/api/client-keys/{}/approve", key["id"].as_str().unwrap());
+    assert_eq!(service.post(&approve, &cookie, r#"{"label":"build-box"}"#).unwrap().0, "HTTP/1.0 200 OK");
+    let (code, text) = as_identity("file:ed25519");
+    assert_eq!(code, 5, "nobody decides it: {text}");
+
+    // Its certificate is trusted with the CA, and not before.
+    assert_eq!(as_identity("cert-file:ed25519").0, 2);
+    let ca = std::fs::read_to_string(ssh::fixture("ca.pub")).unwrap();
+    let body = serde_json::json!({ "label": "Test CA", "public-key": ca }).to_string();
+    assert_eq!(service.post("/api/client-cas", &cookie, &body).unwrap().0, "HTTP/1.0 201 Created");
+    let (code, text) = as_identity("cert-file:ed25519");
+    assert_eq!(code, 5, "{text}");
+    // Plain HTTP is for tests of the library alone, also to this machine.
+    let url = format!(r#"{{"label":"x","url":"{}/ca"}}"#, setup.url());
+    assert_eq!(service.post("/api/client-cas", &cookie, &url).unwrap().0, "HTTP/1.0 422 Unprocessable Entity");
 
     let log = service.stop_and_read_stderr();
-    assert!(log.contains("error: 503 client-secret-unavailable: the secret of client broken") && log.contains("missing.secret"), "{log}");
-    assert!(!log.contains(SECRET) && !log.contains(WRONG), "{log}");
+    assert_eq!(log, "", "a refused proof is no error of the service");
+}
+
+/// A web server for `localhost`, whose certificate the CA of `tests/fixtures/tls` signed, that publishes a client CA's public key.
+fn https_publisher() -> String {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    let fixture = |name: &str| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tls").join(name);
+    let certificates = CertificateDer::pem_file_iter(fixture("server.pem")).unwrap().map(Result::unwrap).collect();
+    #[allow(deprecated)]
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(certificates, PrivateKeyDer::from_pem_file(fixture("server-key.pem")).unwrap())
+        .unwrap();
+    let config = Arc::new(config);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("https://localhost:{}/ssh/public_key", listener.local_addr().unwrap().port());
+    let key = std::fs::read_to_string(ssh::fixture("ca.pub")).unwrap();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = rustls::StreamOwned::new(rustls::ServerConnection::new(config.clone()).unwrap(), stream);
+            if stream.read(&mut [0; 4096]).is_ok() {
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{key}", key.len());
+                stream.conn.send_close_notify();
+                let _ = stream.flush();
+            }
+        }
+    });
+    url
+}
+
+/// The host may be on this machine or a private network. Its certificate has to be one that the system trusts, for the first fetch and every other.
+#[test]
+fn a_client_ca_is_fetched_over_https_that_the_system_trusts_and_the_vault_s_ca_file_counts_for_nothing() {
+    let ca_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tls/ca.pem");
+    let url = https_publisher();
+    let body = serde_json::json!({ "label": "Tools", "url": url }).to_string();
+
+    let setup = Setup::new("200 OK");
+    setup.configure(&[("vault:\n", &format!("vault:\n  ca-file: {}\n", ca_file.display()))]);
+    let service = Running::start(&setup);
+    let (status, answer) = service.post("/api/client-cas", &setup.cookie(), &body).unwrap();
+    assert_eq!(status, "HTTP/1.0 502 Bad Gateway", "{answer}");
+    assert!(answer.contains("client-ca-fetch-failed"), "{answer}");
+    let log = service.stop_and_read_stderr();
+    assert!(log.contains("502 client-ca-fetch-failed") && log.contains("certificate"), "the operator finds the reason in the log: {log}");
+
+    let setup = Setup::new("200 OK");
+    let mut trusting = setup.command();
+    trusting.env("SSL_CERT_FILE", &ca_file);
+    // A proxy that is set is not used.
+    trusting.envs([("https_proxy", "http://127.0.0.1:1"), ("HTTPS_PROXY", "http://127.0.0.1:1"), ("ALL_PROXY", "http://127.0.0.1:1")]);
+    let service = Running::start_with(trusting);
+    let (status, answer) = service.post("/api/client-cas", &setup.cookie(), &body).unwrap();
+    assert_eq!(status, "HTTP/1.0 201 Created", "{answer}");
+    let id = serde_json::from_str::<serde_json::Value>(&answer).unwrap()["id"].as_str().unwrap().to_owned();
+    let refresh = format!("/api/client-cas/{id}/refresh");
+    assert_eq!(service.post(&refresh, &setup.cookie(), "{}").unwrap().0, "HTTP/1.0 200 OK");
 }
 
 /// The service and the command are both processes here, so that a kill is one.
 #[test]
 fn a_waiting_command_outlasts_a_killed_and_a_stopped_service_and_no_log_line_holds_what_it_collects() {
-    const SECRET: &str = "the-workspace-secret-of-at-least-32-characters";
     let key = PrivateKey::new();
     // OpenBao does not hand out the key for a signature while `stalls` is set, and says when it was asked.
     let stalls = Arc::new(AtomicBool::new(false));
@@ -323,41 +427,16 @@ fn a_waiting_command_outlasts_a_killed_and_a_stopped_service_and_no_log_line_hol
             false => ("200 OK", "{}".to_owned()),
         }
     });
-    let clients = ("cookie-key:", format!("clients: {{ workspace: {{ value: {SECRET} }} }}\ncookie-key:"));
-    setup.configure(&[(clients.0, &clients.1)]);
     let service = Running::start(&setup);
-    // It comes back at the same address.
-    let address = service.address.clone();
-    let url = format!("http://{address}");
-    setup.configure(&[(clients.0, &clients.1), ("127.0.0.1:0", &address)]);
-    std::fs::write(setup.path("credentials.yml"), format!("{url}: {{ name: workspace, secret: {{ value: {SECRET} }} }}\n")).unwrap();
-    let session = Sessions::new(
-        Secret { source: SecretSource::Value(SecretString::new(COOKIE_KEY.to_owned())), dir: Default::default() },
-        &Url::parse("http://kynes.test").unwrap(),
-    );
-    let cookie = tokio::runtime::Runtime::new().unwrap().block_on(session.start("alice", OffsetDateTime::now_utc())).unwrap();
-    let cookie = cookie.to_str().unwrap().split(';').next().unwrap();
+    let cookie = &setup.cookie();
     assert_eq!(service.post("/api/key", cookie, "").unwrap().0, "HTTP/1.0 201 Created");
 
     let kynes = |args: &[&str]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kynes"));
-        command.env_clear().env("HOME", setup.dir.path()).current_dir(setup.dir.path()).args(args).args(["--service-url", &url]);
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut command = setup.client();
+        command.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
         command
     };
-    let request = [
-        "request",
-        "--as",
-        "other:x",
-        "--label",
-        "demo",
-        "--directive",
-        "Be careful",
-        "--wait",
-        "--json",
-        "--credentials",
-        "credentials.yml",
-    ];
+    let request = ["request", "--as", "other:x", "--label", "demo", "--directive", "Be careful", "--wait", "--json"];
     // Starts a request and returns once it is stored, with its id and the content to approve.
     let start = || {
         let mut child = kynes(&request).spawn().unwrap();
@@ -410,7 +489,7 @@ fn a_waiting_command_outlasts_a_killed_and_a_stopped_service_and_no_log_line_hol
     log.push_str(&service.stop_and_read_stderr());
     let token = std::fs::read_to_string(token_file).unwrap();
     let pickup_secret = std::fs::read_to_string(Path::new(token_file).with_file_name("pickup-secret")).unwrap();
-    for secret in [SECRET, token.trim(), &pickup_secret] {
+    for secret in [token.trim(), &pickup_secret] {
         assert!(!log.contains(secret), "{log}");
     }
 }
@@ -418,7 +497,6 @@ fn a_waiting_command_outlasts_a_killed_and_a_stopped_service_and_no_log_line_hol
 /// A voucher that is approved, refused in each way, fails to be signed and fails to be stored, so that everything the service writes about one is written.
 #[test]
 fn no_log_line_and_no_file_of_the_service_holds_a_voucher() {
-    const SECRET: &str = "the-workspace-secret-of-at-least-32-characters";
     let key = PrivateKey::new().to_prefixed_string();
     let down = Arc::new(AtomicBool::new(false));
     let setup = Setup::with_openbao({
@@ -429,16 +507,8 @@ fn no_log_line_and_no_file_of_the_service_holds_a_voucher() {
             false => ("200 OK", "{}".to_owned()),
         }
     });
-    setup.configure(&[("cookie-key:", &format!("clients: {{ workspace: {{ value: {SECRET} }} }}\ncookie-key:"))]);
     let service = Running::start(&setup);
-    let url = format!("http://{}", service.address);
-    std::fs::write(setup.path("credentials.yml"), format!("{url}: {{ name: workspace, secret: {{ value: {SECRET} }} }}\n")).unwrap();
-    let session = Sessions::new(
-        Secret { source: SecretSource::Value(SecretString::new(COOKIE_KEY.to_owned())), dir: Default::default() },
-        &Url::parse("http://kynes.test").unwrap(),
-    );
-    let cookie = tokio::runtime::Runtime::new().unwrap().block_on(session.start("alice", OffsetDateTime::now_utc())).unwrap();
-    let cookie = cookie.to_str().unwrap().split(';').next().unwrap();
+    let cookie = &setup.cookie();
     assert_eq!(service.post("/api/key", cookie, "").unwrap().0, "HTTP/1.0 201 Created");
     let terms = r#"{"label":"demo","grants":[{"name":"merge","value":"x","delegable":false}],"limits":{"max-tokens":3}}"#;
     let (status, created) = service.post("/api/vouchers", cookie, terms).unwrap();
@@ -447,11 +517,10 @@ fn no_log_line_and_no_file_of_the_service_holds_a_voucher() {
     let voucher = created["text"].as_str().unwrap();
 
     let presents = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_kynes"))
-            .env_clear()
+        let output = setup
+            .client()
             .envs([("HOME", setup.path("home").to_str().unwrap()), ("KYNES_VOUCHER", voucher)])
-            .current_dir(setup.dir.path())
-            .args(["request", "--as", "other:x", "--service-url", &url, "--credentials", "credentials.yml", "--wait", "--timeout", "2s"])
+            .args(["request", "--as", "other:x", "--wait", "--timeout", "2s"])
             .args(args)
             .output()
             .unwrap();

@@ -240,7 +240,7 @@ export function VoucherRequestDetail({
                 <p className="wrap-anywhere">
                   <RequestClient client={entry.client} /> · Submitted {formatDateTime(entry["created-at"])}
                 </p>
-                <p>Whoever holds the voucher can use it from any configured client to get tokens on these terms.</p>
+                <p>Whoever holds the voucher can use it from any authenticated client to get tokens on these terms.</p>
                 {template ? (
                   <p>
                     Started from <VisibleText className="font-mono" text={template.name} /> revision {template.revision}

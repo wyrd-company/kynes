@@ -10,7 +10,7 @@ use jsonschema::error::ValidationErrorKind;
 use serde_json::{Map, Value};
 
 use super::schema::{Kind, Schema, Unit, View};
-use super::{Inputs, Mode, Problem};
+use super::{Inputs, Mode, Problem, ssh_identity};
 
 /// Where a value came from.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -349,8 +349,8 @@ fn segments(location: &jsonschema::paths::Location) -> impl Iterator<Item = Stri
 }
 
 /// Expands `~/` and makes relative paths absolute against the layer's base:
-/// path values, a command's program when it holds a separator, and a Unix
-/// socket address.
+/// path values, a command's program when it holds a separator, a Unix socket
+/// address, and the path in an SSH identity.
 pub fn resolve_paths(schema: &Schema, layer: &mut Layer, home: Option<&Path>) {
     let base = layer.base.clone();
     let resolve = |text: &str| -> String { absolute(&expand(text, home), &base).to_string_lossy().into_owned() };
@@ -379,6 +379,11 @@ pub fn resolve_paths(schema: &Schema, layer: &mut Layer, home: Option<&Path>) {
             && let Value::String(path) = value
         {
             *path = resolve(path);
+        } else if view.is("ssh-identity")
+            && let Value::String(identity) = value
+            && let Some((form, path)) = ssh_identity::split_path(identity)
+        {
+            *identity = format!("{form}{}", resolve(path));
         }
     });
 }

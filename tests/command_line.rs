@@ -3,6 +3,11 @@
 //! endpoints. Also the validation criteria of
 //! `docs/specifications/command-line.yml`.
 
+#[path = "support/ssh.rs"]
+mod ssh;
+#[path = "support/ssh_agent.rs"]
+mod ssh_agent;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -10,13 +15,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use biscuit_auth::{Biscuit, BlockBuilder, UnverifiedBiscuit};
+use kynes::agent_auth::Envelope;
 use kynes::token::{self, Context, Delegation, GrantEntry, Identity, Keep, PrivateKey, Token, TokenRequest};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde_json::{Value, json};
+use ssh::Identity as SshKey;
+use ssh_agent::MockAgent;
 use time::OffsetDateTime;
 
 const CLI_JSON: &str = "docs/specifications/command-line.cli.json";
@@ -107,13 +113,22 @@ impl StandIn {
         );
     }
 
-    /// The `Authorization` headers of each request it received.
-    fn authorizations(&self) -> Vec<Vec<String>> {
-        let value = |line: &str| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("authorization").then(|| value.trim().to_owned())
+    /// The fingerprint of the key that signed each request it received, and nothing for one that is not signed. No request has a credential of another kind.
+    fn signers(&self) -> Vec<Option<String>> {
+        let value = |head: &str, wanted: &str| {
+            let mut values = head.lines().filter_map(|line| line.split_once(':')).filter(|(name, _)| name.eq_ignore_ascii_case(wanted));
+            let value = values.next().map(|(_, value)| value.trim().to_owned());
+            assert!(values.next().is_none(), "{wanted} is there twice: {head}");
+            value
         };
-        self.heads.lock().unwrap().iter().map(|head| head.lines().filter_map(value).collect()).collect()
+        let heads = self.heads.lock().unwrap();
+        let signer = |head: &String| {
+            assert!(value(head, "authorization").is_none() && value(head, "cookie").is_none(), "{head}");
+            let signature = value(head, "kynes-signature")?;
+            assert!(value(head, "kynes-timestamp").is_some() && value(head, "kynes-nonce").is_some(), "{head}");
+            Some(Envelope::from_header(&signature).expect("it is an SSHSIG envelope").key().fingerprint())
+        };
+        heads.iter().map(signer).collect()
     }
 
     fn last_body(&self) -> Option<Value> {
@@ -273,13 +288,15 @@ impl Client {
         Client { dir, env }
     }
 
-    /// The client with an entry for `service` in the user's credentials
-    /// file, whose secret is read from `source`.
-    fn credentials(self, service: &str, source: &str) -> Client {
-        let folder = self.dir.path().join(".config/kynes");
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("credentials.yml"), format!("{service}: {{ name: {CLIENT_NAME}, secret: {{ {source} }} }}\n")).unwrap();
-        self
+    /// The client with [`key`] in a file that it signs with.
+    fn signing(self) -> Client {
+        std::fs::write(self.dir.path().join("key"), key().file()).unwrap();
+        self.env("KYNES_SSH_IDENTITY", "file:key")
+    }
+
+    /// The client with an identity in `agent`, which hears of every call.
+    fn asking(self, agent: &MockAgent) -> Client {
+        self.env("KYNES_SSH_IDENTITY", "comment:kynes-client").env("SSH_AUTH_SOCK", agent.socket())
     }
 
     fn env(mut self, name: &str, value: &str) -> Client {
@@ -307,17 +324,15 @@ impl Client {
 }
 
 const REQUEST_ID: &str = "0123456789abcdef0123456789abcdef";
-const CLIENT_NAME: &str = "my-workspace";
-const CLIENT_SECRET: &str = "hunter2-client-secret-of-32-characters";
 
-/// The configuration source that holds [`CLIENT_SECRET`].
-fn literal() -> String {
-    format!("value: {CLIENT_SECRET}")
+/// What the clients sign with.
+fn key() -> SshKey {
+    SshKey::plain(1)
 }
 
-/// The `Authorization` header that carries this client's name and secret.
-fn client_authorization() -> String {
-    format!("Basic {}", STANDARD.encode(format!("{CLIENT_NAME}:{CLIENT_SECRET}")))
+/// An SSH agent that holds [`key`] as `kynes-client`.
+fn agent() -> MockAgent {
+    MockAgent::holding([(key(), "kynes-client")])
 }
 
 fn json_of(output: &Output) -> Value {
@@ -926,7 +941,7 @@ fn request_submits_a_token_request_and_reports_errors() {
     let review_url = |id: &str| format!("{}/requests/{id}", service.url);
 
     // Detects subject from T3CODE_THREAD_ID and submits grants, directives, operator choice, and TTL.
-    let client = Client::new(&service.url).credentials(&service.url, &literal()).env("T3CODE_THREAD_ID", "lead-1");
+    let client = Client::new(&service.url).signing().env("T3CODE_THREAD_ID", "lead-1");
     let output = client
         .command(&[
             "request",
@@ -946,7 +961,7 @@ fn request_submits_a_token_request_and_reports_errors() {
         .unwrap();
     assert_exit(&output, 0);
     assert_eq!(service.requests(), ["/api/agent/requests"]);
-    assert_eq!(service.authorizations(), [[client_authorization()]]);
+    assert_eq!(service.signers(), [Some(key().fingerprint())]);
     let sent = service.last_body().unwrap();
     let id = submitted_id(&sent.to_string()).unwrap();
     let printed = format!("Token request submitted.\nId:         {id}\nStatus:     pending\nReview URL: {}\n", review_url(&id));
@@ -976,7 +991,7 @@ fn request_submits_a_token_request_and_reports_errors() {
 
     // Missing subject identity or ambiguous multiple identities exit 2, as invalid grant usage does, and nothing is sent.
     let sent = service.requests().len();
-    let bare = Client::new(&service.url).credentials(&service.url, &literal());
+    let bare = Client::new(&service.url).signing();
     assert_exit(&bare.command(&["request", "--label", "Missing id"]).output().unwrap(), 2);
     let both = bare.env("T3CODE_THREAD_ID", "t1").env("DAG_NAME", "d").env("DAG_RUN_ID", "r1");
     assert_exit(&both.command(&["request", "--label", "Ambiguous"]).output().unwrap(), 2);
@@ -994,121 +1009,68 @@ fn request_submits_a_token_request_and_reports_errors() {
     assert!(text(&output.stderr).contains("label"));
 
     // A server error exits 3 with what the service says about it, as a service that cannot be reached does, once the time to try again is over.
-    let unavailable = json!({ "code": "client-secret-unavailable", "message": "The client's secret could not be read." });
+    let unavailable = json!({ "code": "replay-cache-full", "message": "Too many calls were signed." });
     service.route("/api/agent/requests", 503, unavailable);
     let output = client.command(&[&["request", "--label", "Unavailable"], ONCE].concat()).output().unwrap();
     assert_exit(&output, 3);
-    assert!(text(&output.stderr).contains("The client's secret could not be read."), "{}", text(&output.stderr));
+    assert!(text(&output.stderr).contains("Too many calls were signed."), "{}", text(&output.stderr));
     let url = unreachable_url();
-    let unreachable = Client::new(&url).credentials(&url, &literal()).env("T3CODE_THREAD_ID", "lead-1");
+    let unreachable = Client::new(&url).signing().env("T3CODE_THREAD_ID", "lead-1");
     assert_exit(&unreachable.command(&[&["request", "--label", "Unreachable"], ONCE].concat()).output().unwrap(), 3);
 }
 
-// The client's credentials: what stops an agent command, and where the secret goes.
+// What stops an agent command before it signs, and where a signed call goes. `tests/ssh_identity.rs` holds what is signed and with what.
 
 /// Ends a command after its first attempt when the service does not answer it, before it tries again.
 const ONCE: &[&str] = &["--wait", "--timeout", "1s"];
 
 /// Runs `kynes request` as `client`, which must exit with `code`, and returns
-/// what it wrote to standard error. It never prints the secret.
+/// what it wrote to standard error. It never prints the private key.
 #[track_caller]
 fn request_as(client: &Client, args: &[&str], code: i32) -> String {
     let output = client.command(&[&["request", "--as", "other:x", "--label", "demo"], args].concat()).output().unwrap();
     assert_exit(&output, code);
     let printed = format!("{}{}", text(&output.stdout), text(&output.stderr));
-    let basic = client_authorization();
-    for secret in ["hunter2", &STANDARD.encode(CLIENT_SECRET), basic.strip_prefix("Basic ").unwrap()] {
-        assert!(!printed.contains(secret), "the secret was printed: {printed}");
+    for line in key().file().lines() {
+        assert!(!printed.contains(line), "the private key was printed: {printed}");
     }
     text(&output.stderr)
 }
 
-/// A source whose command leaves the file `secret-was-read` beside the credentials file.
-const MARKING: &str = "command: [sh, -c, 'touch secret-was-read; echo hunter2-client-secret-of-32-characters']";
-
-fn secret_was_read(client: &Client) -> bool {
-    client.dir.path().join(".config/kynes/secret-was-read").exists()
-}
-
 #[test]
-fn an_agent_command_exits_2_without_credentials_and_with_refused_ones() {
+fn an_agent_command_exits_2_without_an_ssh_identity_and_with_a_refused_one() {
     let service = StandIn::start();
     service.accept_requests();
-    let stderr = request_as(&Client::new(&service.url), &[], 2);
-    assert!(stderr.contains(&format!("no credentials for the service at {}", service.url)), "{stderr}");
-    assert!(stderr.contains("credentials.yml"), "{stderr}");
-
-    // Credentials that are not valid, or whose secret cannot be read or is too short.
-    for (source, says) in [
-        ("", "sets no source"),
-        ("file: missing", "cannot read the secret file"),
-        ("command: [sh, -c, 'exit 3']", "failed"),
-        ("value: hunter2-short", "at least 32 are needed"),
-    ] {
-        let stderr = request_as(&Client::new(&service.url).credentials(&service.url, source), &[], 2);
-        assert!(stderr.contains(says), "{source}: {stderr}");
+    let proposal = r#"{"name":"draft","label":"Draft"}"#;
+    let commands: [&[&str]; 5] = [
+        &["request", "--as", "other:x", "--label", "demo"],
+        &["request-voucher", "--label", "Release", "--as", "other:x"],
+        &["request-template", "--file", "proposal.json", "--as", "other:x"],
+        &["templates"],
+        &["enroll"],
+    ];
+    let bare = Client::new(&service.url);
+    std::fs::write(bare.dir.path().join("proposal.json"), proposal).unwrap();
+    for command in commands {
+        let output = bare.command(command).output().unwrap();
+        assert_exit(&output, 2);
+        assert!(text(&output.stderr).contains("ssh-identity is not set"), "{command:?}: {}", text(&output.stderr));
     }
+    assert!(!bare.dir.path().join(".local/state/kynes").exists(), "nothing is kept");
     assert!(service.requests().is_empty(), "nothing was sent: {:?}", service.requests());
 
-    service.route("/api/agent/requests", 401, json!({ "code": "client-unauthorized", "message": "Send the name and secret." }));
-    let stderr = request_as(&Client::new(&service.url).credentials(&service.url, &literal()), &[], 2);
-    assert!(stderr.contains("refused the credentials of the client my-workspace"), "{stderr}");
-    assert_eq!(service.requests().len(), 1);
-}
-
-#[test]
-fn requesting_a_voucher_requires_client_credentials_and_stops_in_offline_mode() {
-    let service = StandIn::start();
-    service.accept_requests();
-    let args = ["request-voucher", "--label", "Release", "--as", "other:request-test"];
-    let bare = Client::new(&service.url);
-    let missing = bare.command(&args).output().unwrap();
-    assert_eq!(missing.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("no credentials for the service"));
-    assert!(service.requests().is_empty());
-
-    let client = bare.credentials(&service.url, &literal());
-    service.route("/api/agent/requests", 401, json!({ "code": "client-unauthorized", "message": "Check the client's credentials." }));
-    let refused = client.command(&args).output().unwrap();
-    assert_eq!(refused.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("refused the credentials"));
-    assert_eq!(service.requests().len(), 1);
-    let offline = client.command(&args).env("KYNES_OFFLINE", "true").output().unwrap();
-    assert_eq!(offline.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&offline.stderr).contains("offline"));
-    assert_eq!(service.requests().len(), 1);
-}
-
-#[test]
-fn the_secret_comes_from_a_file_or_a_command_and_the_credentials_file_from_a_flag_or_a_variable() {
-    let service = StandIn::start();
-    service.accept_requests();
-    let from_file = Client::new(&service.url).credentials(&service.url, "file: secret");
-    std::fs::write(from_file.dir.path().join(".config/kynes/secret"), format!("{CLIENT_SECRET}\n")).unwrap();
-    request_as(&from_file, &[], 0);
-    request_as(&Client::new(&service.url).credentials(&service.url, MARKING), &[], 0);
-
-    let named = Client::new(&service.url);
-    let entry = |name: &str| format!("{}: {{ name: {name}, secret: {{ {} }} }}\n", service.url, literal());
-    std::fs::write(named.dir.path().join("flag.yml"), entry(CLIENT_NAME)).unwrap();
-    std::fs::write(named.dir.path().join("variable.yml"), entry("another")).unwrap();
-    let named = named.env("KYNES_CREDENTIALS", "variable.yml");
-    request_as(&named, &["--credentials", "flag.yml"], 0);
-    assert_eq!(service.authorizations(), vec![[client_authorization()]; 3]);
-    request_as(&named, &[], 0);
-    assert_ne!(service.authorizations()[3], [client_authorization()], "the variable names the other file");
-}
-
-#[test]
-fn the_secret_is_not_sent_to_a_service_the_credentials_file_does_not_name() {
-    let (service, other) = (StandIn::start(), StandIn::start());
-    service.accept_requests();
-    other.accept_requests();
-    let client = Client::new(&service.url).credentials(&service.url, MARKING);
-    let stderr = request_as(&client, &["--service-url", &other.url], 2);
-    assert!(stderr.contains(&format!("no credentials for the service at {}", other.url)), "{stderr}");
-    request_as(&client, &["--service-url", &format!("{}/another-path", service.url)], 2);
-    assert!(other.requests().is_empty() && service.requests().is_empty() && !secret_was_read(&client));
+    let client = bare.signing();
+    for path in ["/api/agent/requests", "/api/agent/templates", "/api/agent/enroll"] {
+        service.route(path, 401, json!({ "code": "client-unauthorized", "message": "Sign the call." }));
+    }
+    for (sent, command) in commands.into_iter().enumerate() {
+        let output = client.command(command).output().unwrap();
+        assert_exit(&output, 2);
+        let refused = format!("refused the SSH identity with the fingerprint {}", key().fingerprint());
+        assert!(text(&output.stderr).contains(&refused), "{command:?}: {}", text(&output.stderr));
+        assert_eq!(service.requests().len(), sent + 1);
+    }
+    assert_eq!(service.signers(), vec![Some(key().fingerprint()); 5]);
 }
 
 #[test]
@@ -1124,7 +1086,7 @@ fn a_redirect_is_not_followed_and_counts_as_a_server_error() {
                     let service = StandIn::start();
                     service.route("/api/agent/requests", status, json!({}));
                     *service.location.lock().unwrap() = format!("{}/elsewhere", if elsewhere { &target.url } else { &service.url });
-                    let client = Client::new(&service.url).credentials(&service.url, &literal());
+                    let client = Client::new(&service.url).signing();
                     let stderr = request_as(&client, ONCE, 3);
                     assert!(stderr.contains("a redirect is not followed"), "{stderr}");
                     assert_eq!(service.requests(), ["/api/agent/requests"]);
@@ -1136,7 +1098,7 @@ fn a_redirect_is_not_followed_and_counts_as_a_server_error() {
 }
 
 #[test]
-fn the_secret_crosses_no_network_in_the_clear_and_reaches_no_proxy() {
+fn a_signed_call_crosses_no_network_in_the_clear_and_reaches_no_proxy() {
     let (service, proxy) = (StandIn::start(), StandIn::start());
     service.accept_requests();
     let through_proxy = |mut client: Client| {
@@ -1146,32 +1108,33 @@ fn the_secret_crosses_no_network_in_the_clear_and_reaches_no_proxy() {
         client
     };
 
-    // Plain http to another machine is refused before the secret is read.
+    // Plain http to another machine is refused before a key is looked for.
+    let agent = agent();
     for url in ["http://kynes.example.com", "http://192.0.2.1:8080", "http://0.0.0.0:8080", "http://localhost.example.com"] {
-        let client = through_proxy(Client::new(url).credentials(url, MARKING));
+        let client = through_proxy(Client::new(url).asking(&agent));
         let stderr = request_as(&client, &[], 2);
         assert!(stderr.contains("neither https nor on a loopback address"), "{url}: {stderr}");
-        assert!(!secret_was_read(&client), "{url}");
+        assert!(agent.calls().is_empty(), "{url}");
     }
     assert!(proxy.requests().is_empty(), "{:?}", proxy.requests());
 
     // Plain http to a loopback address goes straight there.
     let port = service.address.port();
     for url in [service.url.clone(), format!("http://localhost:{port}")] {
-        request_as(&through_proxy(Client::new(&url).credentials(&url, &literal())), &[], 0);
+        request_as(&through_proxy(Client::new(&url).signing()), &[], 0);
     }
-    assert_eq!(service.authorizations(), vec![[client_authorization()]; 2]);
+    assert_eq!(service.signers(), vec![Some(key().fingerprint()); 2]);
     assert!(proxy.requests().is_empty(), "{:?}", proxy.requests());
 
     // An https address may go through a proxy, which sees where the connection goes and no more.
     let url = "https://kynes.example.com";
-    request_as(&through_proxy(Client::new(url).credentials(url, &literal())), ONCE, 3);
+    request_as(&through_proxy(Client::new(url).signing()), ONCE, 3);
     assert_eq!(proxy.requests(), ["kynes.example.com:443"], "a tunnel was asked for");
-    assert_eq!(proxy.authorizations(), [[""; 0]]);
+    assert_eq!(proxy.signers(), [None]);
 }
 
 #[test]
-fn an_https_service_with_a_certificate_nobody_trusts_gets_no_secret() {
+fn an_https_service_with_a_certificate_nobody_trusts_gets_no_call() {
     let fixture = |name: &str| repository().join("tests/fixtures/tls").join(name);
     let certificates = CertificateDer::pem_file_iter(fixture("server.pem")).unwrap().map(Result::unwrap).collect();
     #[allow(deprecated)]
@@ -1190,7 +1153,7 @@ fn an_https_service_with_a_certificate_nobody_trusts_gets_no_secret() {
         let ended = stream.read_to_end(&mut received);
         (ended.map_err(|error| error.to_string()), received)
     });
-    request_as(&Client::new(&url).credentials(&url, &literal()), ONCE, 3);
+    request_as(&Client::new(&url).signing(), ONCE, 3);
     let (ended, received) = server.join().unwrap();
     assert!(ended.as_ref().is_err_and(|error| error.contains("UnknownCA")), "the client refused the certificate: {ended:?}");
     assert!(received.is_empty(), "{}", String::from_utf8_lossy(&received));
@@ -1201,9 +1164,9 @@ fn a_user_name_and_password_in_the_service_url_are_neither_sent_nor_printed() {
     let service = StandIn::start();
     service.accept_requests();
     let url = service.url.replace("http://", "http://fixture:fake-password@");
-    let client = Client::new(&url).credentials(&service.url, &literal());
+    let client = Client::new(&url).signing();
     request_as(&client, &[], 0);
-    assert_eq!(service.authorizations(), [[client_authorization()]], "the client's credentials alone are sent");
+    assert_eq!(service.signers(), [Some(key().fingerprint())], "the proof alone is sent");
 
     let mut printed = Vec::new();
     service.route("/api/agent/requests", 401, json!({}));
@@ -1212,8 +1175,7 @@ fn a_user_name_and_password_in_the_service_url_are_neither_sent_nor_printed() {
     printed.push(request_as(&client, ONCE, 3));
     printed.push(request_as(&Client::new(&url), &[], 2));
     printed.push(request_as(&Client::new("http://fixture:fake-password@kynes.example.com"), &[], 2));
-    let unreachable = "http://127.0.0.1:1";
-    let unreached = Client::new("http://fixture:fake-password@127.0.0.1:1").credentials(unreachable, &literal());
+    let unreached = Client::new("http://fixture:fake-password@127.0.0.1:1").signing();
     printed.push(request_as(&unreached, ONCE, 3));
     // Nor are they kept with the request.
     for client in [&client, &unreached] {
@@ -1225,40 +1187,6 @@ fn a_user_name_and_password_in_the_service_url_are_neither_sent_nor_printed() {
     for text in printed {
         assert!(!text.contains("fixture") && !text.contains("fake-password"), "credentials leaked: {text}");
     }
-}
-
-#[test]
-fn a_service_that_repeats_the_secret_cannot_make_the_command_print_it() {
-    // As a diagnostic that echoes the request's headers would: as it is, and as it was sent.
-    let echo = format!("got {CLIENT_SECRET} from Authorization: {}, which is refused", client_authorization());
-    let shown = "got <redacted> from Authorization: Basic <redacted>, which is refused";
-    std::thread::scope(|scope| {
-        for (status, name, code) in [
-            (422, "invalid-request", 1),
-            (409, "pickup-hash-in-use", 1),
-            (409, "another-code", 3),
-            (500, "internal", 3),
-            (503, "internal", 3),
-        ] {
-            let echo = &echo;
-            // As the message; in the field; in the code, which is then none that Kynes has; and where JSON escapes a part of it.
-            let answers = [
-                (json!({ "code": name, "message": echo }).to_string(), code, true),
-                (json!({ "code": name, "message": "Refused.", "field": echo }).to_string(), code, false),
-                (json!({ "code": echo, "message": "Refused." }).to_string(), 3, false),
-                (format!("{{\"code\":\"{name}\",\"message\":\"{}\"}}", echo.replace('h', "\\u0068")), code, true),
-            ];
-            for (answer, code, is_shown) in answers {
-                scope.spawn(move || {
-                    let service = StandIn::start();
-                    let client = Client::new(&service.url).credentials(&service.url, &literal());
-                    service.routes.lock().unwrap().insert("/api/agent/requests".to_owned(), (status, answer));
-                    let stderr = request_as(&client, ONCE, code);
-                    assert!(!is_shown || stderr.contains(shown), "{status}: {stderr}");
-                });
-            }
-        }
-    });
 }
 
 /// The answer to a stored request, with the text of `field` replaced.
@@ -1276,7 +1204,7 @@ fn receipt(field: &str, text: &str) -> Value {
 #[test]
 fn a_successful_answer_is_printed_exactly_or_not_at_all() {
     let service = StandIn::start();
-    let client = Client::new(&service.url).credentials(&service.url, &literal());
+    let client = Client::new(&service.url).signing();
     let request = |args: &[&str]| {
         let output = client.command(&[&["request", "--as", "other:x", "--label", "demo"], args].concat()).output().unwrap();
         let id = submitted_id(&service.last_body().unwrap().to_string()).unwrap();
@@ -1294,15 +1222,15 @@ fn a_successful_answer_is_printed_exactly_or_not_at_all() {
     let printed = format!("{{\"id\":\"{id}\",\"status\":\"pending\",\"created-at\":\"2026-12-23T08:00:00Z\",\"review-url\":\"{url}\"}}\n");
     assert_eq!((code, stdout, stderr), (0, printed, first_line(&id)));
 
-    // One that holds the secret in any text is neither changed nor shown, and does not count as a success. The request may be stored, so
+    // One that holds a voucher in any text is neither changed nor shown, and does not count as a success. The request may be stored, so
     // what resumes it is kept.
     let refusal = format!(
-        "error: the answer of the service at {}/api/agent/requests holds a secret of this client or a voucher, so nothing of it can be shown: tell \
+        "error: the answer of the service at {}/api/agent/requests holds a secret of this request or a voucher, so nothing of it can be shown: tell \
          whoever runs the service\n",
         service.url
     );
-    let basic = client_authorization();
-    for secret in [CLIENT_SECRET, basic.strip_prefix("Basic ").unwrap()] {
+    {
+        let secret = VOUCHER;
         let mut answers: Vec<String> = ["id", "status", "created-at"].iter().map(|field| receipt(field, secret).to_string()).collect();
         answers.push(receipt("review-url", &format!("https://kynes.example.com/requests/{secret}")).to_string());
         // In a text the command does not read, in a name, inside a list, and where JSON escapes a part of it.
@@ -1327,7 +1255,7 @@ fn a_successful_answer_is_printed_exactly_or_not_at_all() {
 #[test]
 fn a_receipt_for_another_request_is_no_answer() {
     let service = StandIn::start();
-    let client = Client::new(&service.url).credentials(&service.url, &literal());
+    let client = Client::new(&service.url).signing();
     service.route("/api/agent/requests", 201, receipt("id", "fedcba9876543210fedcba9876543210"));
     let stderr = request_as(&client, ONCE, 3);
     assert!(stderr.contains("but not as Kynes does") && !stderr.contains("fedcba"), "{stderr}");
@@ -1339,11 +1267,12 @@ fn offline_mode_stops_an_agent_command_wherever_it_is_set() {
     service.accept_requests();
     let in_a_file = Client::with_config(&format!("service-url: {}\noffline: true\n", service.url));
     let in_a_variable = Client::new(&service.url).env("KYNES_OFFLINE", "true");
+    let agent = agent();
     for (client, args) in [(in_a_file, &[][..]), (in_a_variable, &[]), (Client::new(&service.url), &["--offline"])] {
-        let client = client.credentials(&service.url, MARKING);
+        let client = client.asking(&agent);
         let stderr = request_as(&client, args, 2);
         assert!(stderr.contains("offline"), "{stderr}");
-        assert!(!secret_was_read(&client), "{args:?}");
+        assert!(agent.calls().is_empty(), "{args:?}");
     }
     assert!(service.requests().is_empty(), "{:?}", service.requests());
 }
@@ -1361,7 +1290,7 @@ fn other_voucher(character: &str) -> String {
 fn refusing_vouchers() -> (StandIn, Client) {
     let service = StandIn::start();
     service.route("/api/agent/requests", 403, json!({ "code": "voucher-unknown", "message": "There is no such voucher." }));
-    let client = Client::new(&service.url).credentials(&service.url, &literal()).env("T3CODE_THREAD_ID", "lead-1");
+    let client = Client::new(&service.url).signing().env("T3CODE_THREAD_ID", "lead-1");
     (service, client)
 }
 
@@ -1527,7 +1456,7 @@ fn no_command_accepts_a_voucher_as_an_argument_and_none_repeats_one() {
         &["request", "--label", "x", "--ttl", VOUCHER],
         // As a path or a URL.
         &["request", "--label", "x", "--config", VOUCHER],
-        &["request", "--label", "x", "--credentials", VOUCHER],
+        &["request", "--label", "x", "--ssh-identity", VOUCHER],
         &["request", "--label", "x", "--service-url", &url],
         &["config", "show", "--mode", "client", "--config", VOUCHER],
         &["config", "validate", "--mode", "client", "--json", "--config", VOUCHER],
@@ -1580,18 +1509,18 @@ fn a_voucher_in_another_variable_or_a_file_is_not_repeated_or_sent() {
     };
     let shown = "kynes-voucher.<redacted>";
     let request = ["request", "--label", "x"];
-    // The paths of the configuration and of the credentials, wherever they are repeated.
+    // The path of the configuration, wherever it is repeated.
     for args in [&request[..], &["verify"], &["config", "show", "--mode", "client"], &["config", "validate", "--mode", "client"]] {
         assert!(run(args, &[("KYNES_TOKEN", "kynes.alice.AAAA"), ("KYNES_CONFIG", VOUCHER)], 2).contains(shown), "{args:?}");
     }
-    for args in [&request[..], &["config", "validate", "--mode", "client", "--json"], &["config", "show", "--mode", "client", "--json"]] {
-        assert!(run(args, &[("KYNES_CREDENTIALS", VOUCHER)], 2).contains(shown), "{args:?}");
-    }
+    // The key file, which is named when it cannot be read.
+    assert!(run(&request, &[("KYNES_SSH_IDENTITY", &format!("file:{VOUCHER}"))], 2).contains(shown));
     assert!(run(&["serve"], &[("KYNES_CONFIG", VOUCHER)], 2).contains(shown));
     // A setting, also when printing the configuration is what was asked for.
     let url = format!("https://kynes.example.com/{VOUCHER}");
     assert!(run(&["config", "show", "--mode", "client", "--json"], &[("KYNES_SERVICE_URL", &url)], 0).contains(shown));
-    assert!(run(&request, &[("KYNES_SERVICE_URL", &url)], 2).contains(shown));
+    let elsewhere = url.replace("https", "http");
+    assert!(run(&request, &[("KYNES_SERVICE_URL", &elsewhere)], 2).contains(shown));
     // The holder's identity, which is the subject of what is asked for.
     for (name, value) in [("T3CODE_THREAD_ID", VOUCHER), ("DAG_NAME", VOUCHER)] {
         let identity = [("T3CODE_THREAD_ID", ""), ("DAG_NAME", ""), ("DAG_RUN_ID", "1"), (name, value)];
@@ -1662,38 +1591,39 @@ fn a_service_that_repeats_the_voucher_cannot_make_the_command_print_it() {
     let receipt = json!({ "id": REQUEST_ID, "status": "approved", "created-at": "2026-12-23T08:00:00Z", "review-url": format!("https://x/{VOUCHER}") });
     service.route("/api/agent/requests", 201, receipt);
     let printed = run_with_voucher(client.command(&request), "", 3);
-    assert!(printed.contains("holds a secret of this client or a voucher"), "{printed}");
+    assert!(printed.contains("holds a secret of this request or a voucher"), "{printed}");
     let id = printed.split_once("Request ").unwrap().1.split_once(':').unwrap().0.to_owned();
     // One that holds another voucher is no better.
     let other = json!({ "id": REQUEST_ID, "status": "approved", "created-at": "2026-12-23T08:00:00Z", "review-url": format!("https://x/{}", other_voucher("a")) });
     service.route("/api/agent/requests", 201, other);
-    assert!(run_with_voucher(client.command(&request), "", 3).contains("holds a secret of this client or a voucher"));
+    assert!(run_with_voucher(client.command(&request), "", 3).contains("holds a secret of this request or a voucher"));
     // The command that resumes finds the voucher in the submission that was kept.
     let client = client.env("KYNES_VOUCHER", "");
     let printed = run_with_voucher(client.command(&["collect", &id]), "", 3);
-    assert!(printed.contains("holds a secret of this client"), "{printed}");
+    assert!(printed.contains("holds a secret of this request"), "{printed}");
     service.route("/api/agent/requests", 403, json!({ "code": "voucher-used-up", "message": echo }));
     let printed = run_with_voucher(client.command(&["collect", &id]), "", 1);
     assert!(printed.contains(shown), "{printed}");
 }
 
 #[test]
-fn verify_and_attenuate_need_no_credentials_and_read_none() {
+fn verify_and_attenuate_need_no_ssh_identity_and_use_none() {
     let key = PrivateKey::new();
     let service = StandIn::start();
     service.publish("boblangley", &key);
     service.revoke(&[]);
     let token = release_night(&key, SUBJECT, now(), Some(now() + hours(24)));
+    let agent = agent();
     let without = Client::new(&service.url);
-    let with = Client::new(&service.url).credentials(&service.url, MARKING);
-    // Not even a file that is not valid stops them.
-    let broken = Client::new(&service.url).credentials(&service.url, "nothing: here");
-    for client in [&without, &with, &broken] {
+    let with = Client::new(&service.url).asking(&agent);
+    // Not even one that is gone stops them.
+    let gone = Client::new(&service.url).env("KYNES_SSH_IDENTITY", "file:gone");
+    for client in [&without, &with, &gone] {
         assert_exit(&client.run(token.as_str(), &["verify", "--as", SUBJECT]), 0);
         assert_exit(&client.run(token.as_str(), &["attenuate", "--as", SUBJECT, "--to", HELPER]), 0);
     }
-    assert!(!secret_was_read(&with));
-    assert!(service.authorizations().iter().all(Vec::is_empty), "{:?}", service.authorizations());
+    assert!(agent.calls().is_empty());
+    assert!(service.signers().iter().all(Option::is_none), "{:?}", service.signers());
 }
 
 // The issue's acceptance scenario, as far as the command line goes.
@@ -1759,17 +1689,16 @@ fn the_acceptance_scenario_runs_through_the_command_line() {
 }
 
 #[test]
-fn templates_uses_agent_credentials_and_rejects_non_answers_without_printing_secrets() {
+fn templates_signs_its_call_and_rejects_non_answers_without_printing_them() {
     let service = StandIn::start();
     let path = "/api/agent/templates";
-    let bare = Client::new(&service.url);
-    assert_exit(&bare.run("", &["templates"]), 2);
-    let offline = Client::with_config(&format!("service-url: {}\noffline: true\n", service.url)).credentials(&service.url, MARKING);
+    let agent = agent();
+    let offline = Client::with_config(&format!("service-url: {}\noffline: true\n", service.url)).asking(&agent);
     assert_exit(&offline.run("", &["templates"]), 2);
-    assert!(!secret_was_read(&offline));
+    assert!(agent.calls().is_empty());
     assert!(service.requests().is_empty());
 
-    let client = bare.credentials(&service.url, &literal());
+    let client = Client::new(&service.url).signing();
     let token = release_night(&PrivateKey::new(), SUBJECT, now(), None);
     for args in [vec!["templates", token.as_str()], vec!["request", "--template", token.as_str()]] {
         let output = client.run("", &args);
@@ -1777,25 +1706,23 @@ fn templates_uses_agent_credentials_and_rejects_non_answers_without_printing_sec
         assert!(!text(&output.stderr).contains(token.as_str()));
     }
     assert!(service.requests().is_empty());
-    service.route(path, 401, json!({ "code": "client-unauthorized", "message": "Check the client's credentials." }));
-    assert_exit(&client.run("", &["templates"]), 2);
-    assert_eq!(service.authorizations(), vec![[client_authorization()]]);
     service.route(path, 200, json!({ "templates": [] }));
     let malformed = client.run("", &["templates", "--json"]);
     assert_exit(&malformed, 3);
     assert!(malformed.stdout.is_empty());
 
-    let template = json!({ "id": REQUEST_ID, "name": "release", "revision": 1, "label": CLIENT_SECRET });
+    let template = json!({ "id": REQUEST_ID, "name": "release", "revision": 1, "label": VOUCHER });
     service.route(path, 200, json!([template]));
     let secret = client.run("", &["templates", "--json"]);
     assert_exit(&secret, 3);
     assert!(secret.stdout.is_empty());
-    assert!(!text(&secret.stderr).contains(CLIENT_SECRET));
+    assert!(!text(&secret.stderr).contains(VOUCHER));
 
-    service.route(path, 503, json!({ "code": "unavailable", "message": CLIENT_SECRET }));
+    service.route(path, 503, json!({ "code": "unavailable", "message": VOUCHER }));
     let error = client.run("", &["templates"]);
     assert_exit(&error, 3);
-    assert!(!text(&error.stderr).contains(CLIENT_SECRET));
+    assert!(!text(&error.stderr).contains(VOUCHER));
+    assert_eq!(service.signers(), vec![Some(key().fingerprint()); 3]);
 }
 
 #[test]
@@ -1813,7 +1740,7 @@ fn the_template_listing_shows_invisible_characters_and_explains_token_and_vouche
     no_expiry["limits"] = Value::Null;
     let listing = json!([template, no_expiry]);
     service.route("/api/agent/templates", 200, listing.clone());
-    let client = Client::new(&service.url).credentials(&service.url, &literal());
+    let client = Client::new(&service.url).signing();
     let output = client.run("", &["templates"]);
     assert_exit(&output, 0);
     let shown = text(&output.stdout);
@@ -1839,7 +1766,7 @@ fn the_template_listing_shows_invisible_characters_and_explains_token_and_vouche
 }
 
 #[test]
-fn template_proposal_requires_configured_authorized_credentials_and_refuses_offline_mode() {
+fn a_template_proposal_needs_an_ssh_identity_and_the_network_and_keeps_a_refused_one() {
     let service = StandIn::start();
     let input = r#"{"name":"draft","label":"Draft"}"#;
     let run = |client: &Client| {
@@ -1848,16 +1775,17 @@ fn template_proposal_requires_configured_authorized_credentials_and_refuses_offl
         client.run("", &["request-template", "--file", path.to_str().unwrap(), "--as", SUBJECT])
     };
     let missing = Client::new(&service.url);
-    let offline = Client::with_config(&format!("service-url: {}\noffline: true\n", service.url)).credentials(&service.url, MARKING);
+    let agent = agent();
+    let offline = Client::with_config(&format!("service-url: {}\noffline: true\n", service.url)).asking(&agent);
     for client in [&missing, &offline] {
         assert_exit(&run(client), 2);
-        assert!(!secret_was_read(client));
+        assert!(agent.calls().is_empty());
         assert!(!client.dir.path().join(".local/state/kynes/requests").exists());
     }
     assert!(service.requests().is_empty());
 
-    service.route("/api/agent/requests", 401, json!({ "code": "client-unauthorized", "message": "Credentials refused." }));
-    let refused = Client::new(&service.url).credentials(&service.url, &literal());
+    service.route("/api/agent/requests", 401, json!({ "code": "client-unauthorized", "message": "Refused." }));
+    let refused = Client::new(&service.url).signing();
     assert_exit(&run(&refused), 2);
     let path = refused.dir.path().join(".local/state/kynes/requests");
     let one = std::fs::read_dir(path).unwrap().next().unwrap().unwrap().path();
@@ -1869,7 +1797,7 @@ fn template_proposal_requires_configured_authorized_credentials_and_refuses_offl
 fn a_failed_template_lookup_says_nothing_was_submitted_and_to_run_again() {
     let service = StandIn::start();
     service.route("/api/agent/templates", 503, json!({ "code": "storage-unavailable", "message": "Temporarily unavailable." }));
-    let client = Client::new(&service.url).credentials(&service.url, &literal());
+    let client = Client::new(&service.url).signing();
     let path = client.dir.path().join("export.json");
     std::fs::write(&path, r#"{"id":"0123456789abcdef0123456789abcdef","revision":1,"name":"draft","label":"Draft"}"#).unwrap();
     let output = client.run("", &["request-template", "--file", path.to_str().unwrap(), "--as", SUBJECT, "--wait", "--timeout", "5s"]);
@@ -1884,7 +1812,7 @@ fn a_failed_template_lookup_says_nothing_was_submitted_and_to_run_again() {
 #[test]
 fn invalid_template_files_are_refused_before_creating_request_state() {
     let service = StandIn::start();
-    let client = Client::new(&service.url).credentials(&service.url, &literal());
+    let client = Client::new(&service.url).signing();
     let path = client.dir.path().join("proposal.json");
     let valid_revision = r#"{"id":"0123456789abcdef0123456789abcdef","name":"draft","label":"Draft","revision":1}"#;
     let oversized = " ".repeat(65_537);
@@ -1917,7 +1845,7 @@ fn invalid_template_files_are_refused_before_creating_request_state() {
 #[test]
 fn a_template_file_with_voucher_text_is_refused_before_any_lookup_or_saved_request() {
     let service = StandIn::start();
-    let client = Client::new(&service.url).credentials(&service.url, &literal());
+    let client = Client::new(&service.url).signing();
     let path = client.dir.path().join("proposal.json");
     let args = ["request-template", "--file", path.to_str().unwrap(), "--as", SUBJECT];
     for (field, value) in [

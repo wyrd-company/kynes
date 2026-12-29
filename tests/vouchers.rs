@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::http::{Method, StatusCode};
-use harness::{Answer, Harness, OTHER, Pickup, Session, WORKSPACE, basic, public_key};
+use harness::{Answer, Harness, OTHER, Pickup, Session, WORKSPACE, public_key};
 use kynes::server::Clock;
 use kynes::server::custody::{BoxFuture, Custody, CustodyError, Memory, SignError, Signed, ToSign};
 use kynes::server::store::FILE_NAME;
@@ -403,7 +403,7 @@ async fn a_thread_that_presents_a_voucher_gets_a_token_on_its_terms_and_its_oper
     // A voucher names no client and no thread: another client's agent uses it for a third thread.
     let helper = Pickup::new();
     let body = helper.submission(&presents(&voucher.text, json!({ "subject": { "kind": "dagu-run", "id": "nightly/7" } })));
-    let answer = harness.agent_call(Method::POST, "/api/agent/requests", Some(&basic(OTHER)), Some(body)).await;
+    let answer = harness.agent_call(Method::POST, "/api/agent/requests", Some(&OTHER), Some(body)).await;
     assert_eq!(answer.status, APPROVED, "{}", answer.text);
 
     // Its operator sees the request, what it came to, and the token, each with the voucher.
@@ -587,11 +587,14 @@ async fn concurrent_requests_yield_exactly_as_many_tokens_as_the_voucher_may() {
     let start = Arc::new(start);
     for (_, body) in &bodies {
         let (router, start, body) = (bench.harness.router.clone(), start.clone(), body.to_string());
+        let proof = bench.harness.proof(&WORKSPACE.identity(), &Method::POST, "/api/agent/requests", body.as_bytes());
         presenting.spawn(async move {
             use http_body_util::BodyExt;
             use tower::ServiceExt;
-            let request = axum::http::Request::post("/api/agent/requests")
-                .header("Authorization", basic(WORKSPACE))
+            let request = axum::http::Request::post("/api/agent/requests");
+            let request = proof
+                .into_iter()
+                .fold(request, |request, (name, value)| request.header(name, value))
                 .header("Content-Type", "application/json")
                 .body(axum::body::Body::from(body))
                 .unwrap();

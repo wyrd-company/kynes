@@ -1,13 +1,13 @@
-//! The team templates a configured client can read.
+//! The team templates a trusted client can read.
 
 use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::agent::{AgentArgs, AgentService, Answer};
+use super::agent::{AgentService, Answer};
 use super::answers::Defined;
-use super::holder::{Stop, usage};
+use super::holder::{ClientArgs, Stop, usage};
 use super::output::{say, show};
 use super::render::is_plain;
 use crate::token;
@@ -21,7 +21,7 @@ pub struct TemplatesArgs {
     #[arg(long)]
     json: bool,
     #[command(flatten)]
-    agent: AgentArgs,
+    agent: ClientArgs,
 }
 
 /// Values already checked against the API definition. Keep the entries as

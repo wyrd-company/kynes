@@ -35,6 +35,7 @@ Check a token and print who granted what to whom, what it holds and what binds i
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
 | `--service-url` | url | The URL of the Kynes service for agent requests, operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--ssh-identity` | string | The SSH key or user certificate that signs the calls of the agent commands. | `KYNES_SSH_IDENTITY` |
 
 ### Output
 
@@ -79,6 +80,7 @@ Pass a token on: append a delegation to a recipient and print the new token alon
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
 | `--service-url` | url | The URL of the Kynes service for agent requests, operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--ssh-identity` | string | The SSH key or user certificate that signs the calls of the agent commands. | `KYNES_SSH_IDENTITY` |
 
 ### Output
 
@@ -97,6 +99,45 @@ Text by default; json with `--json`.
 
 ```sh
 new_token=$(KYNES_TOKEN="$token" kynes attenuate --to t3-thread:9a2e --keep merge=wyrd-company/kynes --ttl 2h)
+```
+
+## `kynes enroll`
+
+Submit this machine's SSH public key for an operator to approve, so that it can sign requests. A certificate from a CA that an operator trusts needs none of this.
+
+### Options
+
+| Flag | Value | Description | Environment |
+|---|---|---|---|
+| `--label` | string | Propose this name for the client: 1 to 63 lower-case letters, digits, underscores and hyphens. An operator can choose another. |  |
+| `--wait` |  | Wait until an operator approves or rejects the key. |  |
+| `--timeout` | duration | Stop waiting this long after the command started, such as 90s, 10m or 2h. Run the command again to go on. Needs --wait. |  |
+| `--json` |  | Print the enrollment as one JSON object. |  |
+| `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
+| `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
+| `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
+| `--service-url` | url | The URL of the Kynes service for agent requests, operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--ssh-identity` | string | The SSH key or user certificate that signs the calls of the agent commands. | `KYNES_SSH_IDENTITY` |
+
+### Output
+
+Text by default; json with `--json`.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | The key is approved, or it is pending and --wait was not given. |
+| `1` | An operator rejected or revoked the key, too many keys are waiting for a decision, or the service refused the input. |
+| `2` | The command line or the configuration is wrong, offline mode is in effect, or the SSH identity is missing, is a certificate, cannot sign or was refused. |
+| `3` | The service could not be reached or did not give a usable answer, also when --timeout ended the command before any answer. |
+| `5` | With --wait: --timeout ended the command while the key was pending; run the command again to go on. |
+
+### Examples
+
+```sh
+kynes enroll --label build-box --wait
+kynes enroll --ssh-identity file:~/.ssh/kynes --json
 ```
 
 ## `kynes request`
@@ -127,7 +168,7 @@ Submit a token request to the Kynes service for an operator to review, and with 
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
 | `--service-url` | url | The URL of the Kynes service for agent requests, operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
-| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS. | `KYNES_CREDENTIALS` |
+| `--ssh-identity` | string | The SSH key or user certificate that signs the calls of the agent commands. | `KYNES_SSH_IDENTITY` |
 
 ### Output
 
@@ -139,7 +180,7 @@ Text by default; json with `--json`.
 |---|---|
 | `0` | The request is stored; with --wait or a voucher, the token was collected and its file is named in the output. |
 | `1` | The service refused the request or its voucher, an operator denied the request or cancelled the voucher, or the service stopped while it was signing the token; with --wait or a voucher also when the token has already expired or been revoked, or the service no longer knows the request. Standard error says which. |
-| `2` | The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the voucher cannot be read or is given with a flag it rules out, the state directory cannot be used, or the client's credentials are missing, cannot be read or were refused. When they were refused, kynes collect resumes. |
+| `2` | The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the voucher cannot be read or is given with a flag it rules out, the state directory cannot be used, or the SSH identity is missing, cannot sign or was refused. When it was refused, kynes collect resumes. |
 | `3` | The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown. Once the request id is printed, kynes collect resumes. |
 | `5` | With --wait: --timeout ended the command before the token was collected; kynes collect resumes. |
 
@@ -172,7 +213,7 @@ Propose a new template or a revision of a team template for an operator to revie
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
 | `--service-url` | url | The URL of the Kynes service for agent requests, operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
-| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS. | `KYNES_CREDENTIALS` |
+| `--ssh-identity` | string | The SSH key or user certificate that signs the calls of the agent commands. | `KYNES_SSH_IDENTITY` |
 
 ### Output
 
@@ -184,7 +225,7 @@ Text by default; json with `--json`.
 |---|---|
 | `0` | The proposal is stored; with --wait, the approval result was collected. |
 | `1` | The service refused the proposal, an operator denied it, or the service no longer knows the request. |
-| `2` | The command line, template file, identity, credentials, configuration or state directory cannot be used. |
+| `2` | The command line, template file, requester identity, SSH identity, configuration or state directory cannot be used. |
 | `3` | The service could not be reached or its answer could not be used. Once the request id is printed, kynes collect resumes. |
 | `5` | With --wait: --timeout ended the command before the approval result was collected; kynes collect resumes. |
 
@@ -222,7 +263,7 @@ Propose a voucher for an operator to review, and with --wait collect it on the a
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
 | `--service-url` | url | The URL of the Kynes service for agent requests, operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
-| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS. | `KYNES_CREDENTIALS` |
+| `--ssh-identity` | string | The SSH key or user certificate that signs the calls of the agent commands. | `KYNES_SSH_IDENTITY` |
 
 ### Output
 
@@ -234,7 +275,7 @@ Text by default; json with `--json`.
 |---|---|
 | `0` | The request is stored; with --wait, the voucher was collected and its file, terms and limits are in the output. |
 | `1` | The service refused the request, an operator denied it, the voucher expired or was cancelled, or the service no longer knows the request. Standard error says which. |
-| `2` | The command line, requester identity, configuration, state directory or client credentials could not be used, or offline mode is in effect. |
+| `2` | The command line, requester identity, SSH identity, configuration or state directory could not be used, or offline mode is in effect. |
 | `3` | The service could not be reached or did not give a usable answer. Once the request id is printed, kynes collect resumes. |
 | `5` | With --wait: --timeout ended the command before the voucher was collected; kynes collect resumes. |
 
@@ -264,7 +305,7 @@ Collect the result of a request submitted from this machine, as often as needed 
 | `--config`, `-c` | path | Read this configuration file in place of the default locations. Also KYNES_CONFIG. | `KYNES_CONFIG` |
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
-| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS. | `KYNES_CREDENTIALS` |
+| `--ssh-identity` | string | The SSH key or user certificate that signs the calls of the agent commands. | `KYNES_SSH_IDENTITY` |
 
 ### Output
 
@@ -276,7 +317,7 @@ Text by default; json with `--json`.
 |---|---|
 | `0` | The result was collected; for a token or voucher its file is named in the output. |
 | `1` | There is no result to collect: an operator denied the request or cancelled its voucher, the service stopped while it was signing the token, the token has expired or been revoked, the voucher has expired, or the service refused or does not know the request. Standard error says which. |
-| `2` | The command line or the configuration is wrong, offline mode is in effect, the state directory does not hold the request or cannot be used, or the client's credentials are missing, cannot be read or were refused. |
+| `2` | The command line or the configuration is wrong, offline mode is in effect, the state directory does not hold the request or cannot be used, or the SSH identity is missing, cannot sign or was refused. |
 | `3` | The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown; run the command again. |
 | `5` | The request is not decided yet, or --timeout ended the command before the result was collected; run the command again. |
 
@@ -306,7 +347,7 @@ List the team's templates, or show one by name.
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
 | `--service-url` | url | The URL of the Kynes service for agent requests, operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
-| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS. | `KYNES_CREDENTIALS` |
+| `--ssh-identity` | string | The SSH key or user certificate that signs the calls of the agent commands. | `KYNES_SSH_IDENTITY` |
 
 ### Output
 
@@ -318,7 +359,7 @@ Text by default; json with `--json`.
 |---|---|
 | `0` | The team's templates, or the one named, are on standard output. |
 | `1` | No team template has that name. |
-| `2` | The command line or configuration is wrong, offline mode is in effect, or the client's credentials are missing, cannot be read or were refused. |
+| `2` | The command line or configuration is wrong, offline mode is in effect, or the SSH identity is missing, cannot sign or was refused. |
 | `3` | The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown. |
 
 ### Examples
@@ -475,11 +516,11 @@ Check the configuration: each file, environment variable and flag on its own, th
 |---|---|---|---|
 | `--mode` | one of `client`, `server` | Whose configuration: the command-line client's or the service's. Required. |  |
 | `--config`, `-c` | path | Read this file in place of the default locations. Also `KYNES_CONFIG`. | `KYNES_CONFIG` |
-| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also `KYNES_CREDENTIALS`. | `KYNES_CREDENTIALS` |
 | `--json` |  | Print the result as one JSON object. |  |
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
 | `--service-url` | url | The URL of the Kynes service for agent requests, operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--ssh-identity` | string | The SSH key or user certificate that signs the calls of the agent commands. | `KYNES_SSH_IDENTITY` |
 | `--cookie-key-command` | string | A command whose standard output, trimmed, is the secret. | `KYNES_COOKIE_KEY_COMMAND` |
 | `--cookie-key-file` | path | A file whose contents, less a trailing newline, are the secret. | `KYNES_COOKIE_KEY_FILE` |
 | `--cookie-key-timeout` | string | How long `command` may run. | `KYNES_COOKIE_KEY_TIMEOUT` |
@@ -547,11 +588,11 @@ Print the merged configuration and where each value came from. Never prints a se
 |---|---|---|---|
 | `--mode` | one of `client`, `server` | Whose configuration: the command-line client's or the service's. Required. |  |
 | `--config`, `-c` | path | Read this file in place of the default locations. Also `KYNES_CONFIG`. | `KYNES_CONFIG` |
-| `--credentials` | path | Read this file of the client's credentials in place of the default locations. Also `KYNES_CREDENTIALS`. | `KYNES_CREDENTIALS` |
 | `--json` |  | Print the result as one JSON object. |  |
 | `--offline` |  | Make no network call: use only pinned keys, and do not check revocation. | `KYNES_OFFLINE` |
 | `--no-offline` |  | Sets `offline` to false. | `KYNES_OFFLINE` |
 | `--service-url` | url | The URL of the Kynes service for agent requests, operators' public keys and the revoked list. | `KYNES_SERVICE_URL` |
+| `--ssh-identity` | string | The SSH key or user certificate that signs the calls of the agent commands. | `KYNES_SSH_IDENTITY` |
 | `--cookie-key-command` | string | A command whose standard output, trimmed, is the secret. | `KYNES_COOKIE_KEY_COMMAND` |
 | `--cookie-key-file` | path | A file whose contents, less a trailing newline, are the secret. | `KYNES_COOKIE_KEY_FILE` |
 | `--cookie-key-timeout` | string | How long `command` may run. | `KYNES_COOKIE_KEY_TIMEOUT` |
