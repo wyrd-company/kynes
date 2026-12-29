@@ -1,7 +1,8 @@
-//! SQLite storage for operators, tokens, requests, templates, vouchers and grant names: one file, `kynes.db`, in the state directory.
+//! SQLite storage for operators, tokens, requests, templates, vouchers, trusted clients and grant names: one file, `kynes.db`, in the state directory.
 //!
 //! The schema is created when the file is new, and a database an earlier release wrote is upgraded in place. Times are Unix seconds. Every call runs on a blocking thread, one at a time.
 
+pub mod clients;
 pub mod templates;
 pub mod vouchers;
 
@@ -25,9 +26,9 @@ const LOCK_FILE_NAME: &str = "kynes.lock";
 pub const DEFAULT_GRANT_NAMES: [&str; 2] = ["merge", "release"];
 
 /// The schema this version writes, kept in SQLite's `user_version`.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
-/// Requests of every kind. `client`, `pickup_hash` and `submission_hash` are null for a request stored before clients had credentials.
+/// Requests of every kind. `client`, `pickup_hash` and `submission_hash` are null for a request stored before clients were authenticated.
 const REQUESTS_SCHEMA: &str = "
 CREATE TABLE requests (
     id TEXT PRIMARY KEY,
@@ -192,7 +193,7 @@ pub struct RequestRecord {
     pub id: String,
     pub kind: RequestKind,
     pub status: RequestStatus,
-    /// The name of the client it came from, or `None` when it was stored before clients had credentials.
+    /// The name of the client it came from, or `None` when it was stored before clients were authenticated.
     pub client: Option<String>,
     /// What was submitted, without its kind and its pickup hash, as JSON.
     pub request: String,
@@ -788,12 +789,15 @@ fn prepare(connection: &mut Connection) -> Result<(), String> {
             transaction.execute_batch(REQUESTS_SCHEMA).map_err(|error| error.to_string())?;
             transaction.execute_batch(MOVE_TOKEN_REQUESTS).map_err(|error| error.to_string())?;
         }
-        3 | SCHEMA_VERSION => {}
+        3 | 4 | SCHEMA_VERSION => {}
         other => return Err(format!("{FILE_NAME} has schema version {other}, which this version of Kynes does not read")),
     }
     if version < 4 {
         transaction.execute_batch(templates::SCHEMA).map_err(|error| error.to_string())?;
         transaction.execute_batch(vouchers::SCHEMA).map_err(|error| error.to_string())?;
+    }
+    if version < 5 {
+        transaction.execute_batch(clients::SCHEMA).map_err(|error| error.to_string())?;
     }
     // A token may have been signed for each of these, and it was neither stored nor delivered. Opening one again could sign a second.
     transaction.execute("UPDATE requests SET status = 'interrupted' WHERE status = 'issuing'", []).map_err(|error| error.to_string())?;
@@ -1025,12 +1029,68 @@ mod tests {
             (version, rows.collect::<rusqlite::Result<Vec<(String, String)>>>().unwrap())
         };
         let version_1 = format!("{SCHEMA} PRAGMA user_version = 1;");
-        let earlier =
-            [&version_1, include_str!("../../tests/fixtures/kynes-0.1.4.sql"), include_str!("../../tests/fixtures/kynes-schema-3.sql")];
+        let earlier = [
+            &version_1,
+            include_str!("../../tests/fixtures/kynes-0.1.4.sql"),
+            include_str!("../../tests/fixtures/kynes-schema-3.sql"),
+            include_str!("../../tests/fixtures/kynes-0.2.0.sql"),
+        ];
         for before in earlier {
             assert_eq!(schema(Some(before)), schema(None));
         }
         assert_eq!(schema(None).0, SCHEMA_VERSION);
+    }
+
+    /// Every row of the database, by table.
+    fn rows(path: &Path) -> std::collections::BTreeMap<String, Vec<String>> {
+        let connection = Connection::open(path).unwrap();
+        let mut tables = connection.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").unwrap();
+        let tables: Vec<String> = tables.query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        let of = |table: &String| {
+            let mut statement = connection.prepare(&format!("SELECT * FROM {table} ORDER BY rowid")).unwrap();
+            let columns = statement.column_count();
+            let row =
+                |row: &Row<'_>| (0..columns).map(|at| row.get(at).map(|value: rusqlite::types::Value| format!("{value:?}"))).collect();
+            statement.query_map([], row).unwrap().collect::<Result<Vec<String>, _>>().unwrap()
+        };
+        tables.iter().map(|table| (table.clone(), of(table))).collect()
+    }
+
+    #[test]
+    fn a_database_of_0_2_0_keeps_every_row_and_gains_two_empty_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        Connection::open(&path).unwrap().execute_batch(include_str!("../../tests/fixtures/kynes-0.2.0.sql")).unwrap();
+        let before = rows(&path);
+        for table in ["operators", "tokens", "requests", "templates", "template_revisions", "vouchers", "grant_names"] {
+            assert!(!before[table].is_empty(), "the fixture has no {table}");
+        }
+        for _ in 0..2 {
+            drop(Store::open(dir.path()).unwrap());
+            let mut after = rows(&path);
+            assert_eq!([after.remove("client_cas"), after.remove("client_keys")], [Some(Vec::new()), Some(Vec::new())]);
+            assert_eq!(after, before);
+        }
+    }
+
+    #[test]
+    fn a_failed_upgrade_leaves_the_database_as_0_2_0_reads_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch(include_str!("../../tests/fixtures/kynes-0.2.0.sql")).unwrap();
+        // The second of the two tables cannot be created, so the first has to go again.
+        connection
+            .execute_batch("CREATE TABLE client_keys (x INTEGER); UPDATE requests SET status = 'issuing' WHERE status = 'pending';")
+            .unwrap();
+        let before = rows(&path);
+        let error = Store::open(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("client_keys"), "{error}");
+        assert_eq!(rows(&path), before);
+        assert_eq!(connection.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 4);
+
+        connection.execute_batch("DROP TABLE client_keys").unwrap();
+        drop(Store::open(dir.path()).unwrap());
     }
 
     #[tokio::test]
