@@ -120,6 +120,11 @@ impl Service {
         Service { clients: Clients::new(Authorities::for_tests()), ..self }
     }
 
+    /// The same service with room for only `most` proofs of enrolling keys, so that a test can fill it. `kynes serve` has the room that the HTTP specification says.
+    pub fn with_enrolling_room(self, most: usize) -> Service {
+        Service { clients: self.clients.with_enrolling_room(most), ..self }
+    }
+
     /// The same service on another clock.
     pub fn with_clock(self, clock: Clock) -> Service {
         Service { clock, ..self }

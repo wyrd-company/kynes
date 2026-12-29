@@ -109,6 +109,11 @@ impl Clients {
         }
     }
 
+    /// The same with room for only `most` proofs of enrolling keys, so that a test can fill it.
+    pub fn with_enrolling_room(self, most: usize) -> Clients {
+        Clients { enrolling: Replays::new(most, MOST_ENROLLING_PER_KEY), ..self }
+    }
+
     pub fn authorities(&self) -> &Authorities {
         &self.authorities
     }
@@ -165,6 +170,7 @@ impl Clients {
             };
         };
         let authority = fingerprint(certificate.signature_key());
+        let mut refreshed = Ok(());
         for again in [false, true] {
             let now = service.now().unix_timestamp();
             let principal = check_certificate(certificate, now).map_err(|_| refused())?.to_owned();
@@ -181,9 +187,11 @@ impl Clients {
             }
             if !again {
                 // Everything else about the certificate is good, so its authority may have a new key.
-                self.authorities.refresh_for(service, &principal).await?;
+                refreshed = self.authorities.refresh_for(service, &principal).await;
             }
         }
+        // A new key that could not be stored may be the one that is missing, so this is no refusal.
+        refreshed?;
         Err(refused())
     }
 
