@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Client
 description: >-
-  A place where agents run, such as one workspace, that the service accepts requests from. It has a name and a secret, which the agents there share, so it shows where a request came from and not which thread sent it.
+  A place where agents run, such as one workspace, that the service accepts requests from. An agent signs with an SSH key. The client name is the label an operator approved for that key or the single principal of a trusted OpenSSH user certificate. The agents there can share the key, so the name identifies the place without distinguishing threads.
