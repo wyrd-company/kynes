@@ -43,8 +43,8 @@ type Outcome = watch::Receiver<Option<Refreshed>>;
 struct State {
     /// The fetch that is under way for each authority, by its id.
     under_way: HashMap<String, Outcome>,
-    /// When the last automatic fetch of each authority began, by its id.
-    tried: HashMap<String, i64>,
+    /// When the last automatic fetch of each authority began, by its id, and what the last fetch since then came to.
+    tried: HashMap<String, (i64, Outcome)>,
 }
 
 /// Fetches the public keys of the authorities that have a URL.
@@ -100,21 +100,23 @@ impl Authorities {
         PublicKeyLine::parse(&text).map_err(str::to_owned)
     }
 
-    /// Fetches the key of the authority `id` again, or joins the fetch that is under way. An automatic one is not begun, and `None` returned, within a minute of the last.
-    fn begin(&self, service: &Arc<Service>, id: &str, url: Url, automatic: bool) -> Option<Outcome> {
+    /// Fetches the key of the authority `id` again, or joins the fetch that is under way. An automatic one is not begun within a minute of the last, whose outcome stands until then.
+    fn begin(&self, service: &Arc<Service>, id: &str, url: Url, automatic: bool) -> Outcome {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(outcome) = state.under_way.get(id) {
-            return Some(outcome.clone());
-        }
-        if automatic {
-            let now = service.now().unix_timestamp();
-            state.tried.retain(|_, at| (*at..*at + INTERVAL).contains(&now));
-            if state.tried.contains_key(id) {
-                return None;
-            }
-            state.tried.insert(id.to_owned(), now);
+            return outcome.clone();
         }
         let (sender, outcome) = watch::channel(None);
+        let now = service.now().unix_timestamp();
+        state.tried.retain(|_, (at, _)| (*at..*at + INTERVAL).contains(&now));
+        if let Some((_, last)) = state.tried.get_mut(id) {
+            if automatic {
+                return last.clone();
+            }
+            *last = outcome.clone();
+        } else if automatic {
+            state.tried.insert(id.to_owned(), (now, outcome.clone()));
+        }
         state.under_way.insert(id.to_owned(), outcome.clone());
         drop(state);
         let ending = Ending { service: service.clone(), id: id.to_owned() };
@@ -132,27 +134,27 @@ impl Authorities {
             drop(ending);
             sender.send_replace(Some(refreshed));
         });
-        Some(outcome)
+        outcome
     }
 
     /// Fetches the key of the authority `id` at an operator's request.
     pub async fn refresh(&self, service: &Arc<Service>, id: &str, url: Url) -> Refreshed {
-        match self.begin(service, id, url, false) {
-            Some(outcome) => result(outcome).await,
-            None => Refreshed::Failed("it was not begun".to_owned()),
-        }
+        result(self.begin(service, id, url, false)).await
     }
 
-    /// Fetches the key of every authority with a URL that may certify `principal`, all at once, and returns when each has ended or the time for them is over.
+    /// Fetches the key of every authority with a URL that may certify `principal`, all at once, and returns when each has ended or the time for them is over. An error says that a key could not be stored, so an authority may have one that is not known here.
     pub async fn refresh_for(&self, service: &Arc<Service>, principal: &str) -> Result<(), StoreError> {
         let eligible = service.store().client_cas().await?.into_iter().filter(|ca| ca.allows(principal));
         let begun: Vec<Outcome> =
-            eligible.filter_map(|ca| self.begin(service, &ca.id, Url::parse(ca.url.as_deref()?).ok()?, true)).collect();
+            eligible.filter_map(|ca| Some(self.begin(service, &ca.id, Url::parse(ca.url.as_deref()?).ok()?, true))).collect();
         let until = Instant::now() + TIMEOUT;
+        let mut stored = Ok(());
         for outcome in begun {
-            let _ = timeout_at(until, result(outcome)).await;
+            if let Ok(Refreshed::Storage(reason)) = timeout_at(until, result(outcome)).await {
+                stored = Err(StoreError(reason));
+            }
         }
-        Ok(())
+        stored
     }
 }
 
@@ -173,7 +175,14 @@ impl Drop for Ending {
 async fn refresh(service: &Service, id: &str, url: &Url) -> Refreshed {
     let key = match service.clients().authorities().fetch(url).await {
         Ok(key) => key,
-        Err(reason) => return Refreshed::Failed(reason),
+        // The authority may have been removed during the fetch, and then there is nothing left to report about its URL.
+        Err(reason) => {
+            return match service.store().client_ca(id).await {
+                Ok(Some(_)) => Refreshed::Failed(reason),
+                Ok(None) => Refreshed::NotFound,
+                Err(error) => Refreshed::Storage(error.0),
+            };
+        }
     };
     match service.store().refresh_client_ca(id, &key.text, &key.fingerprint, service.now().unix_timestamp()).await {
         Ok(RefreshOutcome::Refreshed(record)) => Refreshed::Done(record),

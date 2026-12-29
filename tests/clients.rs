@@ -334,8 +334,9 @@ async fn keys_and_certificates_of_every_kind_that_openssh_makes_are_accepted() {
 async fn a_certificate_counts_only_when_everything_in_it_does() {
     let harness = Harness::new();
     let alice = harness.sign_in("alice").await;
+    // It may name anyone, so that nothing but the certificate itself is why one is refused.
     let ca = private_key(CA);
-    harness.trust(&alice, &ca, Some(json!(["tools", "build_box"]))).await;
+    harness.trust(&alice, &ca, None).await;
     let now = harness.unix();
     let with = |claims: Claims| Identity::certified(STRANGER, &ca, &claims);
     let long: &'static str = Box::leak("a".repeat(64).into_boxed_str());
@@ -360,7 +361,6 @@ async fn a_certificate_counts_only_when_everything_in_it_does() {
         ("for some", Claims { principals: vec!["tool*"], ..Claims::default() }),
         ("in upper case", Claims { principals: vec!["Tools"], ..Claims::default() }),
         ("too long", Claims { principals: vec![long], ..Claims::default() }),
-        ("for another name", Claims { principals: vec!["other"], ..Claims::default() }),
     ];
     for (what, claims) in bad {
         assert_eq!(outcome(&harness.templates_as(&with(claims)).await), UNAUTHORIZED, "a certificate {what}");
@@ -375,6 +375,20 @@ async fn a_certificate_counts_only_when_everything_in_it_does() {
     let forged = kynes::agent_auth::ClientKey::from_blob(&forged).expect("it is written as a certificate is");
     let forged = Identity { private: private_key(STRANGER), key: forged };
     assert_eq!(outcome(&harness.templates_as(&forged).await), UNAUTHORIZED, "with a changed principal");
+}
+
+#[tokio::test]
+async fn a_ca_with_an_allowlist_names_only_the_clients_in_it() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    let ca = private_key(CA);
+    harness.trust(&alice, &ca, Some(json!(["tools", "build_box"]))).await;
+    for (principal, expected) in
+        [("tools", OK), ("build_box", OK), ("other", UNAUTHORIZED), ("tool", UNAUTHORIZED), ("tools2", UNAUTHORIZED)]
+    {
+        let signer = Identity::certified(STRANGER, &ca, &Claims { principals: vec![principal], ..Claims::default() });
+        assert_eq!(outcome(&harness.templates_as(&signer).await), expected, "{principal}");
+    }
 }
 
 #[tokio::test]
@@ -596,6 +610,50 @@ async fn proofs_of_enrolling_keys_take_no_room_from_other_keys_or_from_clients()
     assert_eq!(outcome(&harness.templates_as(&noisy).await), OK, "it has room for its other calls");
     harness.advance(time::Duration::seconds(61));
     assert_eq!(outcome(&harness.enrollment(&noisy).await), OK);
+}
+
+#[tokio::test]
+async fn trusted_clients_go_on_when_enrolling_keys_have_filled_all_of_their_room() {
+    const ROOM: u8 = 4;
+    let harness =
+        Harness::with_service(PUBLIC_URL, tempfile::tempdir().unwrap(), Arc::new(kynes::server::custody::Memory::new()), |service| {
+            service.with_enrolling_room(ROOM.into())
+        });
+    let alice = harness.operator_with_keypair("alice").await;
+    let ca = private_key(CA);
+    harness.trust(&alice, &ca, None).await;
+    // Many keys with one proof each, by either method. None is near the limit of one key.
+    let first = Identity::plain(STRANGER);
+    let headers = harness.proof(&first, &Method::GET, ENROLL, b"");
+    let send = || harness.send(request(&Method::GET, ENROLL, &headers, ""), None);
+    let absent = (StatusCode::NOT_FOUND, "not-found");
+    assert_eq!(outcome(&send().await), absent);
+    for seed in 1..ROOM {
+        assert_eq!(harness.enroll(&Identity::plain(STRANGER + seed), json!({})).await.status, StatusCode::CREATED);
+    }
+    let full = (StatusCode::SERVICE_UNAVAILABLE, "replay-cache-full");
+    let late = Identity::plain(STRANGER + ROOM);
+    let enrolled = harness.keys(&alice).await;
+    // Also for a trusted client that looks at its own enrollment, which gets no room elsewhere.
+    for signer in [&late, &WORKSPACE.identity()] {
+        assert_eq!(outcome(&harness.enroll(signer, json!({})).await), full);
+        assert_eq!(outcome(&harness.enrollment(signer).await), full);
+    }
+    assert_eq!(harness.keys(&alice).await, enrolled, "nothing was stored");
+    assert_eq!(outcome(&send().await), UNAUTHORIZED, "one that was used is known still");
+
+    for signer in [&WORKSPACE.identity(), &Identity::certified(STRANGER, &ca, &Claims::default())] {
+        assert_eq!(outcome(&harness.templates_as(signer).await), OK);
+        let pickup = Pickup::new();
+        let body = pickup.submission(&proposed());
+        assert_eq!(harness.signed_call(Method::POST, REQUESTS, Some(signer), Some(body)).await.status, StatusCode::CREATED);
+        assert_eq!(harness.approve(&pickup, &alice, &proposed()).await.status, StatusCode::CREATED);
+        let body = json!({ "pickup-secret": pickup.secret });
+        let collected = harness.signed_call(Method::POST, &pickup.uri(), Some(signer), Some(body)).await;
+        assert_eq!(collected.body["status"], "approved", "{}", collected.text);
+    }
+    harness.advance(time::Duration::seconds(61));
+    assert_eq!(harness.enroll(&late, json!({})).await.status, StatusCode::CREATED);
 }
 
 // Trust that ends while a pickup waits.
@@ -980,6 +1038,51 @@ async fn a_new_ca_key_is_fetched_when_a_certificate_needs_it_and_the_old_one_end
     let answers = tokio::join!(harness.templates_as(&renewed), harness.templates_as(&renewed), harness.templates_as(&renewed));
     assert_eq!([outcome(&answers.0), outcome(&answers.1), outcome(&answers.2)], [OK, OK, OK]);
     assert_eq!((hits(&publisher) - before, hits(&unrelated)), (1, 0), "another CA may not name `tools`");
+}
+
+#[tokio::test]
+async fn a_new_ca_key_that_cannot_be_stored_is_no_refusal_until_it_is() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    let (old, new) = (private_key(CA), private_key(CA + 1));
+    let publisher = Publisher::of(&old);
+    let added = harness.post("/api/client-cas", &alice, json!({ "label": "Tools", "url": publisher.url })).await;
+    let refresh = format!("/api/client-cas/{}/refresh", added.body["id"].as_str().unwrap());
+    publisher.publish(key_page(&new));
+    let connection = rusqlite::Connection::open(harness.state_dir.path().join(FILE_NAME)).unwrap();
+    connection.execute_batch("CREATE TRIGGER fail BEFORE UPDATE ON client_cas BEGIN SELECT RAISE(ABORT, 'disk full'); END;").unwrap();
+    let signed_by = |ca: &PrivateKey| Identity::certified(STRANGER, ca, &Claims::default());
+    let failed = (StatusCode::SERVICE_UNAVAILABLE, "storage-unavailable");
+    // Also when it is tried again within the minute that no other fetch begins in, as the command line does after a 503.
+    for _ in 0..2 {
+        assert_eq!(outcome(&harness.templates_as(&signed_by(&new)).await), failed);
+    }
+    assert_eq!(publisher.hits(), 2, "the first fetch and one more");
+    assert_eq!(outcome(&harness.templates_as(&signed_by(&old)).await), OK, "a known signer needs no write");
+    assert_eq!(outcome(&harness.post(&refresh, &alice, json!({})).await), failed);
+
+    connection.execute_batch("DROP TRIGGER fail").unwrap();
+    assert_eq!(harness.post(&refresh, &alice, json!({})).await.status, StatusCode::OK);
+    assert_eq!(outcome(&harness.templates_as(&signed_by(&new)).await), OK);
+    assert_eq!(outcome(&harness.templates_as(&signed_by(&old)).await), UNAUTHORIZED, "once it is stored, an unknown signer is refused");
+}
+
+#[tokio::test]
+async fn a_failed_refresh_of_a_ca_that_is_removed_meanwhile_finds_none() {
+    let harness = Harness::new();
+    let alice = harness.sign_in("alice").await;
+    let publisher = Publisher::of(&private_key(CA));
+    let added = harness.post("/api/client-cas", &alice, json!({ "label": "Tools", "url": publisher.url })).await;
+    let id = added.body["id"].as_str().unwrap();
+    publisher.publish(Page::Late("no key".to_owned(), Duration::from_millis(500)));
+    let remove = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(harness.remove_ca(&alice, id).await.status, StatusCode::NO_CONTENT);
+    };
+    let uri = format!("/api/client-cas/{id}/refresh");
+    let (refreshed, ()) = tokio::join!(harness.post(&uri, &alice, json!({})), remove);
+    assert_eq!(outcome(&refreshed), (StatusCode::NOT_FOUND, "not-found"));
+    assert_eq!(publisher.hits(), 2, "the removal came during the fetch");
 }
 
 #[tokio::test]

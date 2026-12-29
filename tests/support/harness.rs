@@ -98,6 +98,16 @@ impl Harness {
 
     /// The same, published at `public_url`.
     pub fn at(public_url: &str, state_dir: TempDir, signer: Arc<dyn Custody>) -> Harness {
+        Harness::with_service(public_url, state_dir, signer, |service| service)
+    }
+
+    /// The same, with what `change` makes of the service.
+    pub fn with_service(
+        public_url: &str,
+        state_dir: TempDir,
+        signer: Arc<dyn Custody>,
+        change: impl FnOnce(Service) -> Service,
+    ) -> Harness {
         let store = Store::open(state_dir.path()).unwrap();
         for client in [WORKSPACE, OTHER] {
             approve_in(store.path(), &client.identity(), client.name);
@@ -106,7 +116,7 @@ impl Harness {
         let clock = Arc::new(Mutex::new(datetime!(2026-12-16 08:00 UTC)));
         let read = clock.clone();
         let service = Service::new(store, signer, sessions).with_loopback_client_cas().with_clock(Arc::new(move || *read.lock().unwrap()));
-        let service = Arc::new(service);
+        let service = Arc::new(change(service));
         let custody = Arc::new(Memory::new());
         Harness { router: router(service.clone()), service, custody, clock, openapi: OpenApi::load(), state_dir }
     }
