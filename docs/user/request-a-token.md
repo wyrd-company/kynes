@@ -101,7 +101,7 @@ kynes request --label 'Review the release' --as t3-thread:<thread-id> --grant me
 | `5` | The request is not decided yet, or `--timeout` ended the command first. | Run `kynes collect` again. |
 | `1` | There is no token to collect: the service refused the request or does not hold it, an operator denied it, the service stopped while it was signing, or the token has expired or been revoked. Standard error says which. | Submit a new request if you still need the token. When the message says that the service does not hold the request, check the service first. |
 | `3` | The service did not answer. `kynes request`, and `kynes collect` with `--wait`, try again for five minutes before they give up. | Run `kynes collect` later. The request is not lost, and it is never submitted twice. |
-| `2` | The command line or the configuration is wrong, the request was not submitted from here, or the SSH identity is missing or was refused. | Correct what the message names, then run `kynes collect`. |
+| `2` | The command line or the configuration is wrong, the request was not submitted from here, or the SSH identity is missing or was refused. | Correct what the message names (or restore client trust if the key or certificate was refused), then run `kynes collect`. |
 
 `kynes request` prints the request's id before it sends anything. When it is stopped at any point after that, `kynes collect` with that id sends the request if it had not arrived, and goes on.
 
@@ -113,7 +113,7 @@ What a request needs is kept in `$XDG_STATE_HOME/kynes/requests/<id>`, or under 
 
 ![The Requests view listing a pending agent-submitted token request with its subject, the client it came from, proposed grants, directive, submission time and Review action.](assets/requests-pending.png)
 
-2. Open a pending request to inspect its label, subject, operator choice, grants, directives and expiry. The request names the client it came from, such as a workspace. Every agent there shares that client's secret and can name any subject with `--as`, so the client's name does not show which thread sent the request. Agent-submitted text is untrusted: characters that would otherwise be invisible appear as Unicode marks. Confirm the subject and requested authority with the intended recipient over a trusted channel before signing.
+2. Open a pending request to inspect its label, subject, operator choice, grants, directives and expiry. The request names the client it came from, such as a workspace. Every agent there can share that client's SSH identity and can name any subject with `--as`, so the client's name does not show which thread sent the request. Agent-submitted text is untrusted: characters that would otherwise be invisible appear as Unicode marks. Confirm the subject and requested authority with the intended recipient over a trusted channel before signing.
 3. Edit any field to narrow or adjust what you are willing to grant, then click **Preview** to review the subject, grants, directives and time to live that Kynes will write into the token. Kynes sets the `issued` timestamp when you sign, and counts a time to live given as a duration from there, so for those the preview shows an example. To keep what the request asks for, click **Save as template**: the request stays as it is.
 
 ![The Review token request view prefilled from an agent proposal, showing the client it came from, the editable fields, Deny request button, Datalog preview and Approve and sign token button.](assets/request-review.png)

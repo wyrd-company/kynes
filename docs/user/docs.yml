@@ -36,7 +36,7 @@ products:
     category: Agent Tooling
     highlights:
       - Sign a token for one T3 Code thread, Dagu workflow or run, with grants, directives and a time to live.
-      - Submit token, voucher and template requests from the command line for an operator to review in the web interface.
+      - Authenticate agent requests with SSH keys or user certificates, and submit token, voucher and template requests from the command line for review.
       - Reuse terms with personal or team templates, and approve tokens in advance with a voucher whose uses you can track and stop.
       - Verify a token with the operator's public key and read who granted what to whom. A bundled skill guides agents.
       - Delegate by keeping a subset of the grants you may pass on; a delegation never adds to what it received.

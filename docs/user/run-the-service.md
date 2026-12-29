@@ -109,16 +109,16 @@ Then open the public URL in a browser and sign in, as [Create and revoke a token
 
 ## Let agents submit requests
 
-The service accepts requests only from clients that an operator trusts. A client is a place where agents run, such as one workspace. The command line there signs each request with an SSH key, which never leaves that machine or its SSH agent, and the web interface shows the client's name on the request. Until an operator trusts a client, the service accepts no request, and agents can still verify and delegate tokens.
+The service accepts requests only from clients that an operator trusts. A client is a place where agents run, such as one workspace or build host. The command line there signs each HTTPS call under `/api/agent/` with an SSH key or OpenSSH user certificate whose private key never leaves that machine or its SSH agent, and the web interface shows the client's name on every request. Until an operator trusts a client, the service accepts no agent request, while agents can still verify and delegate tokens through the public endpoints.
 
-Any signed-in operator manages this trust while the service runs. There are two ways:
+Any signed-in operator manages client trust in the **Clients** tab of the web interface, without needing an operator keypair and without restarting the service. There are two ways:
 
-- **Trust a certificate authority.** Agents sign with OpenSSH user certificates from an SSH CA, such as OpenBao's SSH secrets engine. The certificate names the client with its one principal, which is lower-case letters, digits, underscores and hyphens. Give the CA's public key, or an HTTPS URL that serves it, such as `https://openbao.example.com:8200/v1/ssh/public_key`. The service reads the URL again when it needs to, so whoever publishes there can replace the key. Its HTTPS certificate must be one that the service's system trusts: `vault.ca-file` does not count here. You can limit which principals the CA may name.
-- **Approve one key.** Someone runs `kynes enroll` on the client's machine, as [Install Kynes](install.md#let-its-agents-submit-requests) describes. Compare the fingerprint that it prints with the one you see, over another channel than the request itself, and approve the key with the client's name.
+- **Trust a certificate authority.** Agents sign with OpenSSH user certificates (certificate type 1) issued by an SSH CA, such as [OpenBao's SSH secrets engine](keep-keys-in-openbao.md#set-up-an-ssh-certificate-authority). Each certificate must be within its validity window, carry no critical options (noncritical extensions are ignored), and hold **exactly one** principal matching `^[a-z0-9][a-z0-9_-]{0,62}$`, which becomes the client name shown on requests. In **Clients**, add either the CA's pasted OpenSSH public key or an HTTPS URL that serves one public key line (such as `https://openbao.example.com:8200/v1/ssh/public_key`), and optionally restrict which principals the CA may name. Kynes caches the key locally so ordinary requests make no network call, refreshes URL entries automatically (at most once per minute per CA) when an otherwise valid certificate is signed by an unknown key, and provides a manual **Refresh** action. Trusting a URL lets whoever publishes at that URL replace the CA key. Kynes verifies the URL's HTTPS certificate against the service host's system trust roots (`vault.ca-file` applies only to OpenBao key custody and secrets) and sends no credentials, cookies, proxies or redirects.
+- **Approve an individual key.** Someone configures a plain SSH key and runs `kynes enroll` on the client host, as [Install Kynes](install.md#let-its-agents-submit-requests) describes. In **Clients**, under **Individual keys → Pending**, compare the full SHA-256 fingerprint with the one the enrolling host printed, over a separate trusted channel, then approve it with a valid client name (confirming or replacing any proposed label, which is unverified) or reject it to clear the pending entry. A rejected key can enroll again.
 
-Removing a CA or revoking a key takes effect at once, also for an agent that is waiting for a decision. Requests and tokens from before stay as they are. A revoked key can never be approved again.
+Removing a CA or revoking an approved key takes effect immediately, including for an agent waiting on `kynes collect --wait` or `kynes request --wait`, which immediately receives `401` without a result. Past requests and issued tokens stay intact. Revocation is permanent: a revoked key's fingerprint can never enroll or authenticate again, even with a certificate signed by a trusted CA.
 
-The clocks of the service and its clients have to agree to within a minute.
+The clocks of the service and its clients must agree within 60 seconds, and any reverse proxy in front of the service must preserve the signed request path (apart from stripping a path prefix configured on `public-url`), query string, and raw request body bytes.
 
 ## Upgrade
 
@@ -141,9 +141,9 @@ Make the decision to keep the upgrade before you resume issuing tokens. If you a
 
 ### Upgrade the service
 
-Upgrade the service before any agent's CLI. The 0.2.0 `kynes request` command fails against the upgraded service, and the upgraded command fails against a 0.2.0 service. If a command fails during the upgrade or rollback, fix the error before continuing.
+Upgrade the service before any agent's CLI. The `0.2.0` `kynes request` command fails against the `0.3.0` service (which removes HTTP Basic authentication on `/api/agent/*`), and the `0.3.0` command fails against a `0.2.0` service. **On every machine, upgrade the `kynes` CLI to `0.3.0` before adding `ssh-identity` to `client.yml`**: a `0.2.0` CLI refuses a `client.yml` containing `ssh-identity`, even for `kynes verify`. Installed `0.2.0` copies of `kynes verify` and `kynes attenuate` keep working against the `0.3.0` service as long as their `client.yml` does not contain `ssh-identity`. If a command fails during the upgrade or rollback, fix the error before continuing.
 
-1. **Prepare an SSH identity for each requesting workspace.** The upgraded service refuses the names and secrets that clients had before. Decide for each workspace whether it signs with [a certificate from a CA or a key of its own](#let-agents-submit-requests). Keep the existing cookie key and OIDC client secret. Keep the running service's `server.yml` in place until it is stopped.
+1. **Prepare an SSH identity for each requesting workspace.** Kynes `0.3.0` rejects `clients` in `server.yml` and removes HTTP Basic authentication on `/api/agent/*`. Decide for each workspace whether it signs with [a certificate from an SSH CA (such as OpenBao's SSH secrets engine) or an individual key enrolled with `kynes enroll`](#let-agents-submit-requests). Keep the existing cookie key and OIDC client secret, and keep the running `0.2.0` `server.yml` untouched until the container is stopped. Keep any `0.2.0` client secrets in OpenBao (`kynes/clients/*`) and workspace `credentials.yml` files until you decide not to roll back.
 2. **Stop and back up the old service.** Choose a maintenance window when agents can wait. While the service is stopped, online `kynes verify` exits `3` and tools that require token verification stop. In the directory containing `server.yml`, set the image tags, the container name and the state mount to match your installation. For a bind mount, set `state_mount` to the absolute host directory. Choose a backup directory that does not yet exist. Keep the old image available for rollback and reuse these variables for the commands below.
 
    ```sh
@@ -164,7 +164,7 @@ Upgrade the service before any agent's CLI. The 0.2.0 `kynes request` command fa
    ```
 
    Go on only after you see the last line. If the backup fails, fix the error and use a fresh backup directory on the next attempt. The backup directory is private. The copy preserves the configuration file's mode for when you restore it. Follow [Restrict an existing state directory](#restrict-an-existing-state-directory) before starting the new container.
-3. **Configure and start the upgraded service.** While the old service is still stopped, remove `clients` from `server.yml`. The upgraded service refuses that setting. If you use a reverse proxy, give it a request timeout of at least 40 seconds so agents can wait for decisions. Reuse the existing port, secrets mount, and any other Docker options for your installation:
+3. **Configure and start the upgraded service.** While the old service is still stopped, remove `clients` from `server.yml`. The `0.3.0` service refuses `clients` as an unknown setting. If you use a reverse proxy, give it a request timeout of at least 40 seconds and preserve the signed request path (apart from any stripped `public-url` prefix), query string and raw body. Reuse the existing port, secrets mount, and any other Docker options for your installation:
 
    ```sh
    docker rm "$container" &&
@@ -176,21 +176,21 @@ Upgrade the service before any agent's CLI. The 0.2.0 `kynes request` command fa
      "$new_image"
    ```
 
-   Check [that it runs](#check-that-it-runs). Startup upgrades the database in place. Operators' keys remain in OpenBao, and the tokens, requests and grant names remain in the database. A request being signed at shutdown becomes **Interrupted**, and the agent submits a new one. A current CLI waiting for a decision continues when the service comes back within five minutes. Save any draft text you need outside Kynes, then reload all open Kynes tabs before continuing.
-4. **Upgrade and configure the requesting workspaces.** Once the upgraded service is healthy, trust their CA. Then upgrade their CLI, [set their SSH identity and enroll the keys that have no CA](install.md#let-its-agents-submit-requests), and re-export the bundled skill if agents keep a copy. For Homebrew and Claude Code:
+   Check [that it runs](#check-that-it-runs). Startup upgrades the SQLite database schema in place (version 4 to version 5), creating empty client-trust tables while preserving operators, tokens, requests and their recorded client names, grant names, templates, revisions and vouchers. Shared client secrets are not converted automatically. A request being signed at shutdown becomes **Interrupted**, and the agent submits a new one. Save any draft text you need outside Kynes, then reload all open Kynes tabs before continuing.
+4. **Trust clients, then upgrade and configure requesting workspaces.** Once the upgraded service is healthy, sign in to the web interface, open **Clients**, and register your trusted SSH CA(s). Next, on each requesting workspace, upgrade the `kynes` CLI to `0.3.0` and re-export the bundled skill *first*, before editing `client.yml`. For Homebrew and Claude Code:
 
    ```sh
    brew upgrade wyrd-company/tools/kynes &&
    kynes skill > ~/.claude/skills/kynes/SKILL.md
    ```
 
-   Request a token from a configured workspace and check that the request shows its client name.
+   Then [set `ssh-identity` in `~/.config/kynes/client.yml` and enroll any individual keys that have no CA](install.md#let-its-agents-submit-requests), approving them in **Clients**. Kynes `0.3.0` ignores `credentials.yml` and `KYNES_CREDENTIALS`; remove `credentials.yml` (and any old `kynes/clients/*` secrets and OpenBao policy rule) once you no longer need to roll back. Request a token from a configured workspace and check that the request shows its expected client name. An in-progress request submitted before the upgrade can still be collected with its original pickup secret once the workspace has a trusted SSH identity.
 
 ### Roll back the service
 
 Before you stop the upgraded service, [pause issuance and collect each operator's rollback record](#decide-when-to-roll-back).
 
-Choose a maintenance window when agents can wait. While the service is stopped, online `kynes verify` exits `3` and tools that require token verification stop. Use the same variables and installation options as above. The old image needs both the old configuration and the old database. Stop the upgraded service before restoring either file. Continue to the last command only when both restores succeed:
+Choose a maintenance window when agents can wait. While the service is stopped, online `kynes verify` exits `3` and tools that require token verification stop. Use the same variables and installation options as above. The `0.2.0` image needs both the backed-up `server.yml` (including its `clients` block) and the backed-up `kynes.db` (schema version 4). Trusted CAs and individual keys added in **Clients** during the trial disappear with the restored database. Stop the upgraded service before restoring either file. Continue to the last command only when both restores succeed:
 
 ```sh
 test -s "$backup_dir/server.yml" &&
@@ -212,4 +212,4 @@ docker run -d --name "$container" \
   "$old_image"
 ```
 
-Check [that it runs](#check-that-it-runs) and reload open Kynes tabs. Before returning the service to use, have every operator sign in and reapply their recorded revocations for tokens present in their restored **Tokens** list. Each operator can revoke only their own tokens. Consult the decision records before acting on restored pending requests. Agents must submit requests that disappeared again if they still need a token. [Restore the 0.2.0 CLI and bundled skill](install.md#restore-the-020-cli-and-skill) on workspaces that already upgraded.
+Check [that it runs](#check-that-it-runs) and reload open Kynes tabs. Before returning the service to use, have every operator sign in and reapply their recorded revocations for tokens present in their restored **Tokens** list. Each operator can revoke only their own tokens. Consult the decision records before acting on restored pending requests. Agents must submit requests that disappeared again if they still need a token. On workspaces that already upgraded, remove `ssh-identity` from `client.yml`, ensure `credentials.yml` is still in place, and [restore the 0.2.0 CLI and bundled skill](install.md#restore-the-020-cli-and-skill).
