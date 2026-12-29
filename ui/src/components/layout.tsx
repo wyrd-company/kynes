@@ -16,6 +16,7 @@ const NAV = [
   { to: "/tokens/new", label: "New token", exact: true },
   { to: "/vouchers", label: "Vouchers", exact: false },
   { to: "/templates", label: "Templates", exact: false },
+  { to: "/clients", label: "Clients", exact: false },
   { to: "/key", label: "Key", exact: true },
   { to: "/settings", label: "Settings", exact: true },
 ] as const;
