@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { type BrowserContext, expect, type Page, test } from "@playwright/test";
-import { enroll, fingerprintOf, newKey, publicKeyLine } from "./agent";
+import { enroll, fingerprintOf, newKey, publicKeyLine, submitRequest } from "./agent";
 import { checkView } from "./check";
 import { call, signedIn } from "./session";
 
@@ -308,4 +308,17 @@ test("a list that could not be loaded does not look empty", async () => {
   await page.unrouteAll();
   await page.getByRole("button", { name: "Try again" }).first().click();
   await expect(page.getByText("No CA is trusted.")).toBeVisible();
+});
+
+test("the navigation keeps to two rows on a phone while a request waits", async () => {
+  const submitted = await submitRequest(page.request, origin, { label: "Waits", subject: { kind: "other", id: "x" } });
+  expect(submitted.status()).toBe(201);
+  await page.reload();
+  const items = page.getByRole("navigation", { name: "Main" }).getByRole("listitem");
+  await expect(items.getByLabel(/waiting for you/)).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 664 });
+  const tops = await items.evaluateAll((all) => all.map((item) => (item as HTMLElement).offsetTop));
+  expect(new Set(tops).size).toBe(2);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await call(page, "POST", `/api/requests/${(await submitted.json()).id}/deny`);
 });
