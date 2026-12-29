@@ -663,6 +663,25 @@ fn http_api() -> String {
             other => other,
         };
         write!(page, "\n## {title}\n\n{}\n", prose(tag["description"].as_str().unwrap())).unwrap();
+        if name == "agent" {
+            let scheme = root["components"]["securitySchemes"]["client"]["description"].as_str().unwrap();
+            write!(
+                page,
+                "\nEvery call under `/api/agent/`, including retries and polls, sends one `Kynes-Timestamp`, one `Kynes-Nonce` and one \
+                 `Kynes-Signature` header.\n\n`Kynes-Signature`: {}\n\nSign these seven ASCII lines joined by a single LF (`\\n`) with no \
+                 trailing LF, where each digest is 64 lower-case hexadecimal SHA-256 digits:\n\n```text\n<HTTP method>\n<service origin>\n\
+                 <request target>\n<SHA-256 of body>\n<Kynes-Timestamp>\n<Kynes-Nonce>\n<SHA-256 of SSHSIG public key field contents>\n```\n\n\
+                 The service origin is the ASCII serialization of the service's configured `public-url` origin (scheme, host and non-default \
+                 port, with no trailing slash). The request target is the raw encoded path (including any `public-url` path prefix) and \
+                 literal `?query` when present. Accepted key types are `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, \
+                 `ecdsa-sha2-nistp521` and `ssh-rsa` (with `rsa-sha2-256` or `rsa-sha2-512` signatures), and their `-cert-v01@openssh.com` \
+                 OpenSSH user certificate forms. A plain key must be approved (except on `/api/agent/enroll`), and a user certificate must be \
+                 within its validity window, carry no critical options, hold exactly one principal matching `^[a-z0-9][a-z0-9_-]{{0,62}}$`, \
+                 and be signed by a trusted CA whose allowlist permits that principal.\n",
+                prose(scheme)
+            )
+            .unwrap();
+        }
         for (path, item) in root["paths"].as_object().unwrap() {
             for method in ["get", "put", "post", "delete", "patch"] {
                 let Some(operation) = item.get(method) else { continue };
