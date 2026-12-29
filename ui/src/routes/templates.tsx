@@ -93,7 +93,7 @@ function ListSkeleton() {
 
 const TITLES = { team: "Team templates", personal: "Your templates" } as const;
 const WHO_SEES = {
-  team: "Every operator can read, change and delete these, and every configured client can read them.",
+  team: "Every operator can read, change and delete these, and every authenticated client can read them.",
   personal: "Only you can see these.",
 } as const;
 const NONE = { team: "The team has no templates.", personal: "You have no templates of your own." } as const;

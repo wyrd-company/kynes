@@ -12,6 +12,11 @@
       "pattern": "^https?://[^\\s/?#]+([/?#]\\S*)?$",
       "examples": ["https://kynes.example.com"]
     },
+    "ssh-identity": {
+      "description": "The SSH key or user certificate that signs the calls of the agent commands. An identity that the agent on `SSH_AUTH_SOCK` holds is `comment:<comment>` or `fingerprint:SHA256:<digest>`, with `cert:` or `plain:` in front when it holds both a certificate and its plain key. An unencrypted OpenSSH private key file is `file:<path>`, and one with its certificate at `<path>-cert.pub` is `cert-file:<path>`. A relative path in a file is relative to that file's directory.",
+      "$ref": "#/$defs/ssh-identity",
+      "examples": ["comment:kynes-client", "cert:fingerprint:SHA256:Nh0Me49Zh9fDw/VYUfq43IJmI1T+XrjiYONPND8GzaM", "file:~/.ssh/kynes"]
+    },
     "offline": {
       "description": "Make no network call: use only pinned keys, and do not check revocation.",
       "type": "boolean",
@@ -27,6 +32,12 @@
         "pattern": "^ed25519/[0-9a-f]{64}$"
       },
       "default": {}
+    }
+  },
+  "$defs": {
+    "ssh-identity": {
+      "type": "string",
+      "pattern": "^(((cert:|plain:)?(comment:[\\s\\S]+|fingerprint:SHA256:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]))|(cert-)?file:[\\s\\S]+)$"
     }
   }
 }

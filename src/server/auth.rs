@@ -1,12 +1,14 @@
-//! Sign-in with OpenID Connect, sessions, and clients' credentials.
+//! Sign-in with OpenID Connect, sessions, and client trust.
 //!
 //! A session is a cookie that holds the operator's handle and its expiry, sealed with AES-256-GCM under a key derived from the configured cookie key, so the service keeps no session state. The cookie key is read each time it is needed, so a rotated key takes effect without a restart and signs every operator out.
 //!
-//! Signing in through the OpenID Connect provider is in [`sign_in`], and the credentials that agents call with are in [`clients`].
+//! Signing in through the OpenID Connect provider is in [`sign_in`], and the check of what signed an agent's call is in [`clients`].
 //!
 //! [`Sessions::start`] is the one way a session begins: the sign-in callback calls it once the provider has named the operator, and tests call it to act as a signed-in operator. The extractors [`Operator`] and [`Changing`] give a handler the signed-in operator's handle.
 
+pub mod authorities;
 pub mod clients;
+pub mod replay;
 pub mod sign_in;
 
 use std::fmt;
@@ -99,6 +101,11 @@ impl Sessions {
     /// The service's public base URL with no trailing slash, query, or fragment.
     pub fn public_url(&self) -> &str {
         &self.public_url
+    }
+
+    /// The path the service is published under, without a trailing slash: empty when it has none.
+    pub fn path(&self) -> &str {
+        &self.public_url[self.origin.len()..]
     }
 
     async fn sealing_key(&self) -> Result<LessSafeKey, SessionError> {

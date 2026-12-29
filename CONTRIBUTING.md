@@ -26,7 +26,7 @@ task check
 
 Run a single Rust test with `cargo test <name>`, or the web interface's tests with `pnpm test` in `ui/`. `task test` needs neither Docker nor the network.
 
-`task test:openbao` runs the key custody test, and the test that reads a client's secret on both sides, against an OpenBao development server that it starts in Docker and removes afterwards. CI runs it as a job of its own.
+`task test:openbao` runs the key custody test, and the test of agents that sign with certificates from OpenBao's SSH CA, against an OpenBao development server that it starts in Docker and removes afterwards. CI runs it as a job of its own.
 
 `task test:browser` runs the browser test of the web interface, in `ui/e2e/`, with Playwright and one worker. It starts the development service described below, so it needs neither OpenBao nor a sign-in provider. Install its browser with `pnpm exec playwright install chromium-headless-shell` in `ui/`, and rerun that command after a Playwright update that changes the browser revision. With `KYNES_SCREENSHOTS` set to a folder, it also saves a screenshot of each view it checks, in light and dark, at a desktop and a phone width. CI runs it as a job of its own.
 
@@ -68,15 +68,17 @@ task test:stack    # exercises sign-in, token collection, delegation and revocat
 task stack:down    # removes the containers, the network, the volumes and the state; the images stay
 ```
 
-Open <http://127.0.0.1:7470> to use it. Signing in shows the stand-in provider's page, which asks whether to sign in as `boblangley`, whose `operator` claim is `boblangley`, or as a user with no claim, whom Kynes refuses. The browser must reach both Kynes and the provider, on `127.0.0.1:7470` and `127.0.0.1:7471`. Kynes shares the provider's network namespace, so it reaches the provider at the same address. The stack configures the `local-workspace` client, whose secret both sides read from the development OpenBao. The end-to-end test reaches OpenBao at `127.0.0.1:7472` and signs in with a test AppRole that can read that secret.
+Open <http://127.0.0.1:7470> to use it. Signing in shows the stand-in provider's page, which asks whether to sign in as `boblangley`, whose `operator` claim is `boblangley`, or as a user with no claim, whom Kynes refuses. The browser must reach both Kynes and the provider, on `127.0.0.1:7470` and `127.0.0.1:7471`. Kynes shares the provider's network namespace, so it reaches the provider at the same address. The stack's OpenBao is also an SSH CA. The end-to-end test reaches it at `127.0.0.1:7472`, has it certify a new key for the principal `local-workspace`, and trusts the CA as an operator does.
 
 `KYNES_STACK_PORT`, `KYNES_STACK_OIDC_PORT` and `KYNES_STACK_BAO_PORT` choose other ports, `KYNES_STACK_PROJECT` another Compose project name, and `KYNES_STACK_DATA` the host directory for Kynes's state, `/tmp/kynes-stack/data` by default. Set `KYNES_IMAGE` and `KYNES_STACK_OIDC_IMAGE` to use distinct image tags on a shared machine. Give the same settings to `task test:stack` and `task stack:down`.
 
 The state directory is bind-mounted into the container, as a deployment does it, and belongs to the image's user, so `task stack:down` removes its contents from a container. OpenBao keeps the keypairs in memory, so they last until `task stack:down`; replacing the Kynes container keeps the keypairs, the tokens and the sessions. The end-to-end test replaces it part way through to show that. It can run again against the same stack. `docker image rm kynes:dev kynes-stand-in:dev` removes the images.
 
+The SSH keys, certificates and signatures in `tests/fixtures/ssh/` were made with OpenSSH. [Their README](tests/fixtures/ssh/README.md) says how to make them again.
+
 ## Generated files and the demo
 
-`docs/specifications/command-line.cli.json`, the reference pages in `docs/user/` (`command-line.md`, `configuration.md` and `verification-result.md`) and the copies of the definitions in `docs/user/schemas/` are generated from the command line's definitions and the specification schemas. A test fails when they differ from what would be generated. After changing a command, a flag or a schema, regenerate them and review the diff:
+`docs/specifications/command-line.cli.json`, the reference pages in `docs/user/` (`command-line.md`, `configuration.md`, `verification-result.md` and `http-api.md`) and the copies of the definitions in `docs/user/schemas/` are generated from the command line's definitions and the specification schemas. A test fails when they differ from what would be generated. After changing a command, a flag or a schema, regenerate them and review the diff:
 
 ```sh
 task docs:generate
@@ -107,14 +109,13 @@ task dev           # http://127.0.0.1:5173
 
 The development service, `examples/dev-service.rs`, is the real HTTP interface with keys in memory and its database in a scratch directory, both gone when it stops. It reads no configuration and no OpenBao settings. It has two routes the service does not: open <http://127.0.0.1:5173/dev/sign-in?operator=alice> to sign in as `alice`, and <http://127.0.0.1:5173/dev/storing?works=false> to make storing a token fail until you open it with `works=true`.
 
-It accepts requests from one client, `development`, whose secret is in `examples/dev-service.rs`. To submit one with `kynes request --service-url http://127.0.0.1:8080`, put this in a file and name it with `--credentials`:
+It trusts one client, `development`, whose private key is `examples/development-client-key`. To submit a request with it:
 
-```yaml
-http://127.0.0.1:8080:
-  name: development
-  secret:
-    value: the-development-client-secret-not-a-secret
+```sh
+kynes request --service-url http://127.0.0.1:8080 --ssh-identity file:examples/development-client-key --as other:me --label demo
 ```
+
+It also takes the URL of a client CA on a loopback address over `http`, which `kynes serve` never does. To try enrollment, run `kynes enroll` with another key.
 
 `task dev` sends `/api`, `/auth`, `/dev` and `/healthz` to the service at `KYNES_URL`, `http://127.0.0.1:8080` by default. The service accepts a changing request only from its own origin, so the Vite server rewrites the browser's `Origin` header to the service's. To work against a full `kynes serve` instead, set `KYNES_URL` to its address and its `public-url` to the same. Sign-in then returns the browser to the service's own address; the session cookie is for the host, so open the Vite server on the same host name afterwards. When you run `kynes serve` by hand in a workspace that sets `BAO_ADDR` or `VAULT_ADDR`, unset both first, and give it a throwaway OpenBao.
 

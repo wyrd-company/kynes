@@ -9,6 +9,7 @@ use clap::{Args, Parser, Subcommand};
 pub mod agent;
 mod answers;
 pub mod config;
+pub mod enroll;
 pub mod health;
 pub mod holder;
 mod output;
@@ -44,6 +45,9 @@ pub enum Command {
     /// Pass a token on: append a delegation to a recipient and print the new token alone.
     #[command(after_long_help = help_tail(&["attenuate"]))]
     Attenuate(holder::AttenuateArgs),
+    /// Submit this machine's SSH public key for an operator to approve, so that it can sign requests. A certificate from a CA that an operator trusts needs none of this.
+    #[command(after_long_help = help_tail(&["enroll"]))]
+    Enroll(enroll::EnrollArgs),
     /// Submit a token request to the Kynes service for an operator to review, and with --wait collect the token. With a voucher it is approved at once, and the token is collected.
     #[command(after_long_help = help_tail(&["request"]))]
     Request(request::RequestArgs),
@@ -120,6 +124,22 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
         ],
     ),
     (
+        &["enroll"],
+        &[
+            (0, "The key is approved, or it is pending and --wait was not given."),
+            (1, "An operator rejected or revoked the key, too many keys are waiting for a decision, or the service refused the input."),
+            (
+                2,
+                "The command line or the configuration is wrong, offline mode is in effect, or the SSH identity is missing, is a certificate, cannot sign or was refused.",
+            ),
+            (
+                3,
+                "The service could not be reached or did not give a usable answer, also when --timeout ended the command before any answer.",
+            ),
+            (5, "With --wait: --timeout ended the command while the key was pending; run the command again to go on."),
+        ],
+    ),
+    (
         &["request"],
         &[
             (0, "The request is stored; with --wait or a voucher, the token was collected and its file is named in the output."),
@@ -129,7 +149,7 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
             ),
             (
                 2,
-                "The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the voucher cannot be read or is given with a flag it rules out, the state directory cannot be used, or the client's credentials are missing, cannot be read or were refused. When they were refused, kynes collect resumes.",
+                "The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the voucher cannot be read or is given with a flag it rules out, the state directory cannot be used, or the SSH identity is missing, cannot sign or was refused. When it was refused, kynes collect resumes.",
             ),
             (
                 3,
@@ -143,7 +163,7 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
         &[
             (0, "The proposal is stored; with --wait, the approval result was collected."),
             (1, "The service refused the proposal, an operator denied it, or the service no longer knows the request."),
-            (2, "The command line, template file, identity, credentials, configuration or state directory cannot be used."),
+            (2, "The command line, template file, requester identity, SSH identity, configuration or state directory cannot be used."),
             (3, "The service could not be reached or its answer could not be used. Once the request id is printed, kynes collect resumes."),
             (5, "With --wait: --timeout ended the command before the approval result was collected; kynes collect resumes."),
         ],
@@ -158,7 +178,7 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
             ),
             (
                 2,
-                "The command line, requester identity, configuration, state directory or client credentials could not be used, or offline mode is in effect.",
+                "The command line, requester identity, SSH identity, configuration or state directory could not be used, or offline mode is in effect.",
             ),
             (3, "The service could not be reached or did not give a usable answer. Once the request id is printed, kynes collect resumes."),
             (5, "With --wait: --timeout ended the command before the voucher was collected; kynes collect resumes."),
@@ -171,7 +191,7 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
             (1, "No team template has that name."),
             (
                 2,
-                "The command line or configuration is wrong, offline mode is in effect, or the client's credentials are missing, cannot be read or were refused.",
+                "The command line or configuration is wrong, offline mode is in effect, or the SSH identity is missing, cannot sign or was refused.",
             ),
             (3, "The service could not be reached, or it answered with a server error, a redirect or something that cannot be shown."),
         ],
@@ -186,7 +206,7 @@ pub const EXIT_CODES: &[(CommandPath, &[ExitCode])] = &[
             ),
             (
                 2,
-                "The command line or the configuration is wrong, offline mode is in effect, the state directory does not hold the request or cannot be used, or the client's credentials are missing, cannot be read or were refused.",
+                "The command line or the configuration is wrong, offline mode is in effect, the state directory does not hold the request or cannot be used, or the SSH identity is missing, cannot sign or was refused.",
             ),
             (
                 3,
@@ -242,6 +262,7 @@ pub const EXAMPLES: &[(CommandPath, &[&str])] = &[
             "kynes request --voucher-file voucher.txt --as t3-thread:4f1c --grant merge=wyrd-company/kynes --ttl 2h",
         ],
     ),
+    (&["enroll"], &["kynes enroll --label build-box --wait", "kynes enroll --ssh-identity file:~/.ssh/kynes --json"]),
     (&["templates"], &["kynes templates", "kynes templates release --json"]),
     (&["request-template"], &["kynes templates release --json > release.json", "kynes request-template --file release.json --wait"]),
     (

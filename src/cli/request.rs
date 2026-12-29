@@ -9,8 +9,7 @@ use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use super::agent::AgentArgs;
-use super::holder::{self, Stop, usage};
+use super::holder::{self, ClientArgs, Stop, usage};
 use super::pickup::{self, WaitArgs};
 use super::voucher::{Voucher, VoucherSource};
 use crate::identity::{self, Identity};
@@ -59,7 +58,7 @@ pub struct RequestArgs {
     #[arg(long)]
     pub json: bool,
     #[command(flatten)]
-    pub agent: AgentArgs,
+    pub agent: ClientArgs,
 }
 
 pub(super) fn parse_rfc3339(text: &str) -> Result<OffsetDateTime, String> {

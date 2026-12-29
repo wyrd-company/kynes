@@ -155,6 +155,22 @@
           }
         },
         {
+          "description": "The SSH key or user certificate that signs the calls of the agent commands [client: KYNES_SSH_IDENTITY]",
+          "env-vars": [
+            "KYNES_SSH_IDENTITY"
+          ],
+          "flags": [
+            "--ssh-identity"
+          ],
+          "kind": "option",
+          "name": "ssh-identity",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
           "description": "Print help (see a summary with '-h')",
           "flags": [
             "--help",
@@ -404,6 +420,22 @@
           }
         },
         {
+          "description": "The SSH key or user certificate that signs the calls of the agent commands [client: KYNES_SSH_IDENTITY]",
+          "env-vars": [
+            "KYNES_SSH_IDENTITY"
+          ],
+          "flags": [
+            "--ssh-identity"
+          ],
+          "kind": "option",
+          "name": "ssh-identity",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
           "description": "Print help (see a summary with '-h')",
           "flags": [
             "--help",
@@ -446,6 +478,183 @@
         ]
       },
       "summary": "Pass a token on: append a delegation to a recipient and print the new token alone"
+    },
+    {
+      "examples": [
+        "kynes enroll --label build-box --wait",
+        "kynes enroll --ssh-identity file:~/.ssh/kynes --json"
+      ],
+      "mode": "non-interactive",
+      "name": "enroll",
+      "options": [
+        {
+          "description": "Propose this name for the client: 1 to 63 lower-case letters, digits, underscores and hyphens. An operator can choose another",
+          "flags": [
+            "--label"
+          ],
+          "kind": "option",
+          "name": "label",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Wait until an operator approves or rejects the key",
+          "flags": [
+            "--wait"
+          ],
+          "kind": "flag",
+          "name": "wait",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Stop waiting this long after the command started, such as 90s, 10m or 2h. Run the command again to go on. Needs --wait",
+          "flags": [
+            "--timeout"
+          ],
+          "kind": "option",
+          "name": "timeout",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "duration"
+          }
+        },
+        {
+          "description": "Print the enrollment as one JSON object",
+          "flags": [
+            "--json"
+          ],
+          "kind": "flag",
+          "name": "json",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Read this configuration file in place of the default locations. Also KYNES_CONFIG",
+          "env-vars": [
+            "KYNES_CONFIG"
+          ],
+          "flags": [
+            "--config",
+            "-c"
+          ],
+          "kind": "option",
+          "name": "config",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "path"
+          }
+        },
+        {
+          "description": "Make no network call: use only pinned keys, and do not check revocation [client: KYNES_OFFLINE]",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--offline"
+          ],
+          "kind": "flag",
+          "name": "offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "Sets `offline` to false",
+          "env-vars": [
+            "KYNES_OFFLINE"
+          ],
+          "flags": [
+            "--no-offline"
+          ],
+          "kind": "flag",
+          "name": "no-offline",
+          "repeatable": false,
+          "required": false
+        },
+        {
+          "description": "The URL of the Kynes service for agent requests, operators' public keys and the revoked list [client: KYNES_SERVICE_URL]",
+          "env-vars": [
+            "KYNES_SERVICE_URL"
+          ],
+          "flags": [
+            "--service-url"
+          ],
+          "kind": "option",
+          "name": "service-url",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "url"
+          }
+        },
+        {
+          "description": "The SSH key or user certificate that signs the calls of the agent commands [client: KYNES_SSH_IDENTITY]",
+          "env-vars": [
+            "KYNES_SSH_IDENTITY"
+          ],
+          "flags": [
+            "--ssh-identity"
+          ],
+          "kind": "option",
+          "name": "ssh-identity",
+          "repeatable": false,
+          "required": false,
+          "value": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Print help (see a summary with '-h')",
+          "flags": [
+            "--help",
+            "-h"
+          ],
+          "kind": "flag",
+          "name": "help",
+          "repeatable": false,
+          "required": false
+        }
+      ],
+      "output": {
+        "exit-codes": [
+          {
+            "code": 0,
+            "meaning": "The key is approved, or it is pending and --wait was not given."
+          },
+          {
+            "code": 1,
+            "meaning": "An operator rejected or revoked the key, too many keys are waiting for a decision, or the service refused the input."
+          },
+          {
+            "code": 2,
+            "meaning": "The command line or the configuration is wrong, offline mode is in effect, or the SSH identity is missing, is a certificate, cannot sign or was refused."
+          },
+          {
+            "code": 3,
+            "meaning": "The service could not be reached or did not give a usable answer, also when --timeout ended the command before any answer."
+          },
+          {
+            "code": 5,
+            "meaning": "With --wait: --timeout ended the command while the key was pending; run the command again to go on."
+          }
+        ],
+        "modes": [
+          {
+            "machine-readable": false,
+            "name": "text"
+          },
+          {
+            "machine-readable": true,
+            "name": "json"
+          }
+        ]
+      },
+      "summary": "Submit this machine's SSH public key for an operator to approve, so that it can sign requests. A certificate from a CA that an operator trusts needs none of this"
     },
     {
       "examples": [
@@ -735,19 +944,19 @@
           }
         },
         {
-          "description": "Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS",
+          "description": "The SSH key or user certificate that signs the calls of the agent commands [client: KYNES_SSH_IDENTITY]",
           "env-vars": [
-            "KYNES_CREDENTIALS"
+            "KYNES_SSH_IDENTITY"
           ],
           "flags": [
-            "--credentials"
+            "--ssh-identity"
           ],
           "kind": "option",
-          "name": "credentials",
+          "name": "ssh-identity",
           "repeatable": false,
           "required": false,
           "value": {
-            "type": "path"
+            "type": "string"
           }
         },
         {
@@ -774,7 +983,7 @@
           },
           {
             "code": 2,
-            "meaning": "The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the voucher cannot be read or is given with a flag it rules out, the state directory cannot be used, or the client's credentials are missing, cannot be read or were refused. When they were refused, kynes collect resumes."
+            "meaning": "The command line or the configuration is wrong, offline mode is in effect, no unambiguous subject identity was detected or given, the voucher cannot be read or is given with a flag it rules out, the state directory cannot be used, or the SSH identity is missing, cannot sign or was refused. When it was refused, kynes collect resumes."
           },
           {
             "code": 3,
@@ -947,19 +1156,19 @@
           }
         },
         {
-          "description": "Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS",
+          "description": "The SSH key or user certificate that signs the calls of the agent commands [client: KYNES_SSH_IDENTITY]",
           "env-vars": [
-            "KYNES_CREDENTIALS"
+            "KYNES_SSH_IDENTITY"
           ],
           "flags": [
-            "--credentials"
+            "--ssh-identity"
           ],
           "kind": "option",
-          "name": "credentials",
+          "name": "ssh-identity",
           "repeatable": false,
           "required": false,
           "value": {
-            "type": "path"
+            "type": "string"
           }
         },
         {
@@ -986,7 +1195,7 @@
           },
           {
             "code": 2,
-            "meaning": "The command line, template file, identity, credentials, configuration or state directory cannot be used."
+            "meaning": "The command line, template file, requester identity, SSH identity, configuration or state directory cannot be used."
           },
           {
             "code": 3,
@@ -1263,19 +1472,19 @@
           }
         },
         {
-          "description": "Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS",
+          "description": "The SSH key or user certificate that signs the calls of the agent commands [client: KYNES_SSH_IDENTITY]",
           "env-vars": [
-            "KYNES_CREDENTIALS"
+            "KYNES_SSH_IDENTITY"
           ],
           "flags": [
-            "--credentials"
+            "--ssh-identity"
           ],
           "kind": "option",
-          "name": "credentials",
+          "name": "ssh-identity",
           "repeatable": false,
           "required": false,
           "value": {
-            "type": "path"
+            "type": "string"
           }
         },
         {
@@ -1302,7 +1511,7 @@
           },
           {
             "code": 2,
-            "meaning": "The command line, requester identity, configuration, state directory or client credentials could not be used, or offline mode is in effect."
+            "meaning": "The command line, requester identity, SSH identity, configuration or state directory could not be used, or offline mode is in effect."
           },
           {
             "code": 3,
@@ -1411,19 +1620,19 @@
           "required": false
         },
         {
-          "description": "Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS",
+          "description": "The SSH key or user certificate that signs the calls of the agent commands [client: KYNES_SSH_IDENTITY]",
           "env-vars": [
-            "KYNES_CREDENTIALS"
+            "KYNES_SSH_IDENTITY"
           ],
           "flags": [
-            "--credentials"
+            "--ssh-identity"
           ],
           "kind": "option",
-          "name": "credentials",
+          "name": "ssh-identity",
           "repeatable": false,
           "required": false,
           "value": {
-            "type": "path"
+            "type": "string"
           }
         },
         {
@@ -1450,7 +1659,7 @@
           },
           {
             "code": 2,
-            "meaning": "The command line or the configuration is wrong, offline mode is in effect, the state directory does not hold the request or cannot be used, or the client's credentials are missing, cannot be read or were refused."
+            "meaning": "The command line or the configuration is wrong, offline mode is in effect, the state directory does not hold the request or cannot be used, or the SSH identity is missing, cannot sign or was refused."
           },
           {
             "code": 3,
@@ -1562,19 +1771,19 @@
           }
         },
         {
-          "description": "Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS",
+          "description": "The SSH key or user certificate that signs the calls of the agent commands [client: KYNES_SSH_IDENTITY]",
           "env-vars": [
-            "KYNES_CREDENTIALS"
+            "KYNES_SSH_IDENTITY"
           ],
           "flags": [
-            "--credentials"
+            "--ssh-identity"
           ],
           "kind": "option",
-          "name": "credentials",
+          "name": "ssh-identity",
           "repeatable": false,
           "required": false,
           "value": {
-            "type": "path"
+            "type": "string"
           }
         },
         {
@@ -1601,7 +1810,7 @@
           },
           {
             "code": 2,
-            "meaning": "The command line or configuration is wrong, offline mode is in effect, or the client's credentials are missing, cannot be read or were refused."
+            "meaning": "The command line or configuration is wrong, offline mode is in effect, or the SSH identity is missing, cannot sign or was refused."
           },
           {
             "code": 3,
@@ -2524,22 +2733,6 @@
               }
             },
             {
-              "description": "Read this file of the client's credentials in place of the default locations. Also `KYNES_CREDENTIALS`",
-              "env-vars": [
-                "KYNES_CREDENTIALS"
-              ],
-              "flags": [
-                "--credentials"
-              ],
-              "kind": "option",
-              "name": "credentials",
-              "repeatable": false,
-              "required": false,
-              "value": {
-                "type": "path"
-              }
-            },
-            {
               "description": "Print the result as one JSON object",
               "flags": [
                 "--json"
@@ -2589,6 +2782,22 @@
               "required": false,
               "value": {
                 "type": "url"
+              }
+            },
+            {
+              "description": "The SSH key or user certificate that signs the calls of the agent commands [client: KYNES_SSH_IDENTITY]",
+              "env-vars": [
+                "KYNES_SSH_IDENTITY"
+              ],
+              "flags": [
+                "--ssh-identity"
+              ],
+              "kind": "option",
+              "name": "ssh-identity",
+              "repeatable": false,
+              "required": false,
+              "value": {
+                "type": "string"
               }
             },
             {
@@ -3293,22 +3502,6 @@
               }
             },
             {
-              "description": "Read this file of the client's credentials in place of the default locations. Also `KYNES_CREDENTIALS`",
-              "env-vars": [
-                "KYNES_CREDENTIALS"
-              ],
-              "flags": [
-                "--credentials"
-              ],
-              "kind": "option",
-              "name": "credentials",
-              "repeatable": false,
-              "required": false,
-              "value": {
-                "type": "path"
-              }
-            },
-            {
               "description": "Print the result as one JSON object",
               "flags": [
                 "--json"
@@ -3358,6 +3551,22 @@
               "required": false,
               "value": {
                 "type": "url"
+              }
+            },
+            {
+              "description": "The SSH key or user certificate that signs the calls of the agent commands [client: KYNES_SSH_IDENTITY]",
+              "env-vars": [
+                "KYNES_SSH_IDENTITY"
+              ],
+              "flags": [
+                "--ssh-identity"
+              ],
+              "kind": "option",
+              "name": "ssh-identity",
+              "repeatable": false,
+              "required": false,
+              "value": {
+                "type": "string"
               }
             },
             {

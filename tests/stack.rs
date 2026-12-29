@@ -1,16 +1,19 @@
-//! The end-to-end test signs in through the stand-in provider, signs a token and tests delegation, persistence and revocation. It then uses an OpenBao-backed client to request a token, approve it through the operator's HTTP interface and collect it with the built `kynes` binary.
+//! The end-to-end test signs in through the stand-in provider, signs a token and tests delegation, persistence and revocation. It then uses a client that signs with a certificate from OpenBao's SSH CA to request a token, approve it through the operator's HTTP interface and collect it with the built `kynes` binary.
 //!
 //! It needs the stack, so it is ignored by default: `task stack:up`, then `task test:stack`. It can run again against the same stack: the keypair is created once, and each run uses holder identities of its own.
 
+#[path = "support/ssh.rs"]
+mod ssh;
+
 use std::collections::BTreeMap;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::{CONTENT_TYPE, COOKIE, LOCATION, ORIGIN, SET_COOKIE};
 use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
+use ssh::Identity;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -149,8 +152,19 @@ impl Stack {
         }
     }
 
-    /// Copies the local client's AppRole credential without reading the client's secret.
-    fn credentials(&self) -> PathBuf {
+    /// Calls the stack's OpenBao, as whoever has `token`.
+    async fn openbao(&self, path: &str, token: Option<&str>, body: Option<Value>) -> (StatusCode, Value) {
+        let url = format!("http://127.0.0.1:{}/v1/{path}", variable("KYNES_STACK_BAO_PORT", "7472"));
+        let request = match body {
+            Some(body) => self.client.post(url).header(CONTENT_TYPE, "application/json").body(body.to_string()),
+            None => self.client.get(url),
+        };
+        let request = token.into_iter().fold(request, |request, token| request.header("X-Vault-Token", token));
+        answer(request.send().await.unwrap()).await
+    }
+
+    /// Makes a key, and has OpenBao's SSH CA certify it as the local client's own AppRole may. Returns the `ssh-identity` that selects it.
+    async fn certified_key(&self) -> String {
         let compose = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/stack/compose.yml");
         let secret_id = Command::new("docker")
             .args(["compose", "--file"])
@@ -159,22 +173,20 @@ impl Stack {
             .output()
             .expect("docker compose reads the local client's AppRole secret id");
         assert!(secret_id.status.success() && !secret_id.stdout.is_empty(), "the stack must provision the client AppRole");
-        let mut file = tempfile::NamedTempFile::new_in(self.scratch.path()).unwrap();
-        file.write_all(&secret_id.stdout).unwrap();
-        let app_role = file.into_temp_path().keep().unwrap();
+        let secret_id = String::from_utf8(secret_id.stdout).unwrap();
+        let login = json!({ "role_id": "kynes-stack-client", "secret_id": secret_id.trim() });
+        let (status, login) = self.openbao("auth/approle/login", None, Some(login)).await;
+        assert_eq!(status, StatusCode::OK, "the client's AppRole signs in");
+        let token = login["auth"]["client_token"].as_str().unwrap();
 
-        let credentials = self.scratch.path().join("credentials.yml");
-        let port = variable("KYNES_STACK_BAO_PORT", "7472");
-        std::fs::write(
-            &credentials,
-            format!(
-                "'{}':\n  name: local-workspace\n  secret:\n    vault:\n      address: http://127.0.0.1:{port}\n      path: kynes/clients/local-workspace\n      key: secret\n      auth:\n        mode: approle\n        role-id: kynes-stack-client\n        secret-id:\n          file: {}\n",
-                self.url,
-                app_role.display()
-            ),
-        )
-        .unwrap();
-        credentials
+        let key = Identity::random();
+        let sign = json!({ "public_key": key.line(), "valid_principals": "local-workspace" });
+        let (status, signed) = self.openbao("ssh/sign/kynes-client", Some(token), Some(sign)).await;
+        assert_eq!(status, StatusCode::OK, "{signed}");
+        let file = self.scratch.path().join("client-key");
+        std::fs::write(&file, key.file()).unwrap();
+        std::fs::write(self.scratch.path().join("client-key-cert.pub"), signed["data"]["signed_key"].as_str().unwrap()).unwrap();
+        format!("cert-file:{}", file.display())
     }
 
     /// `kynes verify --json` with `args`, which must exit with `code`. Returns the result.
@@ -384,7 +396,7 @@ async fn the_acceptance_scenario_runs_against_the_image() {
     let result = stack.verify(&delegated, &["--as", &as_second, "--grant", &merge], &[], 1);
     assert_eq!((result["valid"].clone(), result["reason"].clone()), (json!(false), json!("revoked")), "{result}");
 
-    // A script with no client credentials cannot put even a well-formed proposal in Bob's queue.
+    // A script with no trusted key cannot put even a well-formed proposal in Bob's queue.
     let before = stack.get("/api/requests", &session).await;
     assert_eq!(before.0, StatusCode::OK);
     let mut anonymous = request.clone();
@@ -403,8 +415,21 @@ async fn the_acceptance_scenario_runs_against_the_image() {
     assert_eq!(stack.get("/api/requests", &session).await, before);
 
     // The first thread can also ask for a token made out to the second thread.
-    let credentials = stack.credentials();
-    let requester = [("T3CODE_THREAD_ID", first.as_str()), ("KYNES_CREDENTIALS", credentials.to_str().unwrap())];
+    // It signs with a certificate from OpenBao, which counts once Bob trusts that CA. On a stack used before, he does already.
+    let identity = stack.certified_key().await;
+    let requester = [("T3CODE_THREAD_ID", first.as_str()), ("KYNES_SSH_IDENTITY", identity.as_str())];
+    let (status, ca) = stack.openbao("ssh/public_key", None, None).await;
+    assert_eq!(status, StatusCode::OK, "OpenBao publishes the CA's public key to anyone");
+    let trusted = stack.get("/api/client-cas", &session).await.1["client-cas"].as_array().unwrap().len();
+    if trusted == 0 {
+        assert_eq!(stack.kynes(&["templates"], "", &requester).code, 2, "nobody trusts the CA yet");
+        let body = json!({ "label": "Stack workspaces", "public-key": ca, "allowed-principals": ["local-workspace"] });
+        let (status, added) = stack.post("/api/client-cas", &session, &body).await;
+        assert_eq!(status, StatusCode::CREATED, "{added}");
+    }
+    // The service in the image fetches a CA over HTTPS alone.
+    let (status, refused) = stack.post("/api/client-cas", &session, &json!({ "label": "x", "url": "http://127.0.0.1:1/ca" })).await;
+    assert_eq!((status, &refused["field"]), (StatusCode::UNPROCESSABLE_ENTITY, &json!("url")));
     let submitted =
         stack.kynes(&["request", "--json", "--as", &as_second, "--label", LABEL, "--grant", &merge, "--ttl", "2h"], "", &requester);
     assert_eq!(submitted.code, 0, "{}", submitted.stderr);
@@ -463,4 +488,26 @@ async fn the_acceptance_scenario_runs_against_the_image() {
     let denied = stack.kynes(&["collect", request_id], "", &requester);
     assert_eq!(denied.code, 1, "{}", denied.stderr);
     assert!(denied.stderr.contains("denied"));
+
+    // A machine without a CA enrolls its key. Bob compares the fingerprint, approves it, and later revokes it for good.
+    let key = Identity::random();
+    let file = stack.scratch.path().join("enrolled-key");
+    std::fs::write(&file, key.file()).unwrap();
+    let identity = format!("file:{}", file.display());
+    let machine = [("T3CODE_THREAD_ID", first.as_str()), ("KYNES_SSH_IDENTITY", identity.as_str())];
+    let enrolled = stack.kynes(&["enroll", "--label", "build-box"], "", &machine);
+    assert_eq!(enrolled.code, 0, "{}", enrolled.stderr);
+    assert!(enrolled.stdout.contains(&key.fingerprint()) && enrolled.stdout.contains("pending"), "{}", enrolled.stdout);
+    assert_eq!(stack.kynes(&["templates"], "", &machine).code, 2, "a pending key is not trusted");
+    let keys = stack.get("/api/client-keys", &session).await.1;
+    let entry = keys["client-keys"].as_array().unwrap().iter().find(|entry| entry["fingerprint"] == json!(key.fingerprint())).unwrap();
+    let decide = |decision: &str| format!("/api/client-keys/{}/{decision}", entry["id"].as_str().unwrap());
+    let (status, approved) = stack.post(&decide("approve"), &session, &json!({ "label": "build-box" })).await;
+    assert_eq!((status, &approved["status"]), (StatusCode::OK, &json!("approved")));
+    assert_eq!(stack.kynes(&["enroll", "--wait"], "", &machine).code, 0);
+    let listed = stack.kynes(&["templates"], "", &machine);
+    assert_eq!(listed.code, 0, "{}", listed.stderr);
+    assert_eq!(stack.post(&decide("revoke"), &session, &json!({})).await.0, StatusCode::OK);
+    assert_eq!(stack.kynes(&["templates"], "", &machine).code, 2);
+    assert_eq!(stack.kynes(&["enroll"], "", &machine).code, 1, "a revoked key never enrolls again");
 }

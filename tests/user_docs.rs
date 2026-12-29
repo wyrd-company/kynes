@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
-use kynes::config::{Mode, Setting, credentials};
+use kynes::config::{Mode, Setting};
 use serde_json::{Map, Value};
 
 const CLI_JSON: &str = include_str!("../docs/specifications/command-line.cli.json");
@@ -42,7 +42,6 @@ fn generated() -> Vec<(&'static str, String)> {
         ("http-api.md", http_api()),
         ("schemas/configuration.client.schema.json", Mode::Client.schema().to_owned()),
         ("schemas/configuration.server.schema.json", Mode::Server.schema().to_owned()),
-        ("schemas/configuration.credentials.schema.json", credentials::schema().to_owned()),
         ("schemas/token.schema.json", RESULT_SCHEMA.to_owned()),
         ("schemas/http-api.openapi.yml", OPENAPI.to_owned()),
     ]
@@ -298,9 +297,6 @@ fn configuration() -> String {
             .unwrap();
         let top = Node::new(&root, &root);
         settings_section(&mut page, &root, &top, &mut Vec::new(), mode);
-        if mode == Mode::Client {
-            credentials_section(&mut page);
-        }
     }
     let server: Value = serde_json::from_str(Mode::Server.schema()).unwrap();
     secrets_section(&mut page, &server);
@@ -309,7 +305,7 @@ fn configuration() -> String {
 }
 
 const CONFIGURATION_INTRO: &str = "The command line and the service (`kynes serve`) are configured separately, \
-each with its own file and settings, and the client's [credentials](#client-credentials) are in a file of their own. `kynes config validate --mode <client|server>` checks a configuration, and `kynes config show --mode \
+each with its own file and settings. `kynes config validate --mode <client|server>` checks a configuration, and `kynes config show --mode \
 <client|server>` prints it merged, with the source of each value, and every inline secret and the user name and password of every URL setting shown as `<redacted>`. Copyable examples are \
 [`examples/client.yml`](examples/client.yml) and [`examples/server.yml`](examples/server.yml).
 
@@ -327,7 +323,7 @@ Each source overrides the ones before it:
 
 Mappings merge key by key. A list replaces the lower source's list whole, and so does a secret's source and an OpenBao `auth` mapping, so no field of a lower source's survives. A source that does not set a value leaves it as it was, and an explicit `false`, empty string or empty list does override.
 
-Every scalar setting and list of strings has an environment variable and a flag derived from its path: `oidc.client-id` is `KYNES_OIDC_CLIENT_ID` and `--oidc-client-id`. A boolean flag has a `--no-` form. A list is written as a JSON array in a variable or flag, such as `KYNES_OIDC_SCOPES='[\"openid\",\"profile\"]'`. Maps, such as `pinned-keys` and `clients`, and a secret's own OpenBao `auth` are set only in files. Other `KYNES_` variables, such as `KYNES_TOKEN`, are not settings.
+Every scalar setting and list of strings has an environment variable and a flag derived from its path: `oidc.client-id` is `KYNES_OIDC_CLIENT_ID` and `--oidc-client-id`. A boolean flag has a `--no-` form. A list is written as a JSON array in a variable or flag, such as `KYNES_OIDC_SCOPES='[\"openid\",\"profile\"]'`. The map `pinned-keys` and a secret's own OpenBao `auth` are set only in files. Other `KYNES_` variables, such as `KYNES_TOKEN`, are not settings.
 
 A relative path in a file is relative to that file's directory, and one from a variable or flag to the working directory. A leading `~/` is the home directory. Each source is validated on its own before they are merged, so a broken file is reported even when a later source overrides it, and every problem names the setting and where it came from.
 
@@ -489,34 +485,6 @@ fn value_type(node: &Node) -> String {
     }
 }
 
-/// The client's credentials file: a map whose entries each hold a name and a secret.
-fn credentials_section(page: &mut String) {
-    let root: Value = serde_json::from_str(credentials::schema()).unwrap();
-    let file = "configuration.credentials.schema.json";
-    write!(
-        page,
-        "\n## Client credentials\n\n{} The JSON Schema is [`{file}`](schemas/{file}).\n\n{CREDENTIALS_FILES}\n\n\
-         | Field | Type | Description |\n|---|---|---|\n",
-        prose(root["description"].as_str().unwrap())
-    )
-    .unwrap();
-    let entry = Node::new(&root, &root["additionalProperties"]);
-    for (name, node) in entry.properties() {
-        let node = Node::new(&root, node);
-        let kind = if node.is("secret") { "a [secret](#secrets)".to_owned() } else { value_type(&node).trim_end_matches('.').to_owned() };
-        writeln!(page, "| {} | {} | {} Required. |", code(name), cell(&kind), cell(&prose(node.descriptions()[0]))).unwrap();
-    }
-    page.push_str(
-        "\nIn a [`vault` source](#the-vault-source) here, `address` and `auth` are required: the file has no top-level `vault` to give them.\n",
-    );
-}
-
-const CREDENTIALS_FILES: &str = "Only a command that sends the secret reads the file, so `kynes verify` and `kynes attenuate` need none. The system file is \
-`/etc/kynes/credentials.yml` and the user file `$XDG_CONFIG_HOME/kynes/credentials.yml`, or `~/.config/kynes/credentials.yml` when \
-`XDG_CONFIG_HOME` is unset, empty or relative. An entry in the user file replaces the system file's entry for the same service whole. \
-`--credentials <path>`, or the `KYNES_CREDENTIALS` environment variable, names one file that is read in place of both; the flag wins over \
-the variable. No other variable or flag sets anything in it. Each entry holds:";
-
 fn secrets_section(page: &mut String, root: &Value) {
     let secret = Node::new(root, &root["$defs"]["secret"]);
     write!(
@@ -676,8 +644,8 @@ fn http_api() -> String {
     page.push_str(
         "The Kynes service answers JSON over HTTP, with kebab-case field names and every time in RFC 3339, in UTC. The public endpoints \
          need no credentials: `kynes verify` and `kynes attenuate` read operators' public keys and the revoked list from them, and any \
-         other client may too. Submitting requests, collecting results and listing team templates use the agent endpoints and require a \
-         [client's credentials](configuration.md#client-credentials). The other endpoints serve the web interface for a signed-in operator, whose session is the \
+         other client may too. Enrolling a key, submitting requests, collecting results and listing team templates use the agent endpoints, and `kynes` \
+         signs each of those calls with [an SSH identity](configuration.md#ssh-identity). The other endpoints serve the web interface for a signed-in operator, whose session is the \
          `kynes_session` cookie that signing in sets. Every session `POST`, `PUT` and `DELETE` under `/api/` comes from the service's own \
          origin and sends `Content-Type: application/json` and one `Kynes-Operator` header matching the session's operator. Signing out \
          uses the origin and content type checks and works for whichever session the browser holds.\n\nEvery error is a JSON object \
@@ -714,7 +682,7 @@ fn http_api() -> String {
                 }
                 let needs = match operation["security"][0].as_object().and_then(|scheme| scheme.keys().next()).map(String::as_str) {
                     Some("session") => "\nNeeds a session.\n",
-                    Some("client") => "\nNeeds a client's credentials.\n",
+                    Some("client") => "\nNeeds an SSH signature.\n",
                     Some(other) => panic!("the page does not describe the security scheme {other}"),
                     None => "",
                 };
@@ -1023,12 +991,11 @@ const FIXTURE_SECRET: &str = "fixture-secret-";
 const OLD_SECRET_ID: &str = "the-secret-id-that-others-could-read";
 
 const SECRET_ID_FILE: &str = "service/secrets/kynes-openbao-secret-id";
-const CLIENT_SECRET_FILES: [&str; 2] = ["service/secrets/kynes-client-build-server", "client/.config/kynes/client-secret"];
 
 /// Programs that a documented command runs, each with what its stand-in does. Every stand-in records its call first, and fails when it is the
 /// one that should. `bao` answers as OpenBao 2.7.4 does: `Success!` for a secret id it does not know, and an error for an accessor it does not
 /// know or for an empty input.
-const STAND_INS: [(&str, &str); 20] = [
+const STAND_INS: [(&str, &str); 19] = [
     ("openssl", r#"printf 'fixture-secret-%s-of-at-least-32-characters\n' "$(wc -l < "$STATE/calls")""#),
     (
         "bao",
@@ -1044,8 +1011,6 @@ const STAND_INS: [(&str, &str); 20] = [
     cat > "$path" ;;
 esac"#,
     ),
-    // The client's machine has a home of its own, and the same programs.
-    ("ssh", r#"HOME=$CLIENT PATH=$STAND_INS:$REAL_PATH sh -c "$2""#),
     // Whose file it is cannot be shown without the right to change it.
     ("sudo", r#"case "$1" in chown) ;; *) exec "$@" ;; esac"#),
     (
@@ -1084,7 +1049,7 @@ esac"#,
     ("echo", r#"printf '%s\n' "$*""#),
 ];
 
-/// The machine that runs the service and a client's, as the documented commands leave them, with the OpenBao they talk to.
+/// The machine that runs the service, as the documented commands leave it, with the OpenBao it talks to.
 struct Machines {
     dir: tempfile::TempDir,
 }
@@ -1103,7 +1068,7 @@ impl Machines {
         use std::os::unix::fs::PermissionsExt;
         let machines = Machines { dir: tempfile::tempdir().unwrap() };
         // An upgrade prints the skill again where an agent keeps it.
-        for folder in ["bin", "service/.claude/skills/kynes", "client", "state/ids", "state/stored"] {
+        for folder in ["bin", "service/.claude/skills/kynes", "state/ids", "state/stored"] {
             std::fs::create_dir_all(machines.path(folder)).unwrap();
         }
         if files.iter().any(|(name, _)| *name == SECRET_ID_FILE) {
@@ -1141,10 +1106,7 @@ impl Machines {
             .current_dir(self.path("service"))
             .env("PATH", format!("{}:{real_path}", self.path("bin").display()))
             .envs([("REAL_PATH", real_path.as_str()), ("FAILING", failing.as_str())])
-            .envs(
-                [("STAND_INS", "bin"), ("STATE", "state"), ("HOME", "service"), ("CLIENT", "client")]
-                    .map(|(name, to)| (name, self.path(to))),
-            )
+            .envs([("STAND_INS", "bin"), ("STATE", "state"), ("HOME", "service")].map(|(name, to)| (name, self.path(to))))
             .output()
             .unwrap();
         let calls = std::fs::read_to_string(self.path("state/calls")).unwrap();
@@ -1164,11 +1126,11 @@ impl Machines {
         }
     }
 
-    /// The text and mode of each file on the two machines, by its path.
+    /// The text and mode of each file on the machine, by its path.
     fn files(&self) -> BTreeMap<String, (String, u32)> {
         use std::os::unix::fs::PermissionsExt;
         let mut files = BTreeMap::new();
-        let mut folders = vec![self.path("service"), self.path("client")];
+        let mut folders = vec![self.path("service")];
         while let Some(folder) = folders.pop() {
             for file in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
                 if file.is_dir() {
@@ -1246,47 +1208,32 @@ fn the_documented_commands_that_create_a_secret_show_it_to_nobody() {
     let machines = Machines::new(&[]);
     machines.run_all(&documented_blocks("keep-keys-in-openbao", Some(WRITE_POLICY), None));
     machines.check();
-    assert_eq!(machines.state("stored").into_keys().collect::<Vec<_>>(), ["kynes.clients.my-workspace", "kynes.service"]);
+    assert_eq!(machines.state("stored").into_keys().collect::<Vec<_>>(), ["kynes.service"]);
     assert_eq!(machines.files().into_keys().collect::<Vec<_>>(), [SECRET_ID_FILE]);
 
-    // Re-running the creation block preserves all the fields of existing service and client secrets.
-    for (section, next, path) in [
-        ("Store the service's own secrets", "Store the secret of each client", "kynes.service"),
-        ("Store the secret of each client", "Let the service sign in to OpenBao", "kynes.clients.my-workspace"),
-    ] {
-        let machines = Machines::new(&[]);
-        let stored = machines.path(&format!("state/stored/{path}"));
-        let before = "existing cookie key and OIDC secret, or existing client secret";
-        std::fs::write(&stored, before).unwrap();
-        let blocks = documented_blocks("keep-keys-in-openbao", Some(section), Some(next));
-        assert_eq!(blocks.len(), 1);
-        assert!(!machines.run(&blocks[0], None).succeeded);
-        assert_eq!(std::fs::read_to_string(stored).unwrap(), before);
-    }
-
-    // The same client's secret on each side, whether or not a file that others can read is in its place.
-    for existing in [&[][..], &CLIENT_SECRET_FILES.map(|file| (file, "earlier"))] {
-        let machines = Machines::new(existing);
-        machines.run_all(&documented_blocks("run-the-service", Some("Let agents submit requests"), Some("Upgrade")));
-        machines.check();
-        let files = machines.files();
-        let [service, client] = CLIENT_SECRET_FILES.map(|file| &files[file]);
-        assert_eq!((files.len(), service), (2, client));
-        assert!(service.0.starts_with(FIXTURE_SECRET), "{files:?}");
-    }
+    // Re-running the creation block preserves all the fields of the existing secret.
+    let machines = Machines::new(&[]);
+    let stored = machines.path("state/stored/kynes.service");
+    let before = "existing cookie key and OIDC secret";
+    std::fs::write(&stored, before).unwrap();
+    let blocks =
+        documented_blocks("keep-keys-in-openbao", Some("Store the service's own secrets"), Some("Let the service sign in to OpenBao"));
+    assert_eq!(blocks.len(), 1);
+    assert!(!machines.run(&blocks[0], None).succeeded);
+    assert_eq!(std::fs::read_to_string(stored).unwrap(), before);
 
     // No other page creates one.
     for page in pages() {
         let creates =
             code_blocks(&page.body, "sh").iter().any(|block| block.contains("openssl rand") || block.contains("-field=secret_id"));
-        assert!(!creates || ["keep-keys-in-openbao", "run-the-service"].contains(&slug(&page).as_str()), "{} is not run", slug(&page));
+        assert!(!creates || slug(&page) == "keep-keys-in-openbao", "{} is not run", slug(&page));
     }
 }
 
-/// A service set up before its secret id was kept private still signs in with the readable one, and the policy that follows this section
-/// would let whoever read it read every client's secret.
+/// A service set up before its secret id was kept private still signs in with the readable one, and whoever read it reads operators' private
+/// keys.
 #[test]
-fn an_upgrading_operator_replaces_a_readable_secret_id_before_widening_the_policy() {
+fn an_upgrading_operator_replaces_a_readable_secret_id_before_writing_the_policy() {
     // Setting up again leaves the readable file as it is, and creates no secret id.
     let machines = Machines::new(&[(SECRET_ID_FILE, OLD_SECRET_ID)]);
     let ids = machines.state("ids");
@@ -1354,7 +1301,6 @@ fn an_upgrading_operator_replaces_a_readable_secret_id_before_widening_the_polic
 #[test]
 fn a_documented_block_stops_at_a_failed_command_and_can_be_finished_afterwards() {
     let old = [(SECRET_ID_FILE, OLD_SECRET_ID)];
-    let earlier = CLIENT_SECRET_FILES.map(|file| (file, "earlier"));
     let openbao = "keep-keys-in-openbao";
     let fresh = [documented_blocks(openbao, None, Some(CHECK_SECRET_ID)), documented_blocks(openbao, Some(WRITE_POLICY), None)].concat();
     let mut walked = 0;
@@ -1362,7 +1308,6 @@ fn a_documented_block_stops_at_a_failed_command_and_can_be_finished_afterwards()
         ("Replace the secret id", documented_blocks(openbao, Some(CHECK_SECRET_ID), Some(WRITE_POLICY)), &old[..]),
         ("Set up OpenBao", fresh, &[]),
         ("Set up the service", documented_blocks("run-the-service", None, Some("Upgrade")), &[]),
-        ("A client's secret again", documented_blocks("run-the-service", Some("Let agents submit requests"), Some("Upgrade")), &earlier),
         ("Install Kynes", documented_blocks("install", None, None), &[]),
     ] {
         let clean = Machines::new(files);
@@ -1414,7 +1359,7 @@ fn a_documented_block_stops_at_a_failed_command_and_can_be_finished_afterwards()
         }
     }
     println!("{walked} failures");
-    assert!(walked >= 40, "only {walked} failures were walked");
+    assert!(walked >= 30, "only {walked} failures were walked");
 }
 
 /// Walk the upgrade with a running service and the same shell variables as the
@@ -1447,7 +1392,7 @@ fn the_documented_upgrade_and_rollback_stop_at_each_failed_command() {
         for (index, block) in phases[..phase].iter().enumerate() {
             let ran = run(&machines, block, None);
             assert!(ran.succeeded, "{}\n{block}", ran.shown);
-            // Between the guide's blocks the operator adds clients and
+            // Between the guide's blocks the operator removes clients and
             // the new service migrates the database.
             match index {
                 0 => std::fs::write(machines.path("service/server.yml"), "upgraded configuration").unwrap(),
@@ -1492,11 +1437,10 @@ fn the_documented_upgrade_and_rollback_stop_at_each_failed_command() {
 
 #[test]
 fn every_configuration_snippet_validates_against_a_configuration_schema() {
-    let validators: Vec<(&str, jsonschema::Validator)> =
-        [("client", Mode::Client.schema()), ("server", Mode::Server.schema()), ("credentials", credentials::schema())]
-            .into_iter()
-            .map(|(name, schema)| (name, jsonschema::validator_for(&serde_json::from_str(schema).unwrap()).unwrap()))
-            .collect();
+    let validators: Vec<(&str, jsonschema::Validator)> = [("client", Mode::Client.schema()), ("server", Mode::Server.schema())]
+        .into_iter()
+        .map(|(name, schema)| (name, jsonschema::validator_for(&serde_json::from_str(schema).unwrap()).unwrap()))
+        .collect();
     let mut checked = 0;
     let mut problems = Vec::new();
     for page in pages() {

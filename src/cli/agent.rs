@@ -1,48 +1,37 @@
-//! How the agent commands call the service: with the client's name and
-//! secret, over `https` or to a loopback address only.
+//! How the agent commands call the service: signed with the one selected SSH
+//! identity, over `https` or to a loopback address only.
 //!
-//! The rules are those of "The client's credentials" in
+//! The rules are those of "Agent commands" in
 //! `docs/specifications/command-line.yml`. Everything that stops a command
-//! with exit code 2 before it sends anything is checked before the secret is
-//! read, and the secret is read before anything is sent.
+//! with exit code 2 before it sends anything is checked before a key is
+//! looked for, and the key is found before anything is sent.
+
+mod signer;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::PathBuf;
 use std::time::Duration;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD_NO_PAD;
-use clap::Args;
 use reqwest::{StatusCode, Url};
 use serde_json::Value;
 
 use super::answers::{self, Defined, ServiceError};
-use super::config::{ClientModes, FlagModes};
+use super::config::FlagModes;
 use super::holder::{self, ClientArgs, Stop, usage};
 use super::output::say;
 use super::pickup::RequestId;
 use super::voucher;
+use crate::agent_auth::{NONCE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER};
+use crate::config::GivenFlag;
 use crate::config::secret::{REDACTED, SecretString};
 use crate::config::vault::error_chain;
-use crate::config::{GivenFlag, load_credentials};
+use signer::{Headers, Signer};
 
 /// How long one request to the service may take, beside the time the service
 /// is asked to hold it open.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The client's configuration and credentials, for a command that calls the
-/// service's agent endpoints.
-#[derive(Debug, Args)]
-pub struct AgentArgs<M: FlagModes = ClientModes> {
-    #[command(flatten)]
-    pub client: ClientArgs<M>,
-    /// Read this file of the client's credentials in place of the default locations. Also KYNES_CREDENTIALS.
-    #[arg(long, value_name = "PATH")]
-    pub credentials: Option<PathBuf>,
-}
-
 /// What one request to the service came to. A command may print any of it:
-/// [`AgentService::call`] keeps the client's secrets out of it.
+/// [`AgentService::call`] keeps the request's secrets out of it.
 pub(super) enum Answer<T> {
     /// It did what was asked. This is exactly what it sent.
     Done(T),
@@ -55,24 +44,20 @@ pub(super) enum Answer<T> {
     None(String),
 }
 
-/// The service's agent endpoints, and what this client calls them with.
+/// The service's agent endpoints, and what this client signs its calls with.
 pub(super) struct AgentService {
     http: reqwest::Client,
     base: Url,
-    name: String,
-    secret: SecretString,
-    /// The secrets of the request it is called about, which are not printed
-    /// either.
+    signer: Signer,
+    /// The secrets of the request it is called about, which are not printed.
     held: Vec<SecretString>,
 }
 
 impl AgentService {
-    /// Finds the service and this client's credentials for it, and reads the
-    /// secret. Sends nothing. The service is the configured one, unless it is
-    /// `recorded`.
-    pub async fn open<M: FlagModes>(args: &AgentArgs<M>, recorded: Option<&Url>) -> Result<AgentService, Stop> {
-        let mut inputs = holder::inputs(&args.client)?;
-        inputs.credentials_path = args.credentials.clone();
+    /// Finds the service and the SSH identity to sign with. Sends nothing to
+    /// the service. It is the configured one, unless it is `recorded`.
+    pub async fn open<M: FlagModes>(args: &ClientArgs<M>, recorded: Option<&Url>) -> Result<AgentService, Stop> {
+        let mut inputs = holder::inputs(args)?;
         if let Some(recorded) = recorded {
             // As the flag would, so that nothing else has to be configured and nothing that is wins over it.
             inputs.flags.push(GivenFlag { name: "service-url".to_owned(), value: recorded.to_string() });
@@ -88,25 +73,17 @@ impl AgentService {
         let plain = base.scheme() != "https";
         if plain && !is_loopback(&base) {
             return Err(usage(format_args!(
-                "the client's secret is not sent to {shown}, because it is neither https nor on a loopback address: set service-url to the \
-                 service's https address"
+                "nothing is sent to {shown}, because it is neither https nor on a loopback address: set service-url to the service's https \
+                 address"
             )));
         }
-        let credentials = load_credentials(&inputs).map_err(|problems| {
-            for problem in &problems.0 {
-                say!("error: {problem}");
-            }
-            usage("the client's credentials are not valid; `kynes config validate --mode client` checks them")
-        })?;
-        let Some(credential) = credentials.for_service(&base) else {
-            return Err(usage(format_args!(
-                "there are no credentials for the service at {shown}: add an entry for that URL to ~/.config/kynes/credentials.yml, with the \
-                 name and secret of a client that the service is configured with"
-            )));
+        let Some(identity) = &config.ssh_identity else {
+            return Err(usage(
+                "ssh-identity is not set, and this command signs its calls: set it in client.yml, KYNES_SSH_IDENTITY or --ssh-identity, such \
+                 as comment:kynes-client for a key in the SSH agent or file:~/.ssh/kynes for a key file",
+            ));
         };
-        let secret = credential.secret.resolve_client_secret().await.map_err(|error| {
-            usage(format_args!("the secret of the client {} for the service at {shown} cannot be used: {error}", credential.name))
-        })?;
+        let signer = Signer::find(identity, std::env::var_os("SSH_AUTH_SOCK")).await.map_err(usage)?;
 
         crate::config::vault::ensure_tls_provider();
         let mut builder = reqwest::Client::builder()
@@ -114,7 +91,7 @@ impl AgentService {
             .user_agent(concat!("kynes/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none());
         if plain {
-            // Nothing but this machine sees the secret: no proxy, and `localhost` is a loopback address whatever a resolver says.
+            // Nothing but this machine sees the call: no proxy, and `localhost` is a loopback address whatever a resolver says.
             let loopback = [IpAddr::from(Ipv4Addr::LOCALHOST), IpAddr::from(Ipv6Addr::LOCALHOST)].map(|ip| SocketAddr::new(ip, 0));
             builder = builder.no_proxy().resolve_to_addrs("localhost", &loopback);
         }
@@ -122,8 +99,17 @@ impl AgentService {
             say!("error: cannot build the HTTP client: {}", error.without_url());
             Stop(3)
         })?;
-        // A user name and password in the URL would be sent as credentials of their own, beside the client's.
-        Ok(AgentService { http, base: shown, name: credential.name.clone(), secret, held: Vec::new() })
+        Ok(AgentService { http, base: shown, signer, held: Vec::new() })
+    }
+
+    /// The fingerprint of the key that signs the calls.
+    pub fn fingerprint(&self) -> String {
+        self.signer.fingerprint()
+    }
+
+    /// Whether a certificate goes with that key.
+    pub fn is_certified(&self) -> bool {
+        self.signer.is_certificate()
     }
 
     /// The service's URL, without a user name, password, query or fragment.
@@ -138,8 +124,8 @@ impl AgentService {
 
     /// Sends `body` to the endpoint that answers `T` about the request `id`,
     /// which may hold it open for as long as `hold`, and returns the answer.
-    /// Only what the endpoint is defined to answer is one. Refused credentials
-    /// stop the command.
+    /// Only what the endpoint is defined to answer is one. A refused identity
+    /// stops the command.
     ///
     /// The service may repeat a secret. In an error it is replaced. A
     /// successful answer is never changed, because a changed id, URL or token
@@ -152,6 +138,11 @@ impl AgentService {
     /// Reads an agent endpoint that needs neither a request id nor a body, with the same checks as a submission.
     pub async fn get<T: Defined>(&self) -> Result<Answer<T>, Stop> {
         self.send::<T>(reqwest::Method::GET, None, None, Duration::ZERO).await
+    }
+
+    /// Sends `body` to an agent endpoint that is about no request.
+    pub async fn post<T: Defined>(&self, body: String) -> Result<Answer<T>, Stop> {
+        self.send::<T>(reqwest::Method::POST, None, Some(body), Duration::ZERO).await
     }
 
     async fn send<T: Defined>(
@@ -171,11 +162,17 @@ impl AgentService {
         let shown = url.clone();
         let unreachable =
             |what: &str, error: reqwest::Error| Ok(Answer::None(format!("{what} {shown}: {}", error_chain(&error.without_url()))));
+        // Each call has a proof of its own, also when the same body is sent again.
+        let origin = url.origin().ascii_serialization();
+        let signed = self.signer.sign(method.as_str(), &origin, url.path(), body.as_deref().unwrap_or_default().as_bytes()).await;
+        let Headers { timestamp, nonce, signature } = signed.map_err(usage)?;
         let request = self
             .http
             .request(method, url)
             .timeout(TIMEOUT + hold)
-            .basic_auth(&self.name, Some(self.secret.expose()))
+            .header(TIMESTAMP_HEADER, timestamp)
+            .header(NONCE_HEADER, nonce)
+            .header(SIGNATURE_HEADER, signature)
             .header("Accept", "application/json");
         let request = match body {
             Some(body) => request.header("Content-Type", "application/json").body(body),
@@ -189,9 +186,9 @@ impl AgentService {
         let status = response.status();
         if status == StatusCode::UNAUTHORIZED {
             return Err(usage(format_args!(
-                "the service at {shown} refused the credentials of the client {}: check that the service is configured with that client, and \
-                 that both read the same secret",
-                self.name
+                "the service at {shown} refused the SSH identity with the fingerprint {}: ask an operator whether its key is approved or the CA \
+                 of its certificate trusted, and check that the certificate has not expired and that this machine's clock is right",
+                self.signer.fingerprint()
             )));
         }
         if status.is_redirection() {
@@ -205,7 +202,7 @@ impl AgentService {
         let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
         if status.is_success() && self.is_in(&body) {
             say!(
-                "error: the answer of the service at {shown} holds a secret of this client or a voucher, so nothing of it can be shown: tell \
+                "error: the answer of the service at {shown} holds a secret of this request or a voucher, so nothing of it can be shown: tell \
                  whoever runs the service"
             );
             return Err(Stop(3));
@@ -227,24 +224,15 @@ impl AgentService {
         })
     }
 
-    /// The secrets the service receives, in the forms it does: the client's as
-    /// it is and within the Basic credentials, and those of the request.
-    fn secrets(&self) -> Vec<String> {
-        let secret = self.secret.expose();
-        let held = self.held.iter().map(|secret| secret.expose().to_owned());
-        [secret.to_owned(), STANDARD_NO_PAD.encode(format!("{}:{secret}", self.name))].into_iter().chain(held).collect()
-    }
-
-    /// `text` with each secret replaced wherever it holds it.
+    /// `text` with each secret of the request replaced wherever it holds it.
     fn redacted(&self, text: &str) -> String {
-        self.secrets().iter().fold(text.to_owned(), |text, secret| text.replace(secret, REDACTED))
+        self.held.iter().fold(text.to_owned(), |text, secret| text.replace(secret.expose(), REDACTED))
     }
 
-    /// Whether any text in `value`, or any name in it, holds a secret of this
-    /// client, or a voucher, whosever it is.
+    /// Whether any text in `value`, or any name in it, holds a secret of the
+    /// request, or a voucher, whosever it is.
     fn is_in(&self, value: &Value) -> bool {
-        let secrets = self.secrets();
-        voucher::any_text(value, &|text| secrets.iter().any(|secret| text.contains(secret))) || voucher::is_in(value)
+        voucher::any_text(value, &|text| self.held.iter().any(|secret| text.contains(secret.expose()))) || voucher::is_in(value)
     }
 }
 

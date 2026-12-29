@@ -113,7 +113,7 @@ test("another operator never sees a personal template, and sees the team's", asy
   await others.getByLabel("Label").fill("Merge any repository");
   await others.getByRole("radio", { name: "Team" }).click();
   await expect(
-    others.getByText("This is a team template: every operator and every configured client can read"),
+    others.getByText("This is a team template: every operator and every authenticated client can read"),
   ).toBeVisible();
   await others.getByRole("button", { name: "Save template" }).click();
   await expect(heading(others, "merge-any")).toBeVisible();

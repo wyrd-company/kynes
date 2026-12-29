@@ -378,7 +378,7 @@ export function TemplateEditor({
           )}
           {saveLabel && savedScope === "team" && (
             <p className="text-muted-foreground max-w-prose text-sm">
-              This is a team template: every operator and every configured client can read what you save.
+              This is a team template: every operator and every authenticated client can read what you save.
             </p>
           )}
           <div className="flex flex-wrap items-center gap-3">

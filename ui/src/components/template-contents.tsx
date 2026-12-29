@@ -24,7 +24,7 @@ export function ScopeBadge({ scope }: Pick<Template, "scope">) {
 /** Who a template of this scope reaches. */
 export const SCOPE_MEANS = {
   personal: "Only you can see it.",
-  team: "Every operator can read, change and delete it, and every configured client can read it.",
+  team: "Every operator can read, change and delete it, and every authenticated client can read it.",
 } as const;
 
 /** Who saved a revision, and when. */

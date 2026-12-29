@@ -87,7 +87,7 @@ tasks:
       - cd ui && pnpm exec playwright test
 
   test:openbao:
-    desc: Run the tests of key custody and of clients' secrets against an OpenBao development server in Docker, which it then removes
+    desc: Run the tests of key custody and of SSH certificates against an OpenBao development server in Docker, which it then removes
     vars:
       COMPOSE:
         sh: echo "docker compose --file tests/openbao/compose.yml --project-name kynes-openbao-test-$$"

@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use clap::{Args, ValueEnum};
 use serde_json::{Map, Value, json};
 
-use super::agent::{AgentArgs, AgentService};
-use super::holder::{Stop, usage};
+use super::agent::AgentService;
+use super::holder::{ClientArgs, Stop, usage};
 use super::pickup::{self, RequestId, WaitArgs};
 use super::request::request_identity;
 use super::templates::team_templates;
@@ -39,7 +39,7 @@ pub struct RequestTemplateArgs {
     #[arg(long)]
     json: bool,
     #[command(flatten)]
-    agent: AgentArgs,
+    agent: ClientArgs,
 }
 
 pub async fn run(args: RequestTemplateArgs) -> u8 {
