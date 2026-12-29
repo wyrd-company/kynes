@@ -78,10 +78,14 @@ test("an operator trusts a CA by its pasted key, and removes it", async () => {
   await expect(page.getByText("Paste the CA's OpenSSH public key.")).toBeVisible();
   await page.getByLabel("Label", { exact: true }).fill(label);
   await page.getByLabel("OpenSSH public key").fill("ssh-ed25519 nonsense");
-  await page.getByLabel("Allowed principals").fill("Build Box");
-  await page.getByRole("button", { name: "Add CA" }).click();
-  await expect(page.getByLabel("Allowed principals")).toBeFocused();
-  await expect(page.getByText("Build cannot be a client's name.")).toBeVisible();
+  // A line that is not one name is refused whole: it allows neither the names in it nor any name.
+  for (const line of ["build box", ","]) {
+    await page.getByLabel("Allowed principals").fill(line);
+    await page.getByRole("button", { name: "Add CA" }).click();
+    await expect(page.getByLabel("Allowed principals")).toBeFocused();
+    await expect(page.getByText(`“${line}” cannot be a client's name.`)).toBeVisible();
+  }
+  expect(await call(page, "GET", "/api/client-cas")).toEqual({ "client-cas": [] });
   await page.getByLabel("Allowed principals").fill("build-box\ntools");
   await page.getByRole("button", { name: "Add CA" }).click();
   // The service checks the key.
@@ -171,6 +175,8 @@ test("an operator trusts a CA by its URL and refreshes it, and a failed fetch ke
   await checkView(page, "clients");
   serving.status = 200;
   await item.getByRole("button", { name: "Refresh" }).click();
+  // The alert goes when the refresh starts, so its result says that it is over.
+  await expect(page.getByText("It is the same key.")).toBeVisible();
   await expect(item.getByRole("alert")).toHaveCount(0);
 
   // A CA that another operator removed meanwhile leaves the list.

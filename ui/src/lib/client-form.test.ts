@@ -33,8 +33,8 @@ describe("toNewCa", () => {
     });
   });
 
-  it("reads principals from lines, spaces and commas", () => {
-    expect(toNewCa(form({ principals: "one\ntwo, three\n\n" }))).toMatchObject({
+  it("reads one principal from each line that is not blank", () => {
+    expect(toNewCa(form({ principals: " one\ntwo\r\n\n \nthree \n" }))).toMatchObject({
       "allowed-principals": ["one", "two", "three"],
     });
   });
@@ -52,8 +52,25 @@ describe("caErrors", () => {
     expect(caErrors(form({ label: "x".repeat(201) })).label).toMatch(/200 characters/);
   });
 
+  it("refuses a line that is not one name, and never reads it as several names or as none", () => {
+    for (const line of ["build box", "one,two", "one, two", ",", "one\ttwo"]) {
+      const written = form({ principals: `tools\n${line}` });
+      expect(caErrors(written).principals, line).toContain(`“${line}” cannot be a client's name.`);
+      expect(toNewCa(written)["allowed-principals"], line).toEqual(["tools", line]);
+    }
+    expect(caErrors(form({ principals: "," })).principals).toBeDefined();
+    expect(toNewCa(form({ principals: "," }))["allowed-principals"]).toEqual([","]);
+  });
+
+  it("counts the label without the space around it, as it is sent", () => {
+    const label = "x".repeat(200);
+    expect(caErrors(form({ label: `  ${label} ` }))).toEqual({});
+    expect(toNewCa(form({ label: `  ${label} ` })).label).toBe(label);
+    expect(caErrors(form({ label: ` ${label}x ` })).label).toMatch(/200 characters/);
+  });
+
   it("names the principal that is wrong or repeated", () => {
-    expect(caErrors(form({ principals: "one\nTwo" })).principals).toMatch(/^Two cannot be/);
+    expect(caErrors(form({ principals: "one\nTwo" })).principals).toMatch(/^“Two” cannot be/);
     expect(caErrors(form({ principals: "one\ntwo\none" })).principals).toBe("one is listed twice.");
   });
 });
