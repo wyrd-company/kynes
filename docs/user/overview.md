@@ -20,7 +20,7 @@ A token is written `kynes.<operator>.<biscuit>` and holds no whitespace, so it s
 
 ## Signing, delegating and verifying
 
-An operator creates a keypair once. The private key stays in OpenBao, and only the service uses it. The operator can sign a token directly, review and sign [an agent's request](request-a-token.md), or approve the terms of multiple tokens in advance with [a voucher](use-vouchers.md). A pending request carries no authority. To collect the result, the agent needs both its client's secret and the private pickup information from the original submission.
+An operator creates a keypair once. The private key stays in OpenBao, and only the service uses it. The operator can sign a token directly, review and sign [an agent's request](request-a-token.md), or approve the terms of multiple tokens in advance with [a voucher](use-vouchers.md). A pending request carries no authority. To submit or collect a request, the client signs each HTTPS call with an SSH key or an OpenSSH user certificate from a certificate authority an operator trusts, and collection also requires the private pickup information from the original submission. Operators manage trusted SSH certificate authorities and individual key approvals in **Clients** without restarting the service, and revoking trust stops both new requests and waiting collections immediately.
 
 An operator who signs similar tokens again and again saves what they grant as a [template](use-templates.md), for themselves or for the team, and starts the next token, voucher or request from it. A template carries no authority. A token or voucher keeps the terms the operator approved even when the template is edited or deleted.
 
