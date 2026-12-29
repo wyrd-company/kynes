@@ -16,6 +16,8 @@ import { Toaster } from "@/components/ui/sonner";
 import { ApiError, describeError } from "@/lib/api";
 import { meQuery } from "@/lib/queries";
 import { readRefusal } from "@/lib/sign-in";
+import { AddCaView } from "@/routes/add-ca";
+import { ClientsView } from "@/routes/clients";
 import { EditTemplateView } from "@/routes/edit-template";
 import { KeyView } from "@/routes/key";
 import { NewTemplateView } from "@/routes/new-template";
@@ -228,6 +230,9 @@ const editTemplateRoute = createRoute({
   },
 });
 
+const clientsRoute = createRoute({ getParentRoute: () => appRoute, path: "/clients", component: ClientsView });
+const addCaRoute = createRoute({ getParentRoute: () => appRoute, path: "/clients/add-ca", component: AddCaView });
+
 const keyRoute = createRoute({ getParentRoute: () => appRoute, path: "/key", component: KeyView });
 const settingsRoute = createRoute({ getParentRoute: () => appRoute, path: "/settings", component: SettingsView });
 
@@ -246,6 +251,8 @@ const routeTree = rootRoute.addChildren([
     newTemplateRoute,
     templateDetailRoute,
     editTemplateRoute,
+    clientsRoute,
+    addCaRoute,
     keyRoute,
     settingsRoute,
   ]),
