@@ -45,29 +45,33 @@ It says the configuration is valid, with the files it read, and exits `0`; other
 
 Submitting and collecting requests and listing team templates are signed with an SSH key or an OpenSSH user certificate. `kynes verify` and `kynes attenuate` need neither, so skip this where agents only check and pass on tokens.
 
-Select the one identity to sign with in `~/.config/kynes/client.yml`. This takes the one with the comment `kynes-client` from the SSH agent on `SSH_AUTH_SOCK`, and is all you need when it is a certificate from a CA that [an operator trusts](run-the-service.md#let-agents-submit-requests):
+> **Upgrading from 0.2.0?** Upgrade the `kynes` CLI to `0.3.0` *before* adding `ssh-identity` to `~/.config/kynes/client.yml`. A `0.2.0` CLI rejects a `client.yml` that contains `ssh-identity`, even for `kynes verify`. Kynes `0.3.0` ignores `credentials.yml` and `KYNES_CREDENTIALS` (and removes `--credentials`); once you no longer need to roll back to `0.2.0`, you can delete `credentials.yml`.
+
+Select the one identity to sign with in `~/.config/kynes/client.yml`. This selects the user certificate with the comment `kynes-client` from the SSH agent on `SSH_AUTH_SOCK`, and is all you need when the certificate is signed by a CA that [an operator trusts](run-the-service.md#let-agents-submit-requests):
 
 ```yaml
 service-url: https://kynes.example.com
 ssh-identity: cert:comment:kynes-client
 ```
 
-This signs with an unencrypted OpenSSH private key file. For a key with a passphrase, add it to an SSH agent:
+You can also select an agent identity by SHA-256 fingerprint (`fingerprint:SHA256:<digest>`), with `cert:` or `plain:` in front when the agent holds both a certificate and its plain key.
+
+To sign directly from an unencrypted OpenSSH private key file on disk instead of an SSH agent, use `file:<path>` for a plain key or `cert-file:<path>` when its matching OpenSSH user certificate sits beside it at `<path>-cert.pub`. For a passphrase-protected key, load it into an SSH agent and use a `comment:` or `fingerprint:` selector:
 
 ```yaml
 service-url: https://kynes.example.com
 ssh-identity: file:~/.ssh/kynes
 ```
 
-The [configuration reference](configuration.md#ssh-identity) lists every form. `kynes` signs with that identity alone, sends the signature only over `https` or to a loopback address such as `http://127.0.0.1:8080`, and never sends or prints the private key. Every agent here signs with it, so whoever can use it can submit requests in this client's name.
+The [configuration reference](configuration.md#ssh-identity) lists every form. `kynes` signs with that identity alone, sends the signature only over verified `https` or directly to a loopback address such as `http://127.0.0.1:8080`, never follows redirects, and never sends or prints the private key. Every agent that can reach the selected key or SSH agent signs in this client's name.
 
-When no operator trusts a CA for this machine, enroll its key:
+When no operator trusts a CA for this machine, configure `ssh-identity` to select a **plain** SSH key (not a certificate) and enroll it:
 
 ```sh
 kynes enroll --label build-server --wait
 ```
 
-Tell the operator the fingerprint that it prints, over a channel they trust. The command ends when they have approved the key.
+`--label` proposes a client name (1 to 63 lower-case letters, digits, underscores and hyphens); the operator confirms or replaces it when approving in **Clients**. Compare the SHA-256 fingerprint that `kynes enroll` prints with the operator over a channel they trust. The command exits `0` when the key is approved, `1` if it is rejected or revoked, and `5` if `--timeout` elapses while pending (run `kynes enroll` again to continue waiting). A rejected key can enroll again; a revoked key can never be approved again.
 
 ## Give your agents the skill
 
@@ -115,7 +119,7 @@ On workspaces returning to a 0.2.0 service, use the archive from the [0.2.0 GitH
 )
 ```
 
-Put `$HOME/.local/kynes/0.2.0/bin` before the Homebrew bin directory in the agent runner's `PATH`. Check `kynes --version` from that environment. If the runner keeps a copy of the skill, export it again to that directory. For Claude Code:
+Put `$HOME/.local/kynes/0.2.0/bin` before the Homebrew bin directory in the agent runner's `PATH`. Before running `0.2.0`, remove `ssh-identity` from `~/.config/kynes/client.yml` (a `0.2.0` CLI refuses `client.yml` if `ssh-identity` is present, even for `kynes verify`) and restore `~/.config/kynes/credentials.yml` if this workspace submits requests to the restored `0.2.0` service. Check `kynes --version` and `kynes config validate --mode client` from that environment. If the runner keeps a copy of the skill, export it again to that directory. For Claude Code:
 
 ```bash
 export PATH="$HOME/.local/kynes/0.2.0/bin:$PATH"

@@ -2,8 +2,10 @@
 
 service-url: https://kynes.example.com
 
-# The SSH key or certificate that signs requests, here the one with this
-# comment in the SSH agent. It is not a secret.
+# The SSH key or OpenSSH user certificate that signs agent requests, here the
+# entry with this comment in the SSH agent on SSH_AUTH_SOCK. Other forms are
+# cert:comment:<comment>, plain:comment:<comment>, fingerprint:SHA256:<digest>,
+# file:<path> and cert-file:<path>. The selector is not a secret.
 ssh-identity: comment:kynes-client
 
 # Set to true to make no network call: only pinned keys are used, and

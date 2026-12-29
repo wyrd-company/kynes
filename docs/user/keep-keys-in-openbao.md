@@ -94,7 +94,7 @@ Each block below prints a last line that says what it did. Go on only when you s
 
 **When the service already signs in to OpenBao with an AppRole, do not write this policy yet.** First follow [Check an existing secret id first](#check-an-existing-secret-id-first) to its end, and stop there if a step of it fails: with this policy, whoever holds the secret id reads operators' private keys.
 
-The service creates and reads keys under its prefix and reads its own secrets. For an upgrade, read your policy with `bao policy read kynes` and keep the rules below at the mount and prefix you use. The service no longer reads `kynes/clients/`, so you can remove that rule and those secrets. `bao policy write` replaces the whole named policy. For a new service, save this example as `kynes.hcl`:
+The service creates and reads keys under its prefix and reads its own secrets. For an upgrade from 0.2.0, read your policy with `bao policy read kynes` and keep the rules below at the mount and prefix you use. Kynes 0.3.0 no longer reads `secret/data/kynes/clients/*`, so once you no longer need to roll back to 0.2.0 you can remove that rule and those secrets. `bao policy write` replaces the whole named policy. For a new service, save this example as `kynes.hcl`:
 
 ```hcl
 path "secret/data/kynes/operators/*" {
@@ -209,3 +209,45 @@ bao kv metadata get -mount=secret kynes/operators/<handle>
 ```
 
 Replace `<handle>` with the operator's handle.
+
+## Set up an SSH certificate authority
+
+To let workspaces authenticate agent requests with short-lived OpenSSH user certificates instead of enrolling individual keys, enable OpenBao's SSH secrets engine as a certificate authority. The Kynes service itself needs no OpenBao policy for this mount: it reads the CA's public key from OpenBao's unauthenticated public endpoint, or from the public key an operator pastes into **Clients**.
+
+1. Enable the SSH secrets engine at a mount of your choice (these commands use `ssh`; replace it with your mount path if you choose another) and generate a CA signing key pair:
+
+   ```sh
+   bao secrets enable -path=ssh ssh &&
+   bao write ssh/config/ca generate_signing_key=true
+   ```
+
+2. Check the unauthenticated public key endpoint (`GET /v1/<ssh-mount>/public_key`):
+
+   ```sh
+   curl -fsS https://openbao.example.com:8200/v1/ssh/public_key
+   ```
+
+   It prints a single OpenSSH public key line. In Kynes, open **Clients**, add a trusted CA, and enter either that HTTPS URL or the public key it printed. When you enter a URL, Kynes verifies its HTTPS certificate against the service host's system trust roots (`vault.ca-file` applies only to the service's own OpenBao connection), follows no redirects, and refreshes the cached key automatically when OpenBao rotates the CA.
+
+3. Create a signing role for client user certificates. Kynes accepts only OpenSSH user certificates (`allow_user_certificates=true`), within their validity window, with **no critical options**, and with **exactly one** principal matching `^[a-z0-9][a-z0-9_-]{0,62}$` (that principal becomes the client name shown on requests):
+
+   ```sh
+   bao write ssh/roles/kynes-client \
+     key_type=ca \
+     allow_user_certificates=true \
+     allowed_users="workspace-a,build-box" \
+     default_user="workspace-a" \
+     ttl=10m
+   ```
+
+   List the allowed client names in `allowed_users` (or create one role per workspace with a single allowed principal) and keep `ttl` short so compromised certificates expire quickly. Do not set `allowed_critical_options` or `default_critical_options`: Kynes rejects any certificate carrying a critical option. Noncritical extensions are ignored.
+
+4. Grant the workspace or provisioning system that mints client certificates (not the Kynes service) an OpenBao policy with `capabilities = ["update"]` on `ssh/sign/kynes-client`. To sign a workspace's SSH public key with a single principal:
+
+   ```sh
+   bao write -field=signed_key ssh/sign/kynes-client \
+     public_key=@~/.ssh/kynes.pub \
+     valid_principals=workspace-a
+   ```
+
+   Save the signed certificate beside the private key as `<key>-cert.pub` (for `ssh-identity: cert-file:<path>`) or load the key and certificate into the workspace's SSH agent (for `ssh-identity: cert:comment:<comment>` or `cert:fingerprint:SHA256:<digest>`), as [Install Kynes](install.md#let-its-agents-submit-requests) describes.
