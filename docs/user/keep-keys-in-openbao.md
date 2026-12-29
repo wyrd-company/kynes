@@ -227,7 +227,7 @@ To let workspaces authenticate agent requests with short-lived OpenSSH user cert
    curl -fsS https://openbao.example.com:8200/v1/ssh/public_key
    ```
 
-   It prints a single OpenSSH public key line. In Kynes, open **Clients**, add a trusted CA, and enter either that HTTPS URL or the public key it printed. When you enter a URL, Kynes verifies its HTTPS certificate against the service host's system trust roots (`vault.ca-file` applies only to the service's own OpenBao connection), follows no redirects, and refreshes the cached key automatically when OpenBao rotates the CA.
+   It prints a single OpenSSH public key line. In Kynes, open **Clients**, add a trusted CA, and enter either that HTTPS URL or the public key it printed. When you enter a URL, Kynes verifies its HTTPS certificate against the service host's system trust roots (`vault.ca-file` applies only to the service's own OpenBao connection), follows no redirects, and caches the key locally. Rotating the CA key in OpenBao does not immediately update Kynes: Kynes keeps trusting the cached key until an otherwise valid certificate from an unknown signer triggers an automatic refresh (at most once per minute per CA) or an operator selects **Refresh** in **Clients**. Select **Refresh** immediately after rotating the CA key whenever trust in the previous key must end at rotation.
 
 3. Create a signing role for client user certificates. Kynes accepts only OpenSSH user certificates (`allow_user_certificates=true`), within their validity window, with **no critical options**, and with **exactly one** principal matching `^[a-z0-9][a-z0-9_-]{0,62}$` (that principal becomes the client name shown on requests):
 
@@ -242,12 +242,12 @@ To let workspaces authenticate agent requests with short-lived OpenSSH user cert
 
    List the allowed client names in `allowed_users` (or create one role per workspace with a single allowed principal) and keep `ttl` short so compromised certificates expire quickly. Do not set `allowed_critical_options` or `default_critical_options`: Kynes rejects any certificate carrying a critical option. Noncritical extensions are ignored.
 
-4. Grant the workspace or provisioning system that mints client certificates (not the Kynes service) an OpenBao policy with `capabilities = ["update"]` on `ssh/sign/kynes-client`. To sign a workspace's SSH public key with a single principal:
+4. Grant the workspace or provisioning system that mints client certificates (not the Kynes service) an OpenBao policy with `capabilities = ["update"]` on `ssh/sign/kynes-client`. To sign a workspace's SSH public key with a single principal and save the certificate beside the private key:
 
    ```sh
    bao write -field=signed_key ssh/sign/kynes-client \
-     public_key=@~/.ssh/kynes.pub \
-     valid_principals=workspace-a
+     public_key="@$HOME/.ssh/kynes.pub" \
+     valid_principals=workspace-a > "$HOME/.ssh/kynes-cert.pub"
    ```
 
-   Save the signed certificate beside the private key as `<key>-cert.pub` (for `ssh-identity: cert-file:<path>`) or load the key and certificate into the workspace's SSH agent (for `ssh-identity: cert:comment:<comment>` or `cert:fingerprint:SHA256:<digest>`), as [Install Kynes](install.md#let-its-agents-submit-requests) describes.
+   Configure `ssh-identity: cert-file:~/.ssh/kynes` in `~/.config/kynes/client.yml` to sign with that key and certificate on disk, or load the key and certificate into the workspace's SSH agent and select it with `cert:comment:<comment>` or `cert:fingerprint:SHA256:<digest>`, as [Install Kynes](install.md#let-its-agents-submit-requests) describes.

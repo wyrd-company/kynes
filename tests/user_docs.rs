@@ -665,22 +665,7 @@ fn http_api() -> String {
         write!(page, "\n## {title}\n\n{}\n", prose(tag["description"].as_str().unwrap())).unwrap();
         if name == "agent" {
             let scheme = root["components"]["securitySchemes"]["client"]["description"].as_str().unwrap();
-            write!(
-                page,
-                "\nEvery call under `/api/agent/`, including retries and polls, sends one `Kynes-Timestamp`, one `Kynes-Nonce` and one \
-                 `Kynes-Signature` header.\n\n`Kynes-Signature`: {}\n\nSign these seven ASCII lines joined by a single LF (`\\n`) with no \
-                 trailing LF, where each digest is 64 lower-case hexadecimal SHA-256 digits:\n\n```text\n<HTTP method>\n<service origin>\n\
-                 <request target>\n<SHA-256 of body>\n<Kynes-Timestamp>\n<Kynes-Nonce>\n<SHA-256 of SSHSIG public key field contents>\n```\n\n\
-                 The service origin is the ASCII serialization of the service's configured `public-url` origin (scheme, host and non-default \
-                 port, with no trailing slash). The request target is the raw encoded path (including any `public-url` path prefix) and \
-                 literal `?query` when present. Accepted key types are `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, \
-                 `ecdsa-sha2-nistp521` and `ssh-rsa` (with `rsa-sha2-256` or `rsa-sha2-512` signatures), and their `-cert-v01@openssh.com` \
-                 OpenSSH user certificate forms. A plain key must be approved (except on `/api/agent/enroll`), and a user certificate must be \
-                 within its validity window, carry no critical options, hold exactly one principal matching `^[a-z0-9][a-z0-9_-]{{0,62}}$`, \
-                 and be signed by a trusted CA whose allowlist permits that principal.\n",
-                prose(scheme)
-            )
-            .unwrap();
+            writeln!(page, "\n{}", scheme.trim()).unwrap();
         }
         for (path, item) in root["paths"].as_object().unwrap() {
             for method in ["get", "put", "post", "delete", "patch"] {
@@ -1221,11 +1206,12 @@ fn documented_blocks(page: &str, from: Option<&str>, to: Option<&str>) -> Vec<St
 
 const CHECK_SECRET_ID: &str = "Check an existing secret id first";
 const WRITE_POLICY: &str = "Write a policy for the service";
+const SSH_CA: &str = "Set up an SSH certificate authority";
 
 #[test]
 fn the_documented_commands_that_create_a_secret_show_it_to_nobody() {
     let machines = Machines::new(&[]);
-    machines.run_all(&documented_blocks("keep-keys-in-openbao", Some(WRITE_POLICY), None));
+    machines.run_all(&documented_blocks("keep-keys-in-openbao", Some(WRITE_POLICY), Some(SSH_CA)));
     machines.check();
     assert_eq!(machines.state("stored").into_keys().collect::<Vec<_>>(), ["kynes.service"]);
     assert_eq!(machines.files().into_keys().collect::<Vec<_>>(), [SECRET_ID_FILE]);
@@ -1256,7 +1242,7 @@ fn an_upgrading_operator_replaces_a_readable_secret_id_before_writing_the_policy
     // Setting up again leaves the readable file as it is, and creates no secret id.
     let machines = Machines::new(&[(SECRET_ID_FILE, OLD_SECRET_ID)]);
     let ids = machines.state("ids");
-    for block in documented_blocks("keep-keys-in-openbao", Some("Let the service sign in to OpenBao"), None) {
+    for block in documented_blocks("keep-keys-in-openbao", Some("Let the service sign in to OpenBao"), Some(SSH_CA)) {
         machines.run(&block, None);
     }
     assert_eq!(machines.files(), BTreeMap::from([(SECRET_ID_FILE.to_owned(), (OLD_SECRET_ID.to_owned(), 0o644))]));
@@ -1320,12 +1306,15 @@ fn an_upgrading_operator_replaces_a_readable_secret_id_before_writing_the_policy
 #[test]
 fn a_documented_block_stops_at_a_failed_command_and_can_be_finished_afterwards() {
     let old = [(SECRET_ID_FILE, OLD_SECRET_ID)];
+    let ssh_pub = [("service/.ssh/kynes.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample workspace-a\n")];
     let openbao = "keep-keys-in-openbao";
-    let fresh = [documented_blocks(openbao, None, Some(CHECK_SECRET_ID)), documented_blocks(openbao, Some(WRITE_POLICY), None)].concat();
+    let fresh =
+        [documented_blocks(openbao, None, Some(CHECK_SECRET_ID)), documented_blocks(openbao, Some(WRITE_POLICY), Some(SSH_CA))].concat();
     let mut walked = 0;
     for (what, blocks, files) in [
         ("Replace the secret id", documented_blocks(openbao, Some(CHECK_SECRET_ID), Some(WRITE_POLICY)), &old[..]),
         ("Set up OpenBao", fresh, &[]),
+        ("Set up an SSH CA", documented_blocks(openbao, Some(SSH_CA), None), &ssh_pub[..]),
         ("Set up the service", documented_blocks("run-the-service", None, Some("Upgrade")), &[]),
         ("Install Kynes", documented_blocks("install", None, None), &[]),
     ] {
