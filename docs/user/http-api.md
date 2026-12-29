@@ -60,11 +60,13 @@ Report that the service, its database and OpenBao are reachable.
 
 Requests from agents, signed with an SSH key or certificate of the client they run in.
 
-Every call under `/api/agent/`, including retries and polls, sends one `Kynes-Timestamp`, one `Kynes-Nonce` and one `Kynes-Signature` header.
+Every call under `/api/agent/`, including enrollment, retries and polls, must send exactly one `Kynes-Timestamp`, one `Kynes-Nonce` and one `Kynes-Signature` header. A session or HTTP Basic credentials alone answer 401 `client-unauthorized`. Agent responses carry `Cache-Control: no-store`.
 
-`Kynes-Signature`: The binary OpenSSH SSHSIG envelope over the call, in standard padded base64 on one line, with the namespace `kynes-agent-v1` and the hash algorithm `sha512`. It holds the public key or certificate that signed. The headers `Kynes-Timestamp` and `Kynes-Nonce` go with it.
+- `Kynes-Timestamp`: UTC Unix time in whole seconds as an unsigned decimal integer without leading zeroes (`0` or `[1-9][0-9]*`), within 60 seconds of the service's current Unix second (inclusive).
+- `Kynes-Nonce`: 16 cryptographically random bytes in URL-safe base64 without padding, fresh on every call including retries with an identical body. Each `(underlying key fingerprint, nonce)` pair is accepted at most once through the end of that timestamp's 60-second window.
+- `Kynes-Signature`: the binary OpenSSH SSHSIG version 1 envelope in standard padded base64 on one line, without PEM armor, using namespace `kynes-agent-v1`, an empty reserved field and hash algorithm `sha512` over the seven-line payload below. Its public key field holds the selected public key or complete OpenSSH user certificate in SSH wire format; no separate client name or key header is sent.
 
-Sign these seven ASCII lines joined by a single LF (`\n`) with no trailing LF, where each digest is 64 lower-case hexadecimal SHA-256 digits:
+Sign these seven ASCII lines joined by a single LF (`\n`), with no trailing LF and no surrounding spaces or indentation, where each digest is 64 lower-case hexadecimal SHA-256 digits:
 
 ```text
 <HTTP method>
@@ -76,7 +78,13 @@ Sign these seven ASCII lines joined by a single LF (`\n`) with no trailing LF, w
 <SHA-256 of SSHSIG public key field contents>
 ```
 
-The service origin is the ASCII serialization of the service's configured `public-url` origin (scheme, host and non-default port, with no trailing slash). The request target is the raw encoded path (including any `public-url` path prefix) and literal `?query` when present. Accepted key types are `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521` and `ssh-rsa` (with `rsa-sha2-256` or `rsa-sha2-512` signatures), and their `-cert-v01@openssh.com` OpenSSH user certificate forms. A plain key must be approved (except on `/api/agent/enroll`), and a user certificate must be within its validity window, carry no critical options, hold exactly one principal matching `^[a-z0-9][a-z0-9_-]{0,62}$`, and be signed by a trusted CA whose allowlist permits that principal.
+- `<HTTP method>`: the exact HTTP method as sent (`GET` or `POST`).
+- `<service origin>`: the URL Standard ASCII serialization of the origin of the service's configured `public-url` (scheme, host and non-default port, with no trailing slash; never derived from forwarding headers or `Host`).
+- `<request target>`: the exact raw encoded path starting with `/` (including any `public-url` path prefix without trailing slashes) and literal `?` and query when present, preserving escapes, parameter order and duplicates without decoding or sorting.
+- `<SHA-256 of body>`: SHA-256 of the exact raw request body bytes after HTTP transfer framing and before JSON parsing, including whitespace. `GET` has the empty body; `POST` sends uncompressed `application/json` up to 65536 bytes. A `Content-Encoding` header or non-empty `GET` body answers 400 `bad-request`, and a `POST` without JSON content type answers 415 `not-json`.
+- `<SHA-256 of SSHSIG public key field contents>`: SHA-256 of the exact SSH public key or certificate wire blob inside the SSHSIG envelope's public key field, excluding its outer 4-byte SSH string length prefix. This binds the choice of plain key or specific certificate even when they share the same signing key.
+
+Accepted key types are `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521` and `ssh-rsa`, and their `-cert-v01@openssh.com` OpenSSH user certificate forms. Both the SSHSIG signature and any certificate signature must use the matching plain signature algorithm, with only `rsa-sha2-256` or `rsa-sha2-512` for RSA; malformed encodings, trailing data and unsupported algorithms are rejected. Fingerprints use OpenSSH's `SHA256:` followed by the unpadded standard base64 SHA-256 digest of the plain public key blob. A revoked fingerprint fails even with a certificate. A plain key must be approved (except on `/api/agent/enroll`, where a revoked key answers 403 `client-revoked`). A user certificate (type 1) must satisfy `valid_after <= now < valid_before` in UTC Unix seconds, carry no critical options (noncritical extensions are ignored), hold exactly one principal matching `^[a-z0-9][a-z0-9_-]{0,62}$`, and be signed by a currently trusted CA whose principal allowlist (if set) permits that principal. Malformed, missing or repeated proof headers, invalid signatures, stale or replayed proofs and failed trust checks all answer 401 `client-unauthorized` before JSON parsing; exceeding replay-cache capacity answers 503 `replay-cache-full`.
 
 ### `GET /api/agent/enroll`
 
