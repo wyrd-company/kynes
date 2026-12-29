@@ -9,7 +9,6 @@ use serde_json::{Map, Value, json};
 use super::Cli;
 use super::holder::TOKEN_ENV;
 use super::voucher::VOUCHER_ENV;
-use crate::config::credentials::CREDENTIALS_ENV;
 use crate::config::{CONFIG_ENV, Mode};
 
 /// The ontology's format for a CLI command specification.
@@ -19,7 +18,6 @@ pub const FORMAT: &str = "https://commonclischema.org/draft/2026-04/schema";
 fn env_vars(id: &str) -> Vec<String> {
     match id {
         "config" => vec![CONFIG_ENV.to_owned()],
-        "credentials" => vec![CREDENTIALS_ENV.to_owned()],
         "token_file" | "token_stdin" => vec![TOKEN_ENV.to_owned()],
         "voucher_file" | "voucher_stdin" => vec![VOUCHER_ENV.to_owned()],
         "as" => ["T3CODE_THREAD_ID", "DAG_NAME", "DAG_RUN_ID"].map(str::to_owned).to_vec(),

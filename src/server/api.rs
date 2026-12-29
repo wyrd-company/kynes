@@ -2,6 +2,7 @@
 //!
 //! A handler reads its input into the `token` module's types and maps that module's errors to responses, so no token rule is repeated here. `docs/specifications/http-api.openapi.yml` defines every route and body, and the test suite holds the service to it.
 
+mod clients;
 mod templates;
 mod vouchers;
 
@@ -13,7 +14,7 @@ use axum::body::Bytes;
 use axum::extract::{FromRequest, FromRequestParts, Path, RawQuery, Request, State};
 use axum::handler::Handler;
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, any};
 use axum::{Extension, Json, Router, middleware};
@@ -24,7 +25,7 @@ use serde_path_to_error::Segment as PathSegment;
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 
-use super::auth::clients::{self, Client};
+use super::auth::clients::{self as client_auth, Client, Signer};
 use super::auth::{Changing, Operator, require_page_operator, sign_in};
 use super::custody::{SignError, Signed, ToSign};
 use super::log::log;
@@ -36,9 +37,6 @@ use super::terms::{self, Nonconforming, OperatorChoice, Terms, TermsGrant};
 use super::{Attempt, Service, Unstored};
 use crate::identity::{Identity, IdentityError, Kind};
 use crate::token::{self, Grant, GrantEntry, OPERATOR_GRANT, RequestError, TokenRequest};
-
-/// Maximum JSON body size of a submitted request.
-const MAX_SUBMISSION_BYTES: usize = 64 * 1024;
 
 /// Maximum number of grants or directives accepted in a submitted request.
 const MAX_REQUEST_ROWS: usize = 100;
@@ -95,16 +93,17 @@ impl ApiError {
         ApiError::new(
             StatusCode::UNAUTHORIZED,
             "client-unauthorized",
-            "Send the name and secret of a client that this service is configured with, as HTTP Basic credentials.",
+            "Sign the call with an SSH key that an operator approved or a user certificate from a CA that an operator trusts, and check this \
+             machine's clock.",
         )
     }
 
-    pub fn client_secret_unavailable(detail: impl Into<String>) -> ApiError {
+    pub(super) fn replay_cache_full() -> ApiError {
         ApiError::server_error(
             StatusCode::SERVICE_UNAVAILABLE,
-            "client-secret-unavailable",
-            "The client's secret could not be read. Try again, or check the service logs.",
-            detail,
+            "replay-cache-full",
+            "Too many calls were signed within a minute or two. Try again later.",
+            "a cache of accepted proofs has no room",
         )
     }
 
@@ -279,7 +278,7 @@ fn check_body(bytes: &[u8], presents: Option<&str>) -> Result<(), ApiError> {
 }
 
 /// The fields of any body that hold a list.
-const LISTS: [&str; 3] = ["grants", "directives", "names"];
+const LISTS: [&str; 4] = ["grants", "directives", "names", "allowed-principals"];
 
 fn refuse_misplaced_lists(value: &Value, at: &str) -> Result<(), ApiError> {
     let Value::Object(fields) = value else { return Ok(()) };
@@ -604,7 +603,7 @@ struct Routes {
     router: Router<Arc<Service>>,
     /// The session POST, PUT and DELETE routes that [`router`] puts behind the page operator check.
     session_changes: Router<Arc<Service>>,
-    /// The routes under [`AGENT_PATH`], which [`router`] puts behind the check of the client's credentials.
+    /// The routes under [`AGENT_PATH`], which [`router`] puts behind the check of who signed the call.
     agent: Router<Arc<Service>>,
     endpoints: Vec<(Method, &'static str)>,
 }
@@ -646,6 +645,8 @@ fn routes() -> Routes {
         .get("/api/public/operators", list_operators)
         .get("/api/public/operators/{operator}", get_operator)
         .get("/api/public/revocations", list_revocations)
+        .get("/api/agent/enroll", clients::enrollment)
+        .post("/api/agent/enroll", clients::enroll)
         .get("/api/agent/templates", templates::list_for_agents)
         .post("/api/agent/requests", submit_request)
         .post("/api/agent/requests/{id}/pickup", pick_up)
@@ -674,6 +675,14 @@ fn routes() -> Routes {
         .post("/api/vouchers/preview", vouchers::preview)
         .get("/api/vouchers/{id}", vouchers::get)
         .post("/api/vouchers/{id}/cancel", vouchers::cancel)
+        .get("/api/client-cas", clients::list_cas)
+        .post("/api/client-cas", clients::add_ca)
+        .post("/api/client-cas/{id}/refresh", clients::refresh_ca)
+        .delete("/api/client-cas/{id}", clients::remove_ca)
+        .get("/api/client-keys", clients::list_keys)
+        .post("/api/client-keys/{id}/approve", clients::approve_key)
+        .post("/api/client-keys/{id}/reject", clients::reject_key)
+        .post("/api/client-keys/{id}/revoke", clients::revoke_key)
         .get("/api/grant-names", get_grant_names)
         .put("/api/grant-names", set_grant_names)
 }
@@ -683,13 +692,14 @@ pub fn endpoints() -> Vec<(Method, &'static str)> {
     routes().endpoints
 }
 
-/// The HTTP interface's routes. Any other path under `/api/` answers 404, and a route called with a method it does not serve answers 405, both with an `Error` body. Under `/api/agent/` even those need a client's credentials.
+/// The HTTP interface's routes. Any other path under `/api/` answers 404, and a route called with a method it does not serve answers 405, both with an `Error` body. Under `/api/agent/` even those need a trusted client's signature.
 pub fn router(service: Arc<Service>) -> Router {
     let Routes { router, session_changes, agent, .. } = routes();
     let agent = agent
+        .route(AGENT_PATH, any(unknown_path))
         .route("/api/agent/{*rest}", any(unknown_path))
         .method_not_allowed_fallback(method_not_allowed)
-        .route_layer(middleware::from_fn_with_state(service.clone(), clients::require));
+        .route_layer(middleware::from_fn_with_state(service.clone(), client_auth::require));
     router
         .merge(session_changes.route_layer(middleware::from_fn_with_state(service.clone(), require_page_operator)))
         .route("/api/{*rest}", any(unknown_path))
@@ -729,7 +739,7 @@ async fn list_revocations(State(service): State<Arc<Service>>) -> Result<Json<Va
     Ok(Json(json!({ "revoked": revoked })))
 }
 
-fn check_json_header(headers: &HeaderMap) -> Result<(), ApiError> {
+pub(super) fn check_json_header(headers: &HeaderMap) -> Result<(), ApiError> {
     let json = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -815,9 +825,9 @@ struct SubmittedToken {
     _kind: RequestKind,
     #[serde(rename = "pickup-hash")]
     _pickup_hash: PickupHash,
-    #[serde(default, deserialize_with = "optional_text")]
+    #[serde(default, deserialize_with = "deserialize_given")]
     label: Option<String>,
-    #[serde(default, deserialize_with = "optional_text")]
+    #[serde(default, deserialize_with = "deserialize_given")]
     template: Option<String>,
     subject: SubjectBody,
     #[serde(default)]
@@ -832,8 +842,9 @@ struct SubmittedToken {
     lifetime_seconds: Option<i64>,
 }
 
-fn optional_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
-    String::deserialize(deserializer).map(Some)
+/// Reads a field that may be left out and is not null when it is there.
+fn deserialize_given<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 /// The stored proposal. Only a template can leave a grant blank. Old proposals have no source.
@@ -924,12 +935,8 @@ impl ProposedToken {
 async fn submit_request(
     State(service): State<Arc<Service>>,
     Extension(Client(client)): Extension<Client>,
-    request: Request,
+    bytes: Bytes,
 ) -> Result<Response, ApiError> {
-    check_json_header(request.headers())?;
-    let bytes = axum::body::to_bytes(request.into_body(), MAX_SUBMISSION_BYTES).await.map_err(|_| {
-        ApiError::bad_request(format!("The request body is larger than {MAX_SUBMISSION_BYTES} bytes or could not be read."))
-    })?;
     // The same submission sent again is recognised before anything else about it is checked, because what it depends on may have changed since.
     let submission_hash = sha256(&bytes);
     let pickup_hash = deserialize::<SubmittedPickupHash>(&bytes).map(|submitted| submitted.pickup_hash);
@@ -1063,40 +1070,31 @@ struct PickupBody {
     wait_seconds: u64,
 }
 
-async fn pick_up(State(service): State<Arc<Service>>, Segment(id): Segment, request: Request) -> Response {
-    let mut response = picked_up(&service, &id, request).await.into_response();
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-}
-
-async fn picked_up(service: &Service, id: &str, request: Request) -> Result<Json<Value>, ApiError> {
-    check_json_header(request.headers())?;
-    let headers = request.headers().clone();
-    let JsonBody(PickupBody { pickup_secret, wait_seconds }) = JsonBody::from_request(request, &()).await?;
+async fn pick_up(
+    State(service): State<Arc<Service>>,
+    Extension(signer): Extension<Signer>,
+    Segment(id): Segment,
+    JsonBody(PickupBody { pickup_secret, wait_seconds }): JsonBody<PickupBody>,
+) -> Result<Json<Value>, ApiError> {
     if wait_seconds > MAX_WAIT_SECONDS {
         return Err(ApiError::invalid("wait-seconds", format!("a pickup waits for at most {MAX_WAIT_SECONDS} seconds")));
     }
     let pickup_hash = PickupHash::of(&pickup_secret).0;
     let until = tokio::time::Instant::now() + Duration::from_secs(wait_seconds);
     let mut progress = service.progress();
-    let mut waited = false;
-    let read = async || service.store().pick_up(id, &pickup_hash).await?.ok_or_else(no_request);
-    let mut found = loop {
-        let found = read().await?;
-        let undecided = matches!(found.0.status, RequestStatus::Pending | RequestStatus::Issuing);
-        if !undecided || wait_seconds == 0 || service.is_stopping() {
+    let found = loop {
+        let over = service.is_stopping() || tokio::time::Instant::now() >= until;
+        let found = service.store().pick_up(&id, &pickup_hash).await?;
+        // The client may have lost its trust while it waited. What is stored about it is read after the result, so a result that came later than the loss is never handed over.
+        service.clients().recheck(&service, &signer).await?;
+        let found = found.ok_or_else(no_request)?;
+        if over || !matches!(found.0.status, RequestStatus::Pending | RequestStatus::Issuing) {
             break found;
         }
-        waited = true;
-        if tokio::time::timeout_at(until, progress.changed()).await.is_err() {
-            break found;
-        }
+        // The end of a certificate is no event that anyone tells of.
+        let untrusted = signer.ends_in(service.now().unix_timestamp()).and_then(|ends| tokio::time::Instant::now().checked_add(ends));
+        let _ = tokio::time::timeout_at(untrusted.map_or(until, |at| at.min(until)), progress.changed()).await;
     };
-    if waited {
-        // The client's secret may have been changed because someone else has it. Checking it can take a while, in which the token may have been revoked.
-        service.clients().authenticate(&headers).await?;
-        found = read().await?;
-    }
     let (record, token, voucher) = found;
     let status = match record.status {
         RequestStatus::Pending | RequestStatus::Issuing => "pending",
@@ -1584,9 +1582,8 @@ mod tests {
             "subject": { "kind": "t3-thread", "id": "release-thread" }
         })
         .to_string();
-        let submit = |service, body| async move {
-            let request = Request::builder().header(header::CONTENT_TYPE, "application/json").body(axum::body::Body::from(body)).unwrap();
-            submit_request(State(service), Extension(Client("workspace".to_owned())), request).await.unwrap()
+        let submit = |service, body: String| async move {
+            submit_request(State(service), Extension(Client("workspace".to_owned())), Bytes::from(body)).await.unwrap()
         };
 
         // The first copy has already looked for a stored request, and has yet to look up the template.
@@ -1731,9 +1728,8 @@ mod tests {
             "kind": "voucher", "pickup-hash": pickup_hash, "voucher-hash": "a".repeat(64),
             "label": "Release", "requested-by": { "kind": "other", "id": "requester" }
         });
-        let request =
-            Request::builder().header(header::CONTENT_TYPE, "application/json").body(axum::body::Body::from(body.to_string())).unwrap();
-        let result = submit_request(State(service.clone()), Extension(Client("workspace".to_owned())), request).await.unwrap();
+        let body = Bytes::from(body.to_string());
+        let result = submit_request(State(service.clone()), Extension(Client("workspace".to_owned())), body).await.unwrap();
         assert_eq!(result.status(), StatusCode::CREATED);
         let reply: Value = serde_json::from_slice(&axum::body::to_bytes(result.into_body(), 4096).await.unwrap()).unwrap();
         let id = reply["id"].as_str().unwrap().to_owned();

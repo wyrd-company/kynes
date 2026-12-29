@@ -329,7 +329,7 @@ async fn no_answer_to_anyone_else_holds_a_personal_template() {
         }
     }
     assert!(asked >= 24, "{asked}");
-    let agent = harness.agent_call(Method::GET, "/api/agent/templates", Some(&basic(WORKSPACE)), None).await;
+    let agent = harness.agent_call(Method::GET, "/api/agent/templates", Some(&WORKSPACE), None).await;
     assert!(!agent.text.to_lowercase().contains("hidden"), "{}", agent.text);
 }
 
@@ -447,8 +447,7 @@ async fn agents_list_only_current_team_terms_and_a_request_keeps_the_revision_as
     harness.created(&bob, "personal", "secret", &labelled("Bob's private label")).await;
 
     // The listing has no owner, author, timestamp or history, even when a personal template has the same name.
-    let credentials = basic(WORKSPACE);
-    let list = || harness.agent_call(Method::GET, "/api/agent/templates", Some(&credentials), None);
+    let list = || harness.agent_call(Method::GET, "/api/agent/templates", Some(&WORKSPACE), None);
     let mut first = release();
     first["id"] = json!(id);
     first["name"] = json!("release");
@@ -539,7 +538,7 @@ async fn a_personal_template_confirms_existence_only_and_only_its_owner_can_see_
     assert_refused(&harness.deny(&pickup, &bob).await, NOT_FOUND, "not-found");
     assert_refused(&harness.approve(&pickup, &bob, &json!({})).await, NOT_FOUND, "not-found");
     assert_eq!(harness.collect(&pickup, 0).await.body, json!({ "status": "pending" }));
-    let wrong = harness.agent_call(Method::POST, &pickup.uri(), Some(&basic(OTHER)), Some(json!({ "pickup-secret": "wrong" }))).await;
+    let wrong = harness.agent_call(Method::POST, &pickup.uri(), Some(&OTHER), Some(json!({ "pickup-secret": "wrong" }))).await;
     assert_refused(&wrong, NOT_FOUND, "not-found");
 
     // Deleting a template grants no other operator access to one of its pending requests.
@@ -734,7 +733,7 @@ async fn a_proposal_can_be_saved_to_either_scope_without_disclosing_a_personal_t
     assert_eq!(harness.collect(&revision, 0).await.body, json!({ "status": "approved" }));
     assert_eq!(harness.template(&alice, &alice_personal).await.body["label"], "Approved personal terms");
     assert_eq!(harness.template(&bob, &bob_personal).await.body["label"], "Bob's private terms");
-    let listed = harness.agent_call(Method::GET, "/api/agent/templates", Some(&basic(WORKSPACE)), None).await;
+    let listed = harness.agent_call(Method::GET, "/api/agent/templates", Some(&WORKSPACE), None).await;
     assert_eq!(listed.body.as_array().unwrap().len(), 1);
     assert_eq!(listed.body[0]["id"], team_id);
 }
@@ -781,8 +780,7 @@ async fn a_template_proposal_cannot_present_a_voucher_or_leave_half_an_approval(
     connection.execute_batch("DROP TRIGGER fail_template_decision").unwrap();
     assert_eq!(harness.approve(&pickup, &alice, &save).await.status, StatusCode::CREATED);
     assert_eq!(harness.listed(&alice).await, ["existing", "release"]);
-    let without_pickup =
-        harness.agent_call(Method::POST, &pickup.uri(), Some(&basic(WORKSPACE)), Some(json!({ "pickup-secret": "wrong" }))).await;
+    let without_pickup = harness.agent_call(Method::POST, &pickup.uri(), Some(&WORKSPACE), Some(json!({ "pickup-secret": "wrong" }))).await;
     assert_refused(&without_pickup, NOT_FOUND, "not-found");
     assert!(!harness.database_text().contains(&pickup.secret));
 }

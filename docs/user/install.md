@@ -43,34 +43,31 @@ It says the configuration is valid, with the files it read, and exits `0`; other
 
 ## Let its agents submit requests
 
-Submitting and collecting requests and listing team templates require the name and secret of a client, the place your agents run in, such as this workspace. `kynes verify` and `kynes attenuate` need neither, so skip this where agents only check and pass on tokens.
+Submitting and collecting requests and listing team templates are signed with an SSH key or an OpenSSH user certificate. `kynes verify` and `kynes attenuate` need neither, so skip this where agents only check and pass on tokens.
 
-Whoever runs the service [adds the client](run-the-service.md#let-agents-submit-requests), and tells you its name and where to read its secret. Write both in `~/.config/kynes/credentials.yml`, under the URL that `client.yml` has. This reads the secret from a file. The [same steps](run-the-service.md#let-agents-submit-requests) put it there, readable only by the user your agents run as, without showing it:
-
-```yaml
-https://kynes.example.com:
-  name: my-workspace
-  secret:
-    file: ~/.config/kynes/client-secret
-```
-
-This reads it from OpenBao, through the socket of an agent that authenticates for this machine:
+Select the one identity to sign with in `~/.config/kynes/client.yml`. This takes the one with the comment `kynes-client` from the SSH agent on `SSH_AUTH_SOCK`, and is all you need when it is a certificate from a CA that [an operator trusts](run-the-service.md#let-agents-submit-requests):
 
 ```yaml
-https://kynes.example.com:
-  name: my-workspace
-  secret:
-    vault:
-      address: unix:///run/openbao/agent.sock
-      path: kynes/clients/my-workspace
-      key: secret
-      auth:
-        mode: none
+service-url: https://kynes.example.com
+ssh-identity: cert:comment:kynes-client
 ```
 
-A `command` that prints the secret works too; the [configuration reference](configuration.md#client-credentials) lists every field. `kynes config validate --mode client` checks this file with the rest, and reads no secret.
+This signs with an unencrypted OpenSSH private key file. For a key with a passphrase, add it to an SSH agent:
 
-Every agent here shares the secret, and whoever reads it can submit requests in this client's name, so keep it readable only by the user your agents run as. `kynes` sends it to that one URL, over `https` or to a loopback address such as `http://127.0.0.1:8080`, and never prints it.
+```yaml
+service-url: https://kynes.example.com
+ssh-identity: file:~/.ssh/kynes
+```
+
+The [configuration reference](configuration.md#ssh-identity) lists every form. `kynes` signs with that identity alone, sends the signature only over `https` or to a loopback address such as `http://127.0.0.1:8080`, and never sends or prints the private key. Every agent here signs with it, so whoever can use it can submit requests in this client's name.
+
+When no operator trusts a CA for this machine, enroll its key:
+
+```sh
+kynes enroll --label build-server --wait
+```
+
+Tell the operator the fingerprint that it prints, over a channel they trust. The command ends when they have approved the key.
 
 ## Give your agents the skill
 
@@ -83,9 +80,9 @@ kynes skill > ~/.claude/skills/kynes/SKILL.md
 
 The skill is compiled into the binary, so print it again after you upgrade `kynes`.
 
-## Restore the 0.1.4 CLI and skill
+## Restore the 0.2.0 CLI and skill
 
-On workspaces returning to a 0.1.4 service, use the archive from the [0.1.4 GitHub release](https://github.com/wyrd-company/kynes/releases/tag/0.1.4). Run the following in Bash. It selects the archive for this machine, verifies it against the published checksum, and installs the binary in a directory for this version. It needs `curl`, `tar`, and either `sha256sum` or `shasum`.
+On workspaces returning to a 0.2.0 service, use the archive from the [0.2.0 GitHub release](https://github.com/wyrd-company/kynes/releases/tag/0.2.0). Run the following in Bash. It selects the archive for this machine, verifies it against the published checksum, and installs the binary in a directory for this version. It needs `curl`, `tar`, and either `sha256sum` or `shasum`.
 
 ```bash
 (
@@ -94,12 +91,12 @@ On workspaces returning to a 0.1.4 service, use the archive from the [0.1.4 GitH
     Linux:x86_64) platform=x86_64-unknown-linux-gnu ;;
     Linux:aarch64|Linux:arm64) platform=aarch64-unknown-linux-gnu ;;
     Darwin:arm64) platform=aarch64-apple-darwin ;;
-    *) echo 'No Kynes 0.1.4 archive for this platform.' >&2; exit 1 ;;
+    *) echo 'No Kynes 0.2.0 archive for this platform.' >&2; exit 1 ;;
   esac
-  package="kynes-0.1.4-$platform"
+  package="kynes-0.2.0-$platform"
   archive="$package.tar.gz"
-  release_url=https://github.com/wyrd-company/kynes/releases/download/0.1.4
-  install_dir="$HOME/.local/kynes/0.1.4/bin"
+  release_url=https://github.com/wyrd-company/kynes/releases/download/0.2.0
+  install_dir="$HOME/.local/kynes/0.2.0/bin"
   scratch=$(mktemp -d)
   trap 'rm -rf -- "${scratch:?}"' EXIT
   cd "$scratch"
@@ -118,10 +115,10 @@ On workspaces returning to a 0.1.4 service, use the archive from the [0.1.4 GitH
 )
 ```
 
-Put `$HOME/.local/kynes/0.1.4/bin` before the Homebrew bin directory in the agent runner's `PATH`. Check `kynes --version` from that environment. If the runner keeps a copy of the skill, export it again to that directory. For Claude Code:
+Put `$HOME/.local/kynes/0.2.0/bin` before the Homebrew bin directory in the agent runner's `PATH`. Check `kynes --version` from that environment. If the runner keeps a copy of the skill, export it again to that directory. For Claude Code:
 
 ```bash
-export PATH="$HOME/.local/kynes/0.1.4/bin:$PATH"
+export PATH="$HOME/.local/kynes/0.2.0/bin:$PATH"
 kynes --version &&
   mkdir -p ~/.claude/skills/kynes &&
   kynes skill > ~/.claude/skills/kynes/SKILL.md

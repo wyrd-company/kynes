@@ -7,7 +7,7 @@
 //! cargo run --example dev-service -- 127.0.0.1:0
 //! ```
 //!
-//! The one argument is the address to listen on. It prints `listening on <url>` on standard error once it accepts requests. Agents submit requests to it as the client `development`, whose secret is `CLIENT_SECRET` below.
+//! The one argument is the address to listen on. It prints `listening on <url>` on standard error once it accepts requests. It trusts one client, `development`, whose private key is `examples/development-client-key`. It also takes the URL of a client CA on a loopback address over `http`.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -17,18 +17,39 @@ use axum::extract::{Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use kynes::agent_auth::PublicKeyLine;
 use kynes::config::secret::{Secret, SecretSource, SecretString};
 use kynes::server::auth::Sessions;
-use kynes::server::auth::clients::Clients;
 use kynes::server::custody::Memory;
 use kynes::server::store::Store;
+use kynes::server::store::clients::{KeyRecord, KeyStatus};
 use kynes::server::{Service, router};
 use reqwest::Url;
 use serde::Deserialize;
 use tokio::net::TcpListener;
 
-/// The secret of the one client, `development`. The browser test and the documentation's captures submit requests with it.
-const CLIENT_SECRET: &str = "the-development-client-secret-not-a-secret";
+/// The key of the one client, `development`. The browser test and the documentation's captures submit requests with its private key, which is as public as this one.
+const CLIENT_KEY: &str = include_str!("development-client-key.pub");
+
+/// Trusts [`CLIENT_KEY`], as if it had enrolled and an operator had approved it.
+async fn trust_the_client(store: &Store) {
+    let PublicKeyLine { text, fingerprint } = PublicKeyLine::parse(CLIENT_KEY).expect("the committed key is a public key");
+    let id = "0".repeat(32);
+    let key = KeyRecord {
+        id: id.clone(),
+        public_key: text,
+        fingerprint,
+        status: KeyStatus::Pending,
+        label: None,
+        created_at: 0,
+        approved_by: None,
+        approved_at: None,
+        revoked_by: None,
+        revoked_at: None,
+    };
+    store.enroll_client_key(key, 1).await.expect("the scratch database takes the key");
+    store.approve_client_key(&id, "development", "development", 0).await.expect("the scratch database approves the key");
+}
 
 /// A fixed cookie key: sessions from this service are worth nothing outside it.
 const COOKIE_KEY: &str = "the development service's cookie key, not a secret";
@@ -71,9 +92,9 @@ async fn main() {
     let state_dir = tempfile::tempdir().expect("a scratch directory can be created");
     let store = Store::open(state_dir.path()).expect("the scratch database opens");
     let fixed = |text: &str| Secret { source: SecretSource::Value(SecretString::new(text.to_owned())), dir: Default::default() };
-    let clients = Clients::new([("development".to_owned(), fixed(CLIENT_SECRET))].into());
+    trust_the_client(&store).await;
     let sessions = Sessions::new(fixed(COOKIE_KEY), &public_url);
-    let service = Arc::new(Service::new(store, Arc::new(Memory::new()), sessions).with_clients(clients));
+    let service = Arc::new(Service::new(store, Arc::new(Memory::new()), sessions).with_loopback_client_cas());
 
     let app = Router::new()
         .route("/dev/sign-in", get(sign_in))

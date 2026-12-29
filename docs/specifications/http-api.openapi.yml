@@ -11,22 +11,22 @@ info:
 
     Signing in. A sign-in in progress is kept in the browser too: `/auth/login` sets the cookie `kynes_sign_in`, HTTP-only, `SameSite=Lax`, `Path=/auth/callback`, `Secure` when the public URL is HTTPS, and valid for 10 minutes. It holds the PKCE verifier, the `state` and the nonce of that sign-in, sealed with the cookie key for that cookie alone, so it cannot stand in for a session. `/auth/callback` clears it whatever the outcome. A sign-in that is refused or fails sends the browser to `/sign-in?refused=<reason>`, where the web interface says why. The reason is one of `missing-claim` (the provider sent no value for the configured claim), `invalid-handle` (the value is not a valid operator handle) and `failed` (anything else: the provider could not be reached or did not authorize, the sign-in expired or was started in another browser, or a check on the provider's answer failed). For `missing-claim` and `invalid-handle` the query also holds `claim`, the name of the configured claim. No other text reaches the page, and the web interface shows `claim` as text, since anyone can write such a link. The details go to the service's log.
 
-    Session POST, PUT and DELETE requests under `/api/`. The service checks the session first (401 `signed-out`), then that `Origin` equals the configured public URL's origin (403 `cross-origin`), then that `Content-Type` is `application/json` (415 `not-json`). Before reading the body it checks that exactly one `Kynes-Operator` header names the session's operator. A missing, repeated or different value answers 412 `operator-changed` and changes nothing. A request that takes no input sends the JSON content type with an empty body or `{}`. `POST /auth/logout` uses the origin and content type checks and works for whichever session the browser holds.
+    Session POST, PUT and DELETE requests under `/api/`. The service checks the session first (401 `signed-out`), then that `Origin` equals the configured public URL's origin (403 `cross-origin`), then that `Content-Type` is `application/json` (415 `not-json`). Before reading the body it checks that exactly one `Kynes-Operator` header names the session's operator. A missing, repeated or different value answers 412 `operator-changed` and changes nothing. A request that takes no input sends the JSON content type with an empty body or `{}`, and under `/api/client-cas` and `/api/client-keys` always with `{}`. `POST /auth/logout` uses the origin and content type checks and works for whichever session the browser holds.
 
-    Agents. A path under `/api/agent/` takes HTTP Basic credentials: the name of a client in the service's `clients` setting, and its secret. They are checked before anything else about the request, for a path or a method that does not exist too. Without them it answers 401 `client-unauthorized` with a `WWW-Authenticate` header, and the answer is the same when the header is missing, the name is unknown and the secret is wrong. When the service cannot read the client's secret it answers 503 `client-secret-unavailable`. A session does not open an agent endpoint, and a client's credentials open nothing else. An agent endpoint needs no `Origin` header, and a request that sends a body needs `Content-Type: application/json`.
+    Agents. Every call under `/api/agent/` carries exactly one each of the headers `Kynes-Timestamp`, `Kynes-Nonce` and `Kynes-Signature`, which prove that the caller holds an SSH private key, as `docs/specifications/http-api.yml` defines. The signature covers the method, the public URL's origin, the path and query as sent, the body, the time, the nonce and the exact key or certificate. The proof is checked before the body is parsed, for a path or a method that does not exist too. A proof that is missing, malformed, wrong, more than 60 seconds off or used before, and a key or certificate that no operator trusts, all answer the same 401 `client-unauthorized`. A plain key is trusted once an operator approved it, and a user certificate when an operator trusts the CA that signed it. Only `/api/agent/enroll` takes a proof from a plain key that nobody approved. A body over 64 KiB, a body with a `Content-Encoding` and a GET with a body answer 400 `bad-request`. When too many proofs are remembered it answers 503 `replay-cache-full`. A session does not open an agent endpoint, and a signature opens nothing else. An agent endpoint needs no `Origin` header, and a POST needs `Content-Type: application/json`. Every answer carries `Cache-Control: no-store`.
 
     Bodies. Every request body is a JSON object. An error about one names the field in `field` and the reason in `message`, and repeats nothing that the body holds. Whoever reads the text of a voucher can use it, so a body that holds one anywhere but in the `voucher` of a request that presents it answers 422 `invalid-request` for the field that holds it, and stores nothing. That includes an endpoint that takes no input.
 servers:
   - url: /
 tags:
   - name: public
-    description: Public data, for any client and without credentials.
+    description: Public data, for anyone and without credentials.
   - name: agent
-    description: Requests from agents, with the credentials of the client they run in.
+    description: Requests from agents, signed with an SSH key or certificate of the client they run in.
   - name: sign-in
     description: Signing in through the configured OpenID Connect provider and signing out.
   - name: session
-    description: The signed-in operator's key, tokens and vouchers, the requests to review, the templates and the shared grant names, for the web interface.
+    description: The signed-in operator's key, tokens and vouchers, the requests to review, the templates, the shared grant names and the trusted clients, for the web interface.
 paths:
   /healthz:
     get:
@@ -95,6 +95,85 @@ paths:
                 $ref: "#/components/schemas/Revocations"
         default:
           $ref: "#/components/responses/Unavailable"
+  /api/agent/enroll:
+    get:
+      operationId: getEnrollment
+      tags: [agent]
+      summary: Return where the key that signs the call stands.
+      description: The key that signs is the one it is about, so it takes no query. A certificate answers 401. A key that is not enrolled, or that an operator rejected, answers 404.
+      security:
+        - client: []
+      parameters:
+        - $ref: "#/components/parameters/Timestamp"
+        - $ref: "#/components/parameters/Nonce"
+      responses:
+        "200":
+          description: The key is pending or approved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Enrollment"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/ClientUnauthorized"
+        "403":
+          $ref: "#/components/responses/ClientRevoked"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Unavailable"
+    post:
+      operationId: enroll
+      tags: [agent]
+      summary: Submit the public key that signs the call for an operator to approve.
+      description: Takes a proof from any plain key. A certificate answers 401. A key that is enrolled already is returned as it is, whatever label is proposed now.
+      security:
+        - client: []
+      parameters:
+        - $ref: "#/components/parameters/Timestamp"
+        - $ref: "#/components/parameters/Nonce"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Enroll"
+      responses:
+        "200":
+          description: The key was enrolled before, and nothing changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Enrollment"
+        "201":
+          description: The key waits for an operator's decision.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Enrollment"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/ClientUnauthorized"
+        "403":
+          $ref: "#/components/responses/ClientRevoked"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "429":
+          description: "`enrollment-full`: 256 keys wait for a decision already. Nothing was stored."
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      code:
+                        const: enrollment-full
+        default:
+          $ref: "#/components/responses/Unavailable"
   /api/agent/templates:
     get:
       operationId: listTeamTemplates
@@ -102,6 +181,9 @@ paths:
       summary: List the team's templates.
       security:
         - client: []
+      parameters:
+        - $ref: "#/components/parameters/Timestamp"
+        - $ref: "#/components/parameters/Nonce"
       responses:
         "200":
           description: Only team templates, by name, with the terms and limits of each current revision.
@@ -111,6 +193,8 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/AgentTemplate"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/ClientUnauthorized"
         default:
@@ -128,6 +212,9 @@ paths:
         A request of the kind `token` that presents a `voucher` is never pending. The token is signed with the key of the voucher's operator before this answers `approved`, and a request beyond the voucher's terms answers 422 for the field that is. When the voucher was cancelled while the token was being signed, there is no token and this answers `denied`. A refused request is not stored and uses nothing of the voucher. Neither does one whose token could not be signed: sent again, it is a new submission. That answers a 5xx, also to a copy of the submission that was waiting for it, or 422 for an `expires-at` that passed meanwhile. One whose token was signed counts as a use, and so does one that a stop of the service interrupted, or that the database could not take back.
       security:
         - client: []
+      parameters:
+        - $ref: "#/components/parameters/Timestamp"
+        - $ref: "#/components/parameters/Nonce"
       requestBody:
         required: true
         content:
@@ -185,10 +272,12 @@ paths:
       tags: [agent]
       summary: Collect the result of a request with its pickup secret.
       description: >-
-        Returns the request's status and, when approved, the live token, the approved voucher terms and limits, or the approved team template revision. An approval into a personal template gives only the status. Collecting changes nothing. A voucher remains collectable until it expires or is cancelled. A template result can be collected even after later revisions or deletion. While the request is undecided, the response is held for up to `wait-seconds`. It comes at once when the request is decided, and early, as `pending`, when the service stops. A pickup that waited checks the client's credentials again before it answers. Whoever has the pickup secret can collect, from any configured client.
+        Returns the request's status and, when approved, the live token, the approved voucher terms and limits, or the approved team template revision. An approval into a personal template gives only the status. Collecting changes nothing. A voucher remains collectable until it expires or is cancelled. A template result can be collected even after later revisions or deletion. While the request is undecided, the response is held for up to `wait-seconds`. It comes at once when the request is decided, and early, as `pending`, when the service stops. Right before it answers, a pickup checks again that the key or certificate that signed it is trusted. When that trust was lost while it waited, it answers 401 at once, without a status, even when the request was decided. Whoever has the pickup secret can collect, from any authenticated client.
       security:
         - client: []
       parameters:
+        - $ref: "#/components/parameters/Timestamp"
+        - $ref: "#/components/parameters/Nonce"
         - name: id
           in: path
           required: true
@@ -204,11 +293,6 @@ paths:
       responses:
         "200":
           description: Where the request stands, with the available result for an approved token, voucher or template request.
-          headers:
-            Cache-Control:
-              description: Always `no-store`.
-              schema:
-                type: string
           content:
             application/json:
               schema:
@@ -898,7 +982,7 @@ paths:
       operationId: createVoucher
       tags: [session]
       summary: Create a voucher.
-      description: Approves in advance tokens on these terms, within these limits, for whoever presents the voucher's text through a configured client. No other response contains the text, and the service keeps only its SHA-256.
+      description: Approves in advance tokens on these terms, within these limits, for whoever presents the voucher's text through an authenticated client. No other response contains the text, and the service keeps only its SHA-256.
       security:
         - session: []
       parameters:
@@ -1038,6 +1122,276 @@ paths:
           $ref: "#/components/responses/Invalid"
         default:
           $ref: "#/components/responses/Unavailable"
+  /api/client-cas:
+    get:
+      operationId: listClientCas
+      tags: [session]
+      summary: List the certificate authorities whose user certificates agents can sign with.
+      security:
+        - session: []
+      responses:
+        "200":
+          description: Every trusted CA, the newest first. Every operator sees and changes the same ones.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientCaList"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        default:
+          $ref: "#/components/responses/Unavailable"
+    post:
+      operationId: addClientCa
+      tags: [session]
+      summary: Trust a certificate authority.
+      description: A URL is fetched once before anything is stored, with one GET that sends nothing about this service. It may lead to any HTTPS host that the service reaches. Its key is fetched again when a certificate names a signer that is not known, at most once a minute, or on a refresh.
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/PageOperator"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewClientCa"
+      responses:
+        "201":
+          description: The CA is trusted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientCa"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "409":
+          $ref: "#/components/responses/ClientCaExists"
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "502":
+          $ref: "#/components/responses/ClientCaFetchFailed"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/client-cas/{id}:
+    delete:
+      operationId: removeClientCa
+      tags: [session]
+      summary: End the trust in a certificate authority.
+      description: It takes effect at once, also for a pickup that is waiting. Past requests and issued tokens stay as they are.
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/ClientCaId"
+        - $ref: "#/components/parameters/PageOperator"
+      requestBody:
+        $ref: "#/components/requestBodies/EmptyObject"
+      responses:
+        "204":
+          description: The CA is no longer trusted.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/client-cas/{id}/refresh:
+    post:
+      operationId: refreshClientCa
+      tags: [session]
+      summary: Fetch a certificate authority's public key from its URL again.
+      description: Only the key that was fetched is trusted from then on. When the fetch fails, the last good key stays.
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/ClientCaId"
+        - $ref: "#/components/parameters/PageOperator"
+      requestBody:
+        $ref: "#/components/requestBodies/EmptyObject"
+      responses:
+        "200":
+          description: The CA with the public key that was fetched.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientCa"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`client-ca-not-refreshable`: the CA was pasted and has no URL. `client-ca-exists`: another client CA has the public key that was fetched."
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      code:
+                        enum: [client-ca-not-refreshable, client-ca-exists]
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "502":
+          $ref: "#/components/responses/ClientCaFetchFailed"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/client-keys:
+    get:
+      operationId: listClientKeys
+      tags: [session]
+      summary: List the individual SSH keys that enrolled.
+      security:
+        - session: []
+      responses:
+        "200":
+          description: Every key that is pending, approved or revoked, the newest first. Every operator sees and changes the same ones.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientKeyList"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/client-keys/{id}/approve:
+    post:
+      operationId: approveClientKey
+      tags: [session]
+      summary: Approve a pending key, and name its client.
+      description: Compare the fingerprint with the one that the client shows, over another channel, before you approve it.
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/ClientKeyId"
+        - $ref: "#/components/parameters/PageOperator"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApproveClientKey"
+      responses:
+        "200":
+          description: The key is approved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientKey"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ClientKeyState"
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/client-keys/{id}/reject:
+    post:
+      operationId: rejectClientKey
+      tags: [session]
+      summary: Reject a pending key.
+      description: The key is forgotten, and can enroll again.
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/ClientKeyId"
+        - $ref: "#/components/parameters/PageOperator"
+      requestBody:
+        $ref: "#/components/requestBodies/EmptyObject"
+      responses:
+        "204":
+          description: The key is forgotten.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ClientKeyState"
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        default:
+          $ref: "#/components/responses/Unavailable"
+  /api/client-keys/{id}/revoke:
+    post:
+      operationId: revokeClientKey
+      tags: [session]
+      summary: Revoke an approved key for good.
+      description: It takes effect at once, also for a pickup that is waiting, and for a certificate of the same key. Past requests and issued tokens stay as they are. Revoking twice is not an error.
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/ClientKeyId"
+        - $ref: "#/components/parameters/PageOperator"
+      requestBody:
+        $ref: "#/components/requestBodies/EmptyObject"
+      responses:
+        "200":
+          description: The key is revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientKey"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/SignedOut"
+        "403":
+          $ref: "#/components/responses/CrossOrigin"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ClientKeyState"
+        "412":
+          $ref: "#/components/responses/OperatorChanged"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        default:
+          $ref: "#/components/responses/Unavailable"
   /api/grant-names:
     get:
       operationId: getGrantNames
@@ -1100,9 +1454,10 @@ components:
       name: kynes_session
       description: The session cookie that signing in sets.
     client:
-      type: http
-      scheme: basic
-      description: A client's name and secret, as the service's `clients` setting defines them.
+      type: apiKey
+      in: header
+      name: Kynes-Signature
+      description: The binary OpenSSH SSHSIG envelope over the call, in standard padded base64 on one line, with the namespace `kynes-agent-v1` and the hash algorithm `sha512`. It holds the public key or certificate that signed. The headers `Kynes-Timestamp` and `Kynes-Nonce` go with it.
   parameters:
     PageOperator:
       name: Kynes-Operator
@@ -1111,6 +1466,36 @@ components:
       description: The handle of the operator the page shows. Send exactly one value, matching the operator in the session cookie.
       schema:
         $ref: "#/components/schemas/Handle"
+    Timestamp:
+      name: Kynes-Timestamp
+      in: header
+      required: true
+      description: When the call was signed, in whole Unix seconds, within 60 seconds of the service's time.
+      schema:
+        type: string
+        pattern: "^(0|[1-9][0-9]*)$"
+    Nonce:
+      name: Kynes-Nonce
+      in: header
+      required: true
+      description: 16 random bytes in URL-safe base64 without padding, new for each call, also for the same body sent again.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{21}[AQgw]$"
+    ClientCaId:
+      name: id
+      in: path
+      required: true
+      description: The client CA's id.
+      schema:
+        type: string
+    ClientKeyId:
+      name: id
+      in: path
+      required: true
+      description: The client key's id. A key that is enrolled again after a rejection has another.
+      schema:
+        type: string
     TokenId:
       name: id
       in: path
@@ -1148,6 +1533,14 @@ components:
           schema:
             type: object
             maxProperties: 0
+    EmptyObject:
+      description: No input, sent as the JSON object `{}`.
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            maxProperties: 0
     TokenRequest:
       required: true
       content:
@@ -1162,7 +1555,7 @@ components:
             $ref: "#/components/schemas/NewVoucher"
   responses:
     BadRequest:
-      description: "`bad-request`: the body is not JSON, a path parameter cannot be decoded, or a query parameter has a value this document does not list."
+      description: "`bad-request`: the body is not JSON or is too large, a signed call has a body, an encoding or a query that it cannot have, a path parameter cannot be decoded, or a query parameter has a value this document does not list."
       content:
         application/json:
           schema:
@@ -1182,12 +1575,7 @@ components:
                   code:
                     const: signed-out
     ClientUnauthorized:
-      description: "`client-unauthorized`: the credentials are missing, name no client, or hold the wrong secret."
-      headers:
-        WWW-Authenticate:
-          description: Asks for HTTP Basic credentials.
-          schema:
-            type: string
+      description: "`client-unauthorized`: the proof is missing, malformed, wrong, too old or used before, or its key or certificate is not trusted."
       content:
         application/json:
           schema:
@@ -1196,6 +1584,46 @@ components:
               - properties:
                   code:
                     const: client-unauthorized
+    ClientRevoked:
+      description: "`client-revoked`: an operator revoked the key that signed. It can never enroll again."
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  code:
+                    const: client-revoked
+    ClientCaExists:
+      description: "`client-ca-exists`: another client CA has the public key or the URL."
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  code:
+                    const: client-ca-exists
+    ClientCaFetchFailed:
+      description: "`client-ca-fetch-failed`: the URL did not answer in time with 200 and one OpenSSH public key of at most 16384 bytes, over HTTPS with a certificate that the service's system trusts. A redirect is not followed. The reason is in the service's log."
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  code:
+                    const: client-ca-fetch-failed
+    ClientKeyState:
+      description: "`client-key-state`: the key does not stand where this decision can be made. A pending key is approved or rejected, and an approved one is revoked."
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  code:
+                    const: client-key-state
     CrossOrigin:
       description: "`cross-origin`: the `Origin` header is missing or is not the service's own origin."
       content:
@@ -1217,7 +1645,7 @@ components:
                   code:
                     const: operator-changed
     NotFound:
-      description: "`not-found`: there is no such operator, token, request, template or voucher, or it is another operator's."
+      description: "`not-found`: there is no such operator, token, request, template, voucher, client CA or client key, or it is another operator's."
       content:
         application/json:
           schema:
@@ -1247,7 +1675,7 @@ components:
                   code:
                     const: invalid-request
     Unavailable:
-      description: "`custody-unavailable` (503): OpenBao could not be reached or refused the request or, when a voucher is presented, no token could be signed with its operator's key. `storage-unavailable` (503): the state directory's database failed. `client-secret-unavailable` (503), from an agent endpoint: the client's secret could not be read. `token-not-stored` (503), when approving a request, presenting a voucher or submitting a request again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes."
+      description: "`custody-unavailable` (503): OpenBao could not be reached or refused the request or, when a voucher is presented, no token could be signed with its operator's key. `storage-unavailable` (503): the state directory's database failed. `replay-cache-full` (503), from an agent endpoint: too many proofs are remembered to accept another, so nothing was done. `token-not-stored` (503), when approving a request, presenting a voucher or submitting a request again: the token was signed and could not be stored, and sending the same again stores it. `internal` (500): a fault in Kynes."
       content:
         application/json:
           schema:
@@ -1281,9 +1709,179 @@ components:
       type: string
       pattern: "^[a-z0-9][a-z0-9-]*$"
     ClientName:
-      description: The name of a client, a place where agents run, in the service's `clients` setting.
+      description: The name of a client, a place where agents run. It is the principal of its certificate, or the label that an operator approved its key with. Two clients can have the same name.
       type: string
-      pattern: "^[a-z0-9][a-z0-9-]*$"
+      pattern: "^[a-z0-9][a-z0-9_-]{0,62}$"
+    SshPublicKey:
+      description: An OpenSSH public key, as its type, a space and the key in base64.
+      type: string
+      pattern: "^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/]+={0,2}$"
+    SshFingerprint:
+      description: An SSH key's fingerprint, as OpenSSH shows it.
+      type: string
+      pattern: "^SHA256:[A-Za-z0-9+/]{43}$"
+    Enroll:
+      type: object
+      additionalProperties: false
+      properties:
+        label:
+          description: The name proposed for the client.
+          allOf:
+            - $ref: "#/components/schemas/ClientName"
+    Enrollment:
+      description: Where the key that signed the call stands.
+      type: object
+      additionalProperties: false
+      required: [id, fingerprint, status, label]
+      properties:
+        id:
+          description: 32 lower-case hexadecimal digits. A key that is enrolled again after a rejection has another.
+          type: string
+          pattern: "^[0-9a-f]{32}$"
+        fingerprint:
+          $ref: "#/components/schemas/SshFingerprint"
+        status:
+          enum: [pending, approved]
+        label:
+          description: The client's name when the key is approved. While it is pending, the name that was proposed, or null.
+          oneOf:
+            - $ref: "#/components/schemas/ClientName"
+            - type: "null"
+    NewClientCa:
+      description: A certificate authority to trust, by exactly one of its public key and the URL that serves it.
+      type: object
+      additionalProperties: false
+      required: [label]
+      properties:
+        label:
+          description: What the operators call it, 1 to 200 characters after trimming.
+          type: string
+          minLength: 1
+        public-key:
+          description: One OpenSSH public key line of an accepted plain type, without options. A comment is left out.
+          type: string
+          minLength: 1
+          maxLength: 16384
+        url:
+          description: An HTTPS URL that answers a GET with such a line, without a user name, password, query or fragment. Whoever publishes there can replace the key.
+          type: string
+          minLength: 1
+        allowed-principals:
+          description: The only names that its certificates may give a client. Any name when left out.
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/ClientName"
+      oneOf:
+        - required: [public-key]
+        - required: [url]
+    ClientCa:
+      type: object
+      additionalProperties: false
+      required: [id, label, source, url, public-key, fingerprint, allowed-principals, last-fetched-at, created-by, created-at]
+      properties:
+        id:
+          type: string
+          pattern: "^[0-9a-f]{32}$"
+        label:
+          type: string
+          minLength: 1
+          maxLength: 200
+        source:
+          enum: [pasted, url]
+        url:
+          description: Where the public key is fetched from, or null when it was pasted.
+          type: [string, "null"]
+        public-key:
+          description: The public key that is trusted now.
+          allOf:
+            - $ref: "#/components/schemas/SshPublicKey"
+        fingerprint:
+          $ref: "#/components/schemas/SshFingerprint"
+        allowed-principals:
+          description: The only names that its certificates may give, or null for any.
+          oneOf:
+            - type: array
+              minItems: 1
+              items:
+                $ref: "#/components/schemas/ClientName"
+            - type: "null"
+        last-fetched-at:
+          description: When the public key was last fetched successfully, or null when it was pasted.
+          type: [string, "null"]
+          format: date-time
+        created-by:
+          $ref: "#/components/schemas/Handle"
+        created-at:
+          type: string
+          format: date-time
+    ClientCaList:
+      type: object
+      additionalProperties: false
+      required: [client-cas]
+      properties:
+        client-cas:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClientCa"
+    ApproveClientKey:
+      type: object
+      additionalProperties: false
+      required: [label]
+      properties:
+        label:
+          description: The client's name, whether it confirms the proposed one or not.
+          allOf:
+            - $ref: "#/components/schemas/ClientName"
+    ClientKey:
+      type: object
+      additionalProperties: false
+      required: [id, public-key, fingerprint, status, label, created-at, approved-by, approved-at, revoked-by, revoked-at]
+      properties:
+        id:
+          type: string
+          pattern: "^[0-9a-f]{32}$"
+        public-key:
+          $ref: "#/components/schemas/SshPublicKey"
+        fingerprint:
+          $ref: "#/components/schemas/SshFingerprint"
+        status:
+          enum: [pending, approved, revoked]
+        label:
+          description: The client's name once the key is approved. While it is pending, the name its holder proposed, which nothing proves, or null.
+          oneOf:
+            - $ref: "#/components/schemas/ClientName"
+            - type: "null"
+        created-at:
+          description: When the key enrolled.
+          type: string
+          format: date-time
+        approved-by:
+          description: The operator who approved it, or null.
+          oneOf:
+            - $ref: "#/components/schemas/Handle"
+            - type: "null"
+        approved-at:
+          type: [string, "null"]
+          format: date-time
+        revoked-by:
+          description: The operator who revoked it, or null.
+          oneOf:
+            - $ref: "#/components/schemas/Handle"
+            - type: "null"
+        revoked-at:
+          type: [string, "null"]
+          format: date-time
+    ClientKeyList:
+      type: object
+      additionalProperties: false
+      required: [client-keys]
+      properties:
+        client-keys:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClientKey"
     PublicKey:
       description: A Biscuit public key in the `ed25519/<hex>` form.
       type: string
@@ -1572,7 +2170,7 @@ components:
             max-tokens:
               type: integer
     TemplateScope:
-      description: "`personal`: its owner alone sees it. `team`: every operator reads, revises and deletes it, and every configured client reads it."
+      description: "`personal`: its owner alone sees it. `team`: every operator reads, revises and deletes it, and every authenticated client reads it."
       enum: [personal, team]
     TemplateName:
       description: A name in the form of a grant name. It is unique among the team's templates, and among one operator's personal ones.
@@ -1679,7 +2277,7 @@ components:
       type: string
       pattern: "^([a-z0-9][a-z0-9-]*/)?[a-z0-9][a-z0-9-]*$"
     AgentTemplate:
-      description: A team template's current revision, as returned to a configured client.
+      description: A team template's current revision, as returned to an authenticated client.
       allOf:
         - $ref: "#/components/schemas/Terms"
         - type: object
@@ -1988,10 +2586,9 @@ components:
           description: Besides `pending`, `approved` and `denied`, a request is `issuing` when its operator or their voucher approved it and the signed token could not be stored yet, and `interrupted` when the service stopped while it was signing the token, which decides it without one.
           enum: [pending, issuing, approved, denied, interrupted]
         client:
-          description: The name of the client the request came from, or null for a request stored before clients had credentials.
-          oneOf:
-            - $ref: "#/components/schemas/ClientName"
-            - type: "null"
+          description: The name that the client had when it sent the request, or null for a request stored before clients were authenticated.
+          type: [string, "null"]
+          pattern: "^[a-z0-9][a-z0-9_-]*$"
         created-at:
           type: string
           format: date-time
@@ -2324,7 +2921,7 @@ components:
         voucher:
           $ref: "#/components/schemas/VoucherEntry"
         text:
-          description: The voucher as it is handed over. Whoever has it can use the voucher from any configured client.
+          description: The voucher as it is handed over. Whoever has it can use the voucher from any authenticated client.
           type: string
           pattern: "^kynes-voucher\\.[A-Za-z0-9_-]{43}$"
     VoucherCancellation:

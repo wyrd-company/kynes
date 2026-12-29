@@ -100,7 +100,7 @@ test("a voucher request shows the requester and the source of fields, and approv
   await expect(page.getByText(requester, { exact: true })).toBeVisible();
   await expect(page.getByText("(as stated by the requester)")).toBeVisible();
   await expect(page.getByText(CLIENT, { exact: true })).toBeVisible();
-  await expect(page.getByText(/^Whoever holds the voucher can use it from any configured client/)).toBeVisible();
+  await expect(page.getByText(/^Whoever holds the voucher can use it from any authenticated client/)).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Value From agent" })).toHaveValue("example/release");
   await expect(page.getByRole("textbox", { name: "Most tokens it yields From agent" })).toHaveValue("5");
   await expect(

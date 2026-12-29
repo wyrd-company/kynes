@@ -149,7 +149,7 @@ export interface ProposedVoucher extends Omit<Terms, "limits"> {
 interface RequestRecord {
   id: string;
   status: RequestStatus;
-  /** The client the request came from, or null for one stored before clients had credentials. */
+  /** The client the request came from, or null for one stored before clients were authenticated. */
   client: string | null;
   "created-at": string;
   "decided-by": string | null;

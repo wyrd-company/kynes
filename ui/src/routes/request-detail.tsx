@@ -382,7 +382,7 @@ export function RequestDetailView({ id }: { id: string }) {
                     <p>
                       Submitted {formatDateTime(entry["created-at"])}.{" "}
                       {entry.client === null &&
-                        "It was sent before clients had credentials, so anyone who could reach Kynes may have sent it. "}
+                        "It was sent before clients were authenticated, so anyone who could reach Kynes may have sent it. "}
                       Review every field below—agent-submitted text is untrusted. You can edit any field before
                       previewing and signing, or deny the request.
                     </p>

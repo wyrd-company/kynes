@@ -2,6 +2,8 @@
 //!
 //! Each test covers ways these commands can end: the exit code, what is left in the state directory and what the database holds.
 
+#[path = "collect/enroll.rs"]
+mod enroll;
 mod support;
 #[path = "collect/vouchers.rs"]
 mod vouchers;
@@ -18,7 +20,6 @@ use std::time::{Duration, Instant};
 
 use kynes::config::secret::{Secret, SecretSource, SecretString};
 use kynes::server::auth::Sessions;
-use kynes::server::auth::clients::Clients;
 use kynes::server::custody::{BoxFuture, Custody, CustodyError, Memory, SignError, Signed, ToSign};
 use kynes::server::store::{FILE_NAME, Store};
 use kynes::server::{Clock, Service, router};
@@ -26,18 +27,24 @@ use kynes::token::PublicKey;
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
 use support::OpenApi;
+use support::ssh::{Identity, approve_in};
 use tempfile::TempDir;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::runtime::Runtime;
 
-const SECRET: &str = "the-workspace-client-secret-of-at-least-32-characters";
 const COOKIE_KEY: &str = "a cookie key for the tests, at least 32 bytes";
 const LEAD: &str = "lead-thread";
 
 fn fixed(text: &str) -> Secret {
     Secret { source: SecretSource::Value(SecretString::new(text.to_owned())), dir: Default::default() }
 }
+
+/// What the agent's machine signs with.
+static KEY: LazyLock<Identity> = LazyLock::new(|| Identity::plain(1));
+
+/// A part of its private key file that holds the private key, which no command prints.
+static PRIVATE: LazyLock<String> = LazyLock::new(|| KEY.file().lines().nth(3).unwrap().to_owned());
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
@@ -119,8 +126,6 @@ struct Running {
 struct World {
     state: TempDir,
     keys: Arc<Keys>,
-    /// How far the service's clock is ahead.
-    ahead: Arc<Mutex<Duration>>,
     running: Mutex<Option<Running>>,
     gate: Gate,
     runtime: Runtime,
@@ -130,14 +135,8 @@ impl World {
     /// A running service with a keypair for the operator `alice`.
     fn new() -> World {
         let runtime = Runtime::new().unwrap();
-        let world = World {
-            state: tempfile::tempdir().unwrap(),
-            keys: Arc::default(),
-            ahead: Arc::default(),
-            running: Mutex::default(),
-            gate: Gate::start(),
-            runtime,
-        };
+        let world =
+            World { state: tempfile::tempdir().unwrap(), keys: Arc::default(), running: Mutex::default(), gate: Gate::start(), runtime };
         world.start();
         let (status, body) = world.operate(Method::POST, "/api/key", None);
         assert_eq!(status, 201, "{body}");
@@ -155,11 +154,9 @@ impl World {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        let ahead = self.ahead.clone();
+        approve_in(store.path(), &KEY, "workspace");
         let public_url = Url::parse(&self.gate.url).unwrap();
-        let service = Service::new(store, self.keys.clone(), Sessions::new(fixed(COOKIE_KEY), &public_url))
-            .with_clients(Clients::new([("workspace".to_owned(), fixed(SECRET))].into()))
-            .with_clock(Arc::new(move || OffsetDateTime::now_utc() + *ahead.lock().unwrap()));
+        let service = Service::new(store, self.keys.clone(), Sessions::new(fixed(COOKIE_KEY), &public_url));
         let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let address = listener.local_addr().unwrap();
         runtime.spawn(async move { axum::serve(listener, router(Arc::new(service))).await });
@@ -177,7 +174,7 @@ impl World {
     fn operate(&self, method: Method, path: &str, body: Option<&Value>) -> (u16, Value) {
         let address = self.running.lock().unwrap().as_ref().unwrap().address;
         let sessions = Sessions::new(fixed(COOKIE_KEY), &Url::parse(&self.gate.url).unwrap());
-        let now = OffsetDateTime::now_utc() + *self.ahead.lock().unwrap();
+        let now = OffsetDateTime::now_utc();
         self.runtime.block_on(async {
             let cookie = sessions.start("alice", now).await.unwrap();
             let response = client()
@@ -206,6 +203,13 @@ impl World {
         connection.query_row("SELECT count(*) FROM tokens", [], |row| row.get::<_, i64>(0)).unwrap()
     }
 
+    /// Has every token end a day ago. The service's clock is not moved, because the client signs by its own.
+    fn expire_tokens(&self) {
+        let connection = rusqlite::Connection::open(self.state.path().join(FILE_NAME)).unwrap();
+        let ended = OffsetDateTime::now_utc().unix_timestamp() - 86_400;
+        assert!(connection.execute("UPDATE tokens SET expires = ?1", [ended]).unwrap() > 0);
+    }
+
     /// Approves the request as it was proposed.
     fn approve(&self, id: &str) -> (u16, Value) {
         let (status, entry) = self.operate(Method::GET, &format!("/api/requests/{id}"), None);
@@ -222,8 +226,11 @@ impl World {
     fn submit_again(&self) -> (u16, Value) {
         let address = self.running.lock().unwrap().as_ref().unwrap().address;
         self.runtime.block_on(async {
-            let request = client().post(format!("http://{address}/api/agent/requests")).basic_auth("workspace", Some(SECRET));
             let body = self.gate.submissions()[0].clone();
+            let now = OffsetDateTime::now_utc().unix_timestamp();
+            let proof = KEY.headers("POST", &self.gate.url, "/api/agent/requests", body.as_bytes(), now);
+            let request = client().post(format!("http://{address}/api/agent/requests"));
+            let request = proof.into_iter().fold(request, |request, (name, value)| request.header(name, value));
             let response = request.header("Content-Type", "application/json").body(body).send().await.unwrap();
             (response.status().as_u16(), serde_json::from_slice(&response.bytes().await.unwrap()).unwrap())
         })
@@ -280,6 +287,8 @@ struct Gate {
     while_stopped: Arc<Mutex<Option<At>>>,
     /// The path and the body of each request that arrived.
     arrived: Arc<Mutex<Vec<(String, String)>>>,
+    /// The nonce that each of them was signed with.
+    nonces: Arc<Mutex<Vec<String>>>,
     /// Told of each arrival.
     arrival: Mutex<mpsc::Receiver<String>>,
 }
@@ -296,15 +305,16 @@ impl Gate {
             next: Arc::default(),
             while_stopped: Arc::default(),
             arrived: Arc::default(),
+            nonces: Arc::default(),
             arrival: Mutex::new(arrival),
         };
-        let (service, next, while_stopped, arrived) =
-            (gate.service.clone(), gate.next.clone(), gate.while_stopped.clone(), gate.arrived.clone());
+        let (service, next, while_stopped, arrived, nonces) =
+            (gate.service.clone(), gate.next.clone(), gate.while_stopped.clone(), gate.arrived.clone(), gate.nonces.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { return };
-                let (service, next, while_stopped, arrived, sender) =
-                    (service.clone(), next.clone(), while_stopped.clone(), arrived.clone(), sender.clone());
+                let (service, next, while_stopped, arrived, nonces, sender) =
+                    (service.clone(), next.clone(), while_stopped.clone(), arrived.clone(), nonces.clone(), sender.clone());
                 std::thread::spawn(move || {
                     let Some((path, head, body)) = read_request(&stream) else { return };
                     let service = *service.lock().unwrap();
@@ -313,6 +323,7 @@ impl Gate {
                         None => while_stopped.lock().unwrap().clone().unwrap_or(At::LoseRequest),
                     });
                     arrived.lock().unwrap().push((path.clone(), body.clone()));
+                    nonces.lock().unwrap().extend(head.lines().filter_map(|line| Some(line.strip_prefix("kynes-nonce: ")?.to_owned())));
                     let _ = sender.send(path);
                     let answer = match &at {
                         At::Pass | At::LoseAnswer | At::HoldAnswer => forward(service, &head, &body),
@@ -342,6 +353,10 @@ impl Gate {
     fn await_arrival(&self, path_ends: &str) {
         let arrival = self.arrival.lock().unwrap();
         while !arrival.recv_timeout(Duration::from_secs(20)).expect("a request arrives").ends_with(path_ends) {}
+    }
+
+    fn nonces(&self) -> Vec<String> {
+        self.nonces.lock().unwrap().clone()
     }
 
     /// The body of each submission that arrived.
@@ -427,17 +442,16 @@ impl Agent {
         let home = tempfile::tempdir().unwrap();
         let config = home.path().join(".config/kynes");
         std::fs::create_dir_all(&config).unwrap();
-        std::fs::write(config.join("client.yml"), format!("service-url: {service}\n")).unwrap();
+        std::fs::write(home.path().join("key"), KEY.file()).unwrap();
         let env = BTreeMap::from([("T3CODE_THREAD_ID".to_owned(), LEAD.to_owned())]);
         let agent = Agent { home, env, secrets: Mutex::default(), vouchers: Mutex::default() };
-        agent.credentials(service, &format!("value: {SECRET}"));
+        agent.configure(&format!("service-url: {service}\nssh-identity: file:~/key\n"));
         agent
     }
 
-    /// Writes the credentials for `service`, with the secret from `source`.
-    fn credentials(&self, service: &str, source: &str) {
-        let entry = format!("{service}: {{ name: workspace, secret: {{ {source} }} }}\n");
-        std::fs::write(self.home.path().join(".config/kynes/credentials.yml"), entry).unwrap();
+    /// Writes the user's `client.yml`.
+    fn configure(&self, text: &str) {
+        std::fs::write(self.home.path().join(".config/kynes/client.yml"), text).unwrap();
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -453,7 +467,7 @@ impl Agent {
         command
     }
 
-    /// Runs `kynes` to its end. It never prints a pickup secret, the client's secret, a voucher or a token.
+    /// Runs `kynes` to its end. It never prints a pickup secret, a private key, a voucher or a token.
     #[track_caller]
     fn run(&self, args: &[&str], code: i32) -> Ended {
         self.note_secrets();
@@ -464,7 +478,7 @@ impl Agent {
     fn check(&self, ended: Ended, code: i32) -> Ended {
         assert_eq!(ended.code, Some(code), "stdout:\n{}\nstderr:\n{}", ended.stdout, ended.stderr);
         let printed = format!("{}{}", ended.stdout, ended.stderr);
-        assert!(!printed.contains(SECRET) && !printed.contains("kynes.alice."), "{printed}");
+        assert!(!printed.contains(&*PRIVATE) && !printed.contains("kynes.alice."), "{printed}");
         self.note_secrets();
         for secret in self.secrets.lock().unwrap().iter().chain(self.vouchers.lock().unwrap().iter()) {
             assert!(!printed.contains(secret), "{printed}");
@@ -688,8 +702,7 @@ fn a_token_that_expired_or_was_revoked_ends_every_command_and_removes_what_was_c
                 let agent = world.agent();
                 let end_tokens = || {
                     if status == "expired" {
-                        *world.ahead.lock().unwrap() = Duration::from_secs(25 * 3600);
-                        return;
+                        return world.expire_tokens();
                     }
                     let (_, listed) = world.operate(Method::GET, "/api/tokens", None);
                     for token in listed["tokens"].as_array().unwrap() {
@@ -699,7 +712,6 @@ fn a_token_that_expired_or_was_revoked_ends_every_command_and_removes_what_was_c
                 };
                 // One that was collected before, once and waiting.
                 for args in [&["--json"][..], &["--wait", "--json"]] {
-                    *world.ahead.lock().unwrap() = Duration::ZERO;
                     let id = submit(&agent);
                     assert_eq!(world.approve(&id).0, 201);
                     agent.run(&["collect", &id], 0);
@@ -711,7 +723,6 @@ fn a_token_that_expired_or_was_revoked_ends_every_command_and_removes_what_was_c
                     assert!(!agent.dir(&id).exists(), "the token's file goes too");
                 }
                 // One that ended before the command that waits for it could collect it.
-                *world.ahead.lock().unwrap() = Duration::ZERO;
                 world.gate.then([At::Pass, At::LoseRequest]);
                 let waiting = agent.start(&with(REQUEST, &["--wait", "--json"]));
                 world.gate.await_arrival("/pickup");
@@ -761,8 +772,6 @@ fn a_command_that_waits_has_the_service_hold_its_request_for_longer_than_others_
 
 #[test]
 fn a_submission_whose_request_or_answer_is_lost_is_sent_again_and_stored_once() {
-    let world = World::new();
-    let agent = world.agent();
     // A proxy that answers for a service it cannot reach says nothing about the request either.
     let by_a_proxy = [
         (502, "<html>Bad gateway</html>"),
@@ -778,35 +787,24 @@ fn a_submission_whose_request_or_answer_is_lost_is_sent_again_and_stored_once() 
     let losses = [At::LoseRequest, At::LoseAnswer].into_iter().chain(by_a_proxy.map(|(status, body)| At::Answer(status, body.to_owned())));
     std::thread::scope(|scope| {
         for loss in losses {
-            // One gate for each, since they run at once.
-            let (gate, agent) = (Gate::start(), &agent);
-            *gate.service.lock().unwrap() = *world.gate.service.lock().unwrap();
             scope.spawn(move || {
-                gate.then([loss.clone()]);
-                agent.credentials_for(&gate.url);
-                let ended = agent.run(&with(REQUEST, &["--service-url", &gate.url, "--json"]), 0);
-                let submissions = gate.submissions();
+                let world = World::new();
+                let agent = world.agent();
+                world.gate.then([loss.clone()]);
+                let ended = agent.run(&with(REQUEST, &["--json"]), 0);
+                let submissions = world.gate.submissions();
                 assert_eq!(submissions.len(), 2, "{loss:?}");
                 assert_eq!(submissions[0], submissions[1], "{loss:?}: the same body, byte for byte");
+                // Each attempt has a proof of its own, or the second would be refused as a replay.
+                let nonces: BTreeSet<String> = world.gate.nonces().into_iter().collect();
+                assert_eq!(nonces.len(), 2, "{loss:?}: {nonces:?}");
                 assert_eq!(ended.json()["status"], "pending", "{loss:?}");
-                assert_eq!(agent.files(ended.json()["id"].as_str().unwrap()), SENT, "{loss:?}");
+                let id = ended.json()["id"].as_str().unwrap().to_owned();
+                assert_eq!(agent.files(&id), SENT, "{loss:?}");
+                assert_eq!((world.requests().into_keys().collect::<Vec<_>>(), agent.kept()), (vec![id.clone()], vec![id]), "{loss:?}");
             });
         }
     });
-    let requests = world.requests();
-    assert_eq!(requests.len(), 10, "{requests:?}");
-    let mut kept = agent.kept();
-    kept.sort();
-    assert_eq!(kept, requests.into_keys().collect::<Vec<_>>());
-}
-
-impl Agent {
-    /// Adds the credentials for another service to those in the file.
-    fn credentials_for(&self, service: &str) {
-        let file = self.home.path().join(".config/kynes/credentials.yml");
-        let mut file = std::fs::OpenOptions::new().append(true).open(file).unwrap();
-        file.write_all(format!("{service}: {{ name: workspace, secret: {{ value: {SECRET} }} }}\n").as_bytes()).unwrap();
-    }
 }
 
 #[test]
@@ -955,7 +953,7 @@ fn a_request_decided_between_two_attempts_ends_as_it_was_decided() {
 }
 
 #[test]
-fn refused_credentials_keep_a_request_that_an_earlier_attempt_may_have_stored() {
+fn a_refused_identity_keeps_a_request_that_an_earlier_attempt_may_have_stored() {
     let world = World::new();
     let agent = world.agent();
     let refused = || At::Answer(401, r#"{"code":"client-unauthorized","message":"No."}"#.to_owned());
@@ -963,7 +961,7 @@ fn refused_credentials_keep_a_request_that_an_earlier_attempt_may_have_stored() 
     world.gate.then([At::LoseAnswer, refused()]);
     let ended = agent.run(&with(REQUEST, &["--wait"]), 2);
     let id = agent.kept().pop().unwrap();
-    assert!(ended.stderr.contains("refused the credentials of the client workspace"), "{}", ended.stderr);
+    assert!(ended.stderr.contains(&format!("refused the SSH identity with the fingerprint {}", KEY.fingerprint())), "{}", ended.stderr);
     assert!(ended.stderr.contains(&format!("`kynes collect {id} --wait` goes on from here.")), "{}", ended.stderr);
     assert_eq!(agent.files(&id), UNSENT);
     assert_eq!(world.requests()[&id], "pending", "it was stored by the first attempt");
@@ -975,12 +973,14 @@ fn refused_credentials_keep_a_request_that_an_earlier_attempt_may_have_stored() 
     world.gate.then([At::Pass, refused()]);
     agent.run(&["collect", &id], 2);
     assert_eq!(agent.files(&id), SENT);
-    // With credentials the service itself refuses.
-    agent.credentials(&world.gate.url, "value: another-secret-that-has-at-least-32-characters");
-    agent.run(&["collect", &id], 2);
+    // With a key that the service itself refuses, and with one that is gone.
+    std::fs::write(agent.home.path().join("other"), Identity::plain(9).file()).unwrap();
+    for identity in ["file:~/other", "file:~/gone"] {
+        agent.run(&["collect", &id, "--ssh-identity", identity], 2);
+        assert_eq!(agent.files(&id), SENT);
+    }
 
-    // Once they are right it goes on, and nothing was lost or stored twice.
-    agent.credentials(&world.gate.url, &format!("value: {SECRET}"));
+    // Once it is right it goes on, and nothing was lost or stored twice.
     assert_eq!(world.approve(&id).0, 201);
     agent.run(&["collect", &id], 0);
     assert_eq!(world.requests().len(), 1);
@@ -1086,10 +1086,14 @@ fn a_timeout_ends_with_5_when_the_last_attempt_that_completed_was_answered_and_w
 #[test]
 fn a_timeout_before_anything_is_sent_stores_nothing_and_says_to_run_the_command_again() {
     let world = World::new();
-    let agent = world.agent();
+    let mut agent = world.agent();
     let id = submit(&agent);
     let sent = world.gate.submissions().len();
-    agent.credentials(&world.gate.url, "command: [sleep, '30']");
+    // An SSH agent that takes the call and never answers.
+    let socket = agent.home.path().join("agent");
+    let _silent = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    agent.env.insert("SSH_AUTH_SOCK".to_owned(), socket.to_str().unwrap().to_owned());
+    agent.env.insert("KYNES_SSH_IDENTITY".to_owned(), "comment:kynes-client".to_owned());
     let ended = agent.run(&with(REQUEST, &["--wait", "--timeout", "1s"]), 3);
     assert!(ended.stderr.contains("nothing is stored: run the command again"), "{}", ended.stderr);
     assert!(!ended.stderr.contains("kynes collect"), "{}", ended.stderr);
@@ -1403,13 +1407,20 @@ fn an_answer_that_the_endpoint_does_not_give_changes_nothing() {
     let openapi = OpenApi::load();
     let (submission, pickup) = ("POST /api/agent/requests", "POST /api/agent/requests/{id}/pickup");
     let listing = "GET /api/agent/templates";
+    let enrollment = ["POST /api/agent/enroll", "GET /api/agent/enroll"];
     // A new agent endpoint fails here until it has a row below.
-    assert_eq!(openapi.agent_endpoints(), BTreeSet::from([submission, pickup, listing].map(str::to_owned)));
-    check_template_list_answers(&openapi, listing);
-    check_template_pickup_answers(&openapi, pickup);
+    let all = BTreeSet::from([submission, pickup, listing, enrollment[0], enrollment[1]].map(str::to_owned));
+    assert_eq!(openapi.agent_endpoints(), all);
     // Each command takes a moment, so they are shared out.
     const PARTS: usize = 4;
     std::thread::scope(|scope| {
+        scope.spawn(|| {
+            check_template_list_answers(&openapi, listing);
+            check_template_pickup_answers(&openapi, pickup);
+            enroll::check_answers(&openapi, enrollment[0]);
+        });
+        // These wait most of the time.
+        scope.spawn(|| enroll::check_answers(&openapi, enrollment[1]));
         for (endpoint, part) in [submission, pickup].into_iter().flat_map(|endpoint| (0..PARTS).map(move |part| (endpoint, part))) {
             let openapi = &openapi;
             scope.spawn(move || {
@@ -1563,7 +1574,7 @@ fn check_template_pickup_answers(openapi: &OpenApi, endpoint: &str) {
     mixed["token"] = json!("kynes.alice.AAAA");
     cases.push(mixed);
     let mut leaks = shared.clone();
-    leaks["template"]["directives"] = json!([SECRET]);
+    leaks["template"]["directives"] = json!([agent.file(&id, "pickup-secret")]);
     cases.push(leaks);
 
     let before: Vec<_> = agent.files(&id).into_iter().map(|name| (name.clone(), agent.file(&id, &name))).collect();
@@ -1577,7 +1588,7 @@ fn check_template_pickup_answers(openapi: &OpenApi, endpoint: &str) {
                 template.remove("later-field");
             }
             let defined = openapi.check("POST", &uri, None, status, Some("application/json"), known.to_string().as_bytes()).is_ok()
-                && !answer.to_string().contains(SECRET)
+                && !answer.to_string().contains(&agent.file(&id, "pickup-secret"))
                 && known.get("token").is_none()
                 && !matches!(known["status"].as_str(), Some("interrupted" | "expired" | "revoked"));
             world.gate.then([At::Answer(status, answer.to_string())]);
@@ -1788,30 +1799,23 @@ fn collect_calls_the_service_the_request_was_sent_to_whatever_is_configured_now(
     assert_eq!(agent.file(&id, "service-url").trim_end_matches('/'), world.gate.url);
     agent.env.insert("KYNES_SERVICE_URL".to_owned(), other.gate.url.clone());
     agent.run(&["collect", &id], 5);
-    agent.credentials(&other.gate.url, &format!("value: {SECRET}"));
-    let ended = agent.run(&["collect", &id], 2);
-    assert!(ended.stderr.contains(&format!("no credentials for the service at {}", world.gate.url)), "{}", ended.stderr);
     assert!(other.gate.arrived.lock().unwrap().is_empty());
 
     // Nor does any service have to be configured, as when `request` was given a flag.
     let bare = world.agent();
-    let config = bare.home.path().join(".config/kynes/client.yml");
-    std::fs::remove_file(&config).unwrap();
+    bare.configure("ssh-identity: file:~/key\n");
     let submitted = bare.run(&with(REQUEST, &["--service-url", &world.gate.url, "--json"]), 0).json();
     bare.run(&["collect", submitted["id"].as_str().unwrap()], 5);
 
-    // Its secret is not read when it may not be sent: in offline mode, or in the clear to another machine.
+    // No key is looked for when nothing may be sent: in offline mode, or in the clear to another machine.
     let arrived = world.gate.arrived.lock().unwrap().len();
-    agent.credentials(&world.gate.url, "command: [touch, secret-was-read]");
-    let config = agent.home.path().join(".config/kynes");
-    std::fs::write(config.join("client.yml"), "offline: true\n").unwrap();
-    assert!(agent.run(&["collect", &id], 2).stderr.contains("offline"));
-    std::fs::remove_file(config.join("client.yml")).unwrap();
-    let elsewhere = "http://kynes.example.com";
-    std::fs::write(agent.dir(&id).join("service-url"), elsewhere).unwrap();
-    agent.credentials(elsewhere, "command: [touch, secret-was-read]");
-    assert!(agent.run(&["collect", &id], 2).stderr.contains("neither https nor on a loopback address"));
-    assert!(!config.join("secret-was-read").exists());
+    agent.configure("offline: true\nssh-identity: file:~/gone\n");
+    let ended = agent.run(&["collect", &id], 2);
+    assert!(ended.stderr.contains("offline") && !ended.stderr.contains("gone"), "{}", ended.stderr);
+    agent.configure("ssh-identity: file:~/gone\n");
+    std::fs::write(agent.dir(&id).join("service-url"), "http://kynes.example.com").unwrap();
+    let ended = agent.run(&["collect", &id], 2);
+    assert!(ended.stderr.contains("neither https nor on a loopback address") && !ended.stderr.contains("gone"), "{}", ended.stderr);
     assert_eq!(world.gate.arrived.lock().unwrap().len(), arrived);
 }
 
@@ -1824,21 +1828,18 @@ fn no_answer_makes_the_command_print_a_secret_or_a_token() {
     assert_eq!((secret.len(), world.requests().len()), (43, 1), "32 bytes in base64 without padding");
 
     // An error that repeats the pickup secret is shown without it. `run` checks what is printed.
-    let echo =
-        |status: u16| At::Answer(status, json!({ "code": "invalid-request", "message": format!("got {secret} and {SECRET}") }).to_string());
+    let echo = |status: u16| At::Answer(status, json!({ "code": "invalid-request", "message": format!("got {secret}") }).to_string());
     for (status, code) in [(422, 1), (503, 3)] {
         world.gate.then([echo(status)]);
         let ended = agent.run(&["collect", &id], code);
-        assert!(ended.stderr.contains("got <redacted> and <redacted>"), "{}", ended.stderr);
+        assert!(ended.stderr.contains("got <redacted>"), "{}", ended.stderr);
     }
     // A successful one that holds a secret is not shown or kept at all, and does not count as a success.
-    for held in [secret.as_str(), SECRET] {
-        let answer = json!({ "status": "approved", "token": format!("kynes.alice.{held}") });
-        world.gate.then([At::Answer(200, answer.to_string())]);
-        let ended = agent.run(&["collect", &id, "--wait", "--json"], 3);
-        assert!(ended.stderr.contains("holds a secret of this client"), "{}", ended.stderr);
-        assert_eq!((ended.stdout.as_str(), agent.files(&id)), ("", names(SENT)));
-    }
+    let answer = json!({ "status": "approved", "token": format!("kynes.alice.{secret}") });
+    world.gate.then([At::Answer(200, answer.to_string())]);
+    let ended = agent.run(&["collect", &id, "--wait", "--json"], 3);
+    assert!(ended.stderr.contains("holds a secret of this request"), "{}", ended.stderr);
+    assert_eq!((ended.stdout.as_str(), agent.files(&id)), ("", names(SENT)));
     // Something that is not what Kynes answers is no answer: a status it does not have, and an approval without its token.
     for answer in [json!({ "status": "lost" }), json!({ "status": "approved" }), json!({ "status": "denied", "token": "x" }), json!([])] {
         world.gate.then([At::Answer(200, answer.to_string())]);

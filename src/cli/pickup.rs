@@ -23,10 +23,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 
-use super::agent::{AgentArgs, AgentService, Answer};
+use super::agent::{AgentService, Answer};
 use super::answers::{Pickup, Receipt, ServiceError, Status};
 use super::config::RecordedServiceModes;
-use super::holder::{self, Stop, usage};
+use super::holder::{self, ClientArgs, Stop, usage};
 use super::output::{say, show};
 use super::{templates, voucher};
 use crate::config::secret::SecretString;
@@ -58,7 +58,7 @@ pub struct WaitArgs {
     pub timeout: Option<Duration>,
 }
 
-fn parse_timeout(text: &str) -> Result<Duration, String> {
+pub(super) fn parse_timeout(text: &str) -> Result<Duration, String> {
     holder::parse_duration(text, "a duration")
 }
 
@@ -73,7 +73,7 @@ pub struct CollectArgs {
     #[arg(long)]
     pub json: bool,
     #[command(flatten)]
-    pub agent: AgentArgs<RecordedServiceModes>,
+    pub agent: ClientArgs<RecordedServiceModes>,
 }
 
 /// A request's id: the first 32 characters of the SHA-256 of its pickup
@@ -398,7 +398,7 @@ struct Follow {
 pub(super) async fn submit(
     kind: RequestKind,
     content: impl Future<Output = Result<Map<String, Value>, Stop>>,
-    agent: &AgentArgs,
+    agent: &ClientArgs,
     wait: &WaitArgs,
     json: bool,
 ) -> u8 {
@@ -417,10 +417,10 @@ pub(super) async fn submit(
     }
 }
 
-/// Prepares the submission within the command's deadline, using one authenticated service.
+/// Prepares the submission within the command's deadline, using one service.
 pub(super) async fn submit_prepared(
     kind: RequestKind,
-    agent: &AgentArgs,
+    agent: &ClientArgs,
     wait: &WaitArgs,
     json: bool,
     prepare: impl AsyncFnOnce(&AgentService) -> Result<Map<String, Value>, Stop>,

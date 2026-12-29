@@ -1,14 +1,72 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createPrivateKey, randomBytes, sign } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { APIRequestContext } from "@playwright/test";
 
 /** The one client of the development service, `examples/dev-service.rs`. */
 export const CLIENT = "development";
-const SECRET = "the-development-client-secret-not-a-secret";
+
+/** The private key of that client, which protects nothing. */
+const keyFile = new URL("../../examples/development-client-key", import.meta.url);
+
+/** The fields of SSH data, each of which has its length in front. */
+function fields(data: Buffer): Buffer[] {
+  const found: Buffer[] = [];
+  for (let at = 0; at + 4 <= data.length; ) {
+    const end = at + 4 + data.readUInt32BE(at);
+    found.push(data.subarray(at + 4, end));
+    at = end;
+  }
+  return found;
+}
+
+function field(data: string | Buffer): Buffer {
+  const bytes = Buffer.from(data as string);
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(bytes.length);
+  return Buffer.concat([length, bytes]);
+}
+
+/** Reads the unencrypted Ed25519 key: its public key in SSH wire format, and the private key as Node takes it. */
+function readKey() {
+  const file = Buffer.from(readFileSync(keyFile, "utf8").replace(/-----.*?-----|\s/g, ""), "base64");
+  // After "openssh-key-v1\0": the cipher, the derivation, its options, the number of keys, the public key and the private part.
+  const start = "openssh-key-v1\0".length;
+  const [cipher, derivation, options] = fields(file.subarray(start));
+  const keys = start + 12 + cipher.length + derivation.length + options.length + 4;
+  const [publicKey, privatePart] = fields(file.subarray(keys));
+  // The private part starts with two check numbers. The key's third field is the seed and the public key.
+  const seed = fields(privatePart.subarray(8))[2].subarray(0, 32);
+  const pkcs8 = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]);
+  return { publicKey, privateKey: createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" }) };
+}
+
+const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+
+/** The headers that prove who sends `body` to `target`, as `docs/specifications/http-api.yml` defines them. */
+function proof(method: string, origin: string, target: string, body: string): Record<string, string> {
+  const { publicKey, privateKey } = readKey();
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const nonce = randomBytes(16).toString("base64url");
+  const message = [method, origin, target, sha256(body), timestamp, nonce, sha256(publicKey)].join("\n");
+  const digest = createHash("sha512").update(message).digest();
+  const magic = Buffer.from("SSHSIG");
+  const common = [field("kynes-agent-v1"), field(""), field("sha512")];
+  const signature = sign(null, Buffer.concat([magic, ...common, field(digest)]), privateKey);
+  const version = Buffer.from([0, 0, 0, 1]);
+  const signed = field(Buffer.concat([field("ssh-ed25519"), field(signature)]));
+  return {
+    "Kynes-Timestamp": timestamp,
+    "Kynes-Nonce": nonce,
+    "Kynes-Signature": Buffer.concat([magic, version, field(publicKey), ...common, signed]).toString("base64"),
+  };
+}
 
 /** Submits a request for the token `data` describes, as `kynes request` does from that client. */
 export function submitRequest(request: APIRequestContext, baseURL: string, data: object) {
-  return request.post(`${baseURL}/api/agent/requests`, {
-    headers: { Authorization: `Basic ${Buffer.from(`${CLIENT}:${SECRET}`).toString("base64")}` },
-    data: { kind: "token", "pickup-hash": createHash("sha256").update(randomBytes(32)).digest("hex"), ...data },
+  const target = "/api/agent/requests";
+  const body = JSON.stringify({ kind: "token", "pickup-hash": sha256(randomBytes(32)), ...data });
+  return request.post(`${baseURL}${target}`, {
+    headers: { ...proof("POST", new URL(baseURL).origin, target, body), "Content-Type": "application/json" },
+    data: body,
   });
 }

@@ -4,7 +4,7 @@ product: kynes
 order: 6
 ---
 
-Propose a token from the command line, have an operator review and sign it in the Kynes web interface, and collect it. Nobody copies or pastes the token. You need `kynes` installed and pointed at your service, with a client's credentials, as [Install Kynes](install.md#let-its-agents-submit-requests) describes.
+Propose a token from the command line, have an operator review and sign it in the Kynes web interface, and collect it. Nobody copies or pastes the token. You need `kynes` installed and pointed at your service, with an SSH identity that an operator trusts, as [Install Kynes](install.md#let-its-agents-submit-requests) describes.
 
 A submitted request carries no authority of its own.
 
@@ -101,7 +101,7 @@ kynes request --label 'Review the release' --as t3-thread:<thread-id> --grant me
 | `5` | The request is not decided yet, or `--timeout` ended the command first. | Run `kynes collect` again. |
 | `1` | There is no token to collect: the service refused the request or does not hold it, an operator denied it, the service stopped while it was signing, or the token has expired or been revoked. Standard error says which. | Submit a new request if you still need the token. When the message says that the service does not hold the request, check the service first. |
 | `3` | The service did not answer. `kynes request`, and `kynes collect` with `--wait`, try again for five minutes before they give up. | Run `kynes collect` later. The request is not lost, and it is never submitted twice. |
-| `2` | The command line or the configuration is wrong, the request was not submitted from here, or the service refused the client's credentials. | Correct what the message names, then run `kynes collect`. |
+| `2` | The command line or the configuration is wrong, the request was not submitted from here, or the SSH identity is missing or was refused. | Correct what the message names, then run `kynes collect`. |
 
 `kynes request` prints the request's id before it sends anything. When it is stopped at any point after that, `kynes collect` with that id sends the request if it had not arrived, and goes on.
 
@@ -128,7 +128,7 @@ Each pending request can be decided at most once. If another operator approves o
 
 A request that started from a template shows its name and revision alongside the values supplied by the agent. Complete the required blank values, then preview. If you approve a request from your personal template, the agent can read the terms you kept from it in the signed token.
 
-A request marked **Client not authenticated** was submitted before clients had credentials, and its agent cannot collect the token. Copy the token and give it to the agent.
+A request marked **Client not authenticated** was submitted before clients were authenticated, and its agent cannot collect the token. Copy the token and give it to the agent.
 
 ### Finish an approval whose token was not stored
 

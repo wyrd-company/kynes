@@ -7,7 +7,7 @@ mod support;
 use std::collections::BTreeSet;
 
 use axum::http::{Method, StatusCode};
-use harness::{Answer, Harness, Pickup, Session, WORKSPACE, basic, release_night};
+use harness::{Answer, Harness, Pickup, Session, WORKSPACE, release_night};
 use serde_json::{Value, json};
 
 const VOUCHER: &str = "kynes-voucher.Ab3-_Ab3-_Ab3-_Ab3-_Ab3-_Ab3-_Ab3-_Ab3-_Ab3";
@@ -93,6 +93,7 @@ impl Bench {
             row("POST /api/agent/requests", presented),
             row("POST /api/agent/requests", requested),
             row("POST /api/agent/requests/{id}/pickup", json!({ "pickup-secret": "not it", "wait-seconds": 0 })),
+            row("POST /api/agent/enroll", json!({ "label": "build-box" })),
             row("POST /auth/logout", json!({})),
             row("POST /api/key", json!({})),
             row("POST /api/tokens", token.clone()),
@@ -108,6 +109,17 @@ impl Bench {
             row("POST /api/vouchers/preview", terms(json!({ "expires-at": "2026-12-17T08:00:00Z" }))),
             row("POST /api/vouchers/{id}/cancel", json!({ "revoke-tokens": true })),
             row("PUT /api/grant-names", json!({ "names": ["merge"] })),
+            row(
+                "POST /api/client-cas",
+                json!({ "label": "Tools", "public-key": WORKSPACE.identity().line(), "allowed-principals": ["tools", "build-box"] }),
+            ),
+            // Nothing answers there.
+            row("POST /api/client-cas", json!({ "label": "Tools", "url": "http://127.0.0.1:1/ca.pub" })),
+            row("DELETE /api/client-cas/{id}", json!({})),
+            row("POST /api/client-cas/{id}/refresh", json!({})),
+            row("POST /api/client-keys/{id}/approve", json!({ "label": "build-box" })),
+            row("POST /api/client-keys/{id}/reject", json!({})),
+            row("POST /api/client-keys/{id}/revoke", json!({})),
         ];
         for new in [true, false] {
             let body = proposal(new);
@@ -127,7 +139,7 @@ impl Bench {
     async fn send(&self, row: &Row, body: &Value) -> Answer {
         let method: Method = row.endpoint.split_once(' ').unwrap().0.parse().unwrap();
         match row.uri.starts_with("/api/agent/") {
-            true => self.harness.agent_call(method, &row.uri, Some(&basic(WORKSPACE)), Some(body.clone())).await,
+            true => self.harness.agent_call(method, &row.uri, Some(&WORKSPACE), Some(body.clone())).await,
             false => self.harness.call(method, &row.uri, Some(&self.alice), Some(body.clone())).await,
         }
     }
@@ -261,7 +273,7 @@ async fn no_error_repeats_what_the_body_holds() {
 
 /// Where a voucher is no part of a body: nothing about it is stored, and no answer repeats it.
 #[tokio::test]
-async fn a_voucher_in_a_path_a_query_or_the_credentials_is_not_repeated() {
+async fn a_voucher_in_a_path_a_query_or_a_proof_is_not_repeated() {
     let bench = Bench::new().await;
     let before = bench.harness.database_text();
     let mut tried = 0;
@@ -280,14 +292,15 @@ async fn a_voucher_in_a_path_a_query_or_the_credentials_is_not_repeated() {
                 continue;
             }
             let answer = match path.starts_with("/api/agent/") {
-                true => bench.harness.agent_call(method.clone(), &uri, Some(&basic(WORKSPACE)), body.clone()).await,
+                true => bench.harness.agent_call(method.clone(), &uri, Some(&WORKSPACE), body.clone()).await,
                 false => bench.harness.call(method.clone(), &uri, Some(&bench.alice), body.clone()).await,
             };
             quiet(answer, &[200, 400, 404, 409, 422]);
         }
     }
-    for credentials in [(VOUCHER, WORKSPACE.1), (WORKSPACE.0, VOUCHER)] {
-        quiet(bench.harness.agent_call(Method::POST, "/api/agent/requests", Some(&basic(credentials)), Some(json!({}))).await, &[401]);
+    for header in ["kynes-timestamp", "kynes-nonce", "kynes-signature", "authorization"] {
+        let request = axum::http::Request::post("/api/agent/requests").header(header, VOUCHER).body("{}".into()).unwrap();
+        quiet(bench.harness.send(request, None).await, &[401]);
     }
     assert!(tried > 15, "{tried}");
     assert_eq!(bench.harness.database_text(), before);

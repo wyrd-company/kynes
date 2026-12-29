@@ -16,9 +16,9 @@ use time::OffsetDateTime;
 
 use super::{
     ApiError, Claim, GrantRow, Issued, JsonBody, MAX_REQUEST_ROWS, PickupHash, Segment, SubjectBody, TemplateSource, TokenEntry,
-    TokenRequestBody, already_decided, deserialize, entry, finish, in_utc, issue_token, no_keypair, no_request, optional_text, parse_json,
-    random_bytes, random_id, read_body, receipt, refused, request_entry, rfc3339, sha256, stated_expiry, store_held, submitted_again,
-    templates, wants_all,
+    TokenRequestBody, already_decided, deserialize, deserialize_given, entry, finish, in_utc, issue_token, no_keypair, no_request,
+    parse_json, random_bytes, random_id, read_body, receipt, refused, request_entry, rfc3339, sha256, stated_expiry, store_held,
+    submitted_again, templates, wants_all,
 };
 use crate::identity::{Identity, Kind};
 use crate::server::Service;
@@ -280,9 +280,9 @@ pub(super) struct SubmittedVoucher {
     _pickup_hash: PickupHash,
     voucher_hash: String,
     requested_by: SubjectBody,
-    #[serde(default, deserialize_with = "optional_text")]
+    #[serde(default, deserialize_with = "deserialize_given")]
     label: Option<String>,
-    #[serde(default, deserialize_with = "optional_text")]
+    #[serde(default, deserialize_with = "deserialize_given")]
     template: Option<String>,
     #[serde(default)]
     operator_choice: Option<OperatorChoice>,

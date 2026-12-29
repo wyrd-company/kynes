@@ -10,7 +10,7 @@ use clap::{Arg, ArgAction, ArgMatches, Args, FromArgMatches, Subcommand, ValueEn
 use serde_json::{Value, json};
 
 use super::output::{say, show, show_text};
-use crate::config::{self, GivenFlag, Inputs, Inspection, Kind, Mode, Problem, Problems};
+use crate::config::{self, Effective, GivenFlag, Inputs, Kind, Mode, Problems};
 
 /// Which modes' settings a [`SettingFlags`] offers.
 pub trait FlagModes {
@@ -19,7 +19,7 @@ pub trait FlagModes {
     const WITHOUT: &'static [&'static str] = &[];
 }
 
-/// The client's settings: for `verify` and `attenuate`.
+/// The client's settings: for `verify`, `attenuate` and the agent commands.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ClientModes;
 
@@ -139,6 +139,7 @@ fn value_name(setting: &config::Setting) -> &'static str {
         Some("file" | "ca-file" | "state-dir") => "PATH",
         Some("command") => "JSON",
         Some(last) if last.ends_with("url") || last == "address" => "URL",
+        Some("ssh-identity") => "SELECTOR",
         _ => "VALUE",
     }
 }
@@ -179,9 +180,6 @@ pub struct Inspect {
     /// Read this file in place of the default locations. Also `KYNES_CONFIG`.
     #[arg(long, short = 'c', value_name = "PATH")]
     pub config: Option<PathBuf>,
-    /// Read this file of the client's credentials in place of the default locations. Also `KYNES_CREDENTIALS`.
-    #[arg(long, value_name = "PATH")]
-    pub credentials: Option<PathBuf>,
     /// Print the result as one JSON object.
     #[arg(long)]
     pub json: bool,
@@ -206,34 +204,29 @@ pub fn run(command: ConfigCommand) -> u8 {
     };
     inputs.config_path = inspect.config;
     inputs.flags = inspect.settings.given;
-    inputs.credentials_path = inspect.credentials;
-    let inspected = if mode == Mode::Server && inputs.credentials_path.is_some() {
-        Err(Problems(vec![Problem {
-            setting: String::new(),
-            source: Some("flag --credentials".to_owned()),
-            message: "is not a server setting".to_owned(),
-        }]))
-    } else {
-        config::inspect(mode, &inputs)
-    };
-    match inspected {
-        Ok(inspection) if show => {
+    match config::load(mode, &inputs) {
+        Ok((_, effective)) if show => {
             if inspect.json {
                 show!(
                     "{}",
-                    json!({ "mode": mode.name(), "files": inspection.files, "configuration": inspection.configuration, "sources": sources(&inspection) })
+                    json!({
+                        "mode": mode.name(),
+                        "files": effective.files,
+                        "configuration": effective.redacted(),
+                        "sources": sources(&effective)
+                    })
                 );
             } else {
-                show_text!("{}", render(mode, &inspection));
+                show_text!("{}", render(mode, &effective));
             }
             0
         }
-        Ok(inspection) => {
+        Ok((_, effective)) => {
             if inspect.json {
-                show!("{}", json!({ "valid": true, "mode": mode.name(), "files": inspection.files, "errors": [] }));
+                show!("{}", json!({ "valid": true, "mode": mode.name(), "files": effective.files, "errors": [] }));
             } else {
                 show!("The {} configuration is valid.", mode.name());
-                for file in &inspection.files {
+                for file in &effective.files {
                     show!("Read {}", file.display());
                 }
             }
@@ -262,20 +255,20 @@ fn report(mode: Mode, problems: &Problems, json: bool) {
     }
 }
 
-fn sources(inspection: &Inspection) -> Value {
-    inspection.sources.iter().map(|(path, source)| (path.clone(), Value::String(source.to_string()))).collect()
+fn sources(effective: &Effective) -> Value {
+    effective.sources().iter().map(|(path, source)| (path.clone(), Value::String(source.to_string()))).collect()
 }
 
 /// The merged configuration as YAML, each value followed by its source.
-fn render(mode: Mode, inspection: &Inspection) -> String {
+fn render(mode: Mode, effective: &Effective) -> String {
     let mut text = format!("# The effective {} configuration.\n", mode.name());
-    if inspection.files.is_empty() {
+    if effective.files.is_empty() {
         text.push_str("# No configuration file was found.\n");
     }
-    for file in &inspection.files {
+    for file in &effective.files {
         text.push_str(&format!("# Read {}\n", file.display()));
     }
-    render_mapping(&inspection.configuration, &mut Vec::new(), &inspection.sources, &mut text);
+    render_mapping(&effective.redacted(), &mut Vec::new(), &effective.sources(), &mut text);
     text
 }
 

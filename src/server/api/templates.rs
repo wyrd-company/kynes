@@ -307,7 +307,7 @@ pub(super) async fn list(State(service): State<Arc<Service>>, Operator(operator)
     Ok(Json(json!({ "templates": templates })))
 }
 
-/// Only what a configured client may see about a team template.
+/// Only what an authenticated client may see about a team template.
 #[derive(Serialize)]
 pub(super) struct AgentTemplate {
     id: String,

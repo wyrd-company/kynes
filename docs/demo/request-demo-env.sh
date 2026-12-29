@@ -75,14 +75,12 @@ PY
 KYNES_REQ_DEMO_PID=$!
 until [ -s "$KYNES_REQ_DEMO_DIR/port" ]; do sleep 0.1; done
 
-printf 'service-url: http://127.0.0.1:%s\n' "$(cat "$KYNES_REQ_DEMO_DIR/port")" > "$KYNES_REQ_DEMO_DIR/client.yml"
-printf 'http://127.0.0.1:%s: { name: demo, secret: { value: a-synthetic-secret-for-the-recording } }\n' "$(cat "$KYNES_REQ_DEMO_DIR/port")" > "$KYNES_REQ_DEMO_DIR/credentials.yml"
+printf 'service-url: http://127.0.0.1:%s\nssh-identity: file:%s\n' "$(cat "$KYNES_REQ_DEMO_DIR/port")" "$KYNES_REQ_DEMO_REPO/examples/development-client-key" > "$KYNES_REQ_DEMO_DIR/client.yml"
 export KYNES_CONFIG="$KYNES_REQ_DEMO_DIR/client.yml"
-export KYNES_CREDENTIALS="$KYNES_REQ_DEMO_DIR/credentials.yml"
 export PATH="$KYNES_REQ_DEMO_REPO/target/debug:$PATH"
 export T3CODE_THREAD_ID=lead
 export XDG_STATE_HOME="$KYNES_REQ_DEMO_DIR/state"
 # The recording types `$id`, because each request has an id of its own.
 PROMPT_COMMAND='id=$(ls "$XDG_STATE_HOME/kynes/requests" 2>/dev/null)'
-unset DAG_NAME DAG_RUN_ID KYNES_TOKEN KYNES_SERVICE_URL KYNES_OFFLINE KYNES_PINNED_KEYS
+unset DAG_NAME DAG_RUN_ID KYNES_TOKEN KYNES_SERVICE_URL KYNES_SSH_IDENTITY KYNES_OFFLINE KYNES_PINNED_KEYS
 cd "$KYNES_REQ_DEMO_DIR" || return
