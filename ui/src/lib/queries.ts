@@ -31,6 +31,10 @@ export const templateQuery = (id: string) =>
 export const templateRevisionsQuery = (id: string) =>
   queryOptions({ queryKey: ["templates", "revisions", id], queryFn: () => api.templateRevisions(id) });
 
+export const clientCasQuery = queryOptions({ queryKey: ["client-cas"], queryFn: api.clientCas });
+
+export const clientKeysQuery = queryOptions({ queryKey: ["client-keys"], queryFn: api.clientKeys });
+
 export const grantNamesQuery = queryOptions({ queryKey: ["grant-names"], queryFn: api.grantNames });
 
 export function useMe() {

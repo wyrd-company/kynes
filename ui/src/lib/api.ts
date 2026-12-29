@@ -185,6 +185,43 @@ export interface ApprovedRequest {
   token: TokenEntry;
 }
 
+/** A certificate authority whose certificates name the clients. */
+export interface ClientCa {
+  id: string;
+  label: string;
+  source: "pasted" | "url";
+  /** Where the public key comes from, or null when it was pasted. */
+  url: string | null;
+  "public-key": string;
+  fingerprint: string;
+  /** The only names its certificates may give a client, or null for any. */
+  "allowed-principals": string[] | null;
+  "last-fetched-at": string | null;
+  "created-by": string;
+  "created-at": string;
+}
+
+export type NewClientCa = { label: string; "allowed-principals"?: string[] } & (
+  | { "public-key": string }
+  | { url: string }
+);
+
+export type ClientKeyStatus = "pending" | "approved" | "revoked";
+
+/** An individual key that enrolled. While it is pending, its label is only what its holder proposed, or null. */
+export interface ClientKey {
+  id: string;
+  "public-key": string;
+  fingerprint: string;
+  status: ClientKeyStatus;
+  label: string | null;
+  "created-at": string;
+  "approved-by": string | null;
+  "approved-at": string | null;
+  "revoked-by": string | null;
+  "revoked-at": string | null;
+}
+
 export interface Me {
   operator: string;
   "has-keypair": boolean;
@@ -231,6 +268,8 @@ export function describeError(error: unknown): string {
     return "Kynes cannot reach its database right now. Try again in a minute, and if it persists, tell whoever runs Kynes.";
   if (error.code === "token-not-stored")
     return "The token is signed, and Kynes still cannot store it. Try again in a minute, and if it persists, tell whoever runs Kynes.";
+  if (error.code === "client-ca-fetch-failed")
+    return "Kynes could not fetch a public key from the URL. Check that it answers without a redirect, over HTTPS with a certificate that the service trusts, and holds one OpenSSH public key.";
   if (error.status >= 500)
     return "Kynes could not complete the request. Try again, and if it persists, tell whoever runs Kynes.";
   return error.message;
@@ -347,6 +386,17 @@ export const api = {
       { "revoke-tokens": revokeTokens },
       options,
     ),
+  clientCas: () =>
+    request<{ "client-cas": ClientCa[] }>("GET", "/api/client-cas").then((answer) => answer["client-cas"]),
+  addClientCa: (body: NewClientCa) => request<ClientCa>("POST", "/api/client-cas", body),
+  refreshClientCa: (id: string) => request<ClientCa>("POST", `/api/client-cas/${encodeURIComponent(id)}/refresh`),
+  removeClientCa: (id: string) => request<null>("DELETE", `/api/client-cas/${encodeURIComponent(id)}`),
+  clientKeys: () =>
+    request<{ "client-keys": ClientKey[] }>("GET", "/api/client-keys").then((answer) => answer["client-keys"]),
+  approveClientKey: (id: string, label: string) =>
+    request<ClientKey>("POST", `/api/client-keys/${encodeURIComponent(id)}/approve`, { label }),
+  rejectClientKey: (id: string) => request<null>("POST", `/api/client-keys/${encodeURIComponent(id)}/reject`),
+  revokeClientKey: (id: string) => request<ClientKey>("POST", `/api/client-keys/${encodeURIComponent(id)}/revoke`),
   grantNames: () => request<{ names: string[] }>("GET", "/api/grant-names").then((answer) => answer.names),
   setGrantNames: (names: string[]) =>
     request<{ names: string[] }>("PUT", "/api/grant-names", { names }).then((answer) => answer.names),

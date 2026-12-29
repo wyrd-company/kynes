@@ -1,5 +1,7 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { type BrowserContext, expect, type Page, test } from "@playwright/test";
-import { submitRequest } from "./agent";
+import { enroll, newKey, publicKeyLine, submitRequest } from "./agent";
 import { checkView } from "./check";
 import { call, createTemplate, hold, revise, signedIn, signInAs } from "./session";
 
@@ -179,7 +181,7 @@ test("nothing is saved for another operator than the one the page is for", async
 });
 
 /** Return Erin's real session check after the browser has accepted Frank's cookie. */
-async function refusesAfterSessionCheck(path: string, click: () => Promise<void>, draft: string) {
+async function refusesAfterSessionCheck(path: string, click: () => Promise<void>, draft: string, method = "POST") {
   const { page, context } = erin;
   await page.route(
     "**/api/me",
@@ -193,7 +195,7 @@ async function refusesAfterSessionCheck(path: string, click: () => Promise<void>
   );
 
   const changed = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === path && response.request().method() === "POST",
+    (response) => new URL(response.url()).pathname === path && response.request().method() === method,
   );
   await click();
   const refused = await changed;
@@ -256,6 +258,89 @@ test("a template revision is refused when the session changes after the page's c
     draft,
   );
   expect(await call(frank.page, "GET", `/api/templates/${id}`)).toMatchObject({ revision: 1, label: "Kynes release" });
+});
+
+test("no change to the clients is made when the session changes after the page's check", async () => {
+  const { page } = erin;
+  const [pending, approved] = [newKey(), newKey()];
+  const waiting = await (await enroll(page.request, origin, pending, unique("waiting"))).json();
+  const trusted = await (await enroll(page.request, origin, approved)).json();
+  const name = unique("trusted");
+  await call(page, "POST", `/api/client-keys/${trusted.id}/approve`, { label: name });
+  const caKey = newKey();
+  const server = createServer((_, answer) => answer.end(publicKeyLine(caKey)));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  const ca = await call(page, "POST", "/api/client-cas", { label: unique("ca"), url: `http://127.0.0.1:${port}/ca` });
+
+  const trust = async () => [
+    await call(frank.page, "GET", "/api/client-cas"),
+    await call(frank.page, "GET", "/api/client-keys"),
+  ];
+  const before = await trust();
+  const draft = unique("for-erin");
+  const waitingItem = page.getByRole("list", { name: "Pending keys" }).getByRole("listitem", { name: waiting.label });
+  const caItem = page.getByRole("list", { name: "Trusted CAs" }).getByRole("listitem", { name: ca.label });
+  const confirm = (name: string) => page.getByRole("alertdialog").getByRole("button", { name }).click();
+  const changes: [string, string, () => Promise<void>][] = [
+    [
+      "POST",
+      `/api/client-keys/${waiting.id}/approve`,
+      async () => {
+        await waitingItem.getByLabel("Label").fill(draft);
+        await waitingItem.getByRole("button", { name: "Approve" }).click();
+      },
+    ],
+    [
+      "POST",
+      `/api/client-keys/${waiting.id}/reject`,
+      async () => {
+        await waitingItem.getByRole("button", { name: "Reject" }).click();
+        await confirm("Reject key");
+      },
+    ],
+    [
+      "POST",
+      `/api/client-keys/${trusted.id}/revoke`,
+      async () => {
+        const item = page.getByRole("list", { name: "Approved keys" }).getByRole("listitem", { name });
+        await item.getByRole("button", { name: "Revoke" }).click();
+        await confirm("Revoke key");
+      },
+    ],
+    ["POST", `/api/client-cas/${ca.id}/refresh`, () => caItem.getByRole("button", { name: "Refresh" }).click()],
+    [
+      "DELETE",
+      `/api/client-cas/${ca.id}`,
+      async () => {
+        await caItem.getByRole("button", { name: "Remove" }).click();
+        await confirm("Remove CA");
+      },
+    ],
+    [
+      "POST",
+      "/api/client-cas",
+      async () => {
+        await page.getByRole("link", { name: "Add CA" }).click();
+        await page.getByLabel("Label", { exact: true }).fill(draft);
+        await page.getByLabel("OpenSSH public key").fill(publicKeyLine(newKey()));
+        await page.getByRole("button", { name: "Add CA" }).click();
+      },
+    ],
+  ];
+  for (const [method, path, act] of changes) {
+    await signInAs(page, "erin");
+    await nav(page, "Clients").click();
+    await expect(waitingItem).toBeVisible();
+    await expect(caItem).toBeVisible();
+    await refusesAfterSessionCheck(path, act, draft, method);
+    expect(await trust(), `${method} ${path}`).toEqual(before);
+  }
+
+  server.close();
+  await call(frank.page, "DELETE", `/api/client-cas/${ca.id}`);
+  await call(frank.page, "POST", `/api/client-keys/${waiting.id}/reject`);
+  await call(frank.page, "POST", `/api/client-keys/${trusted.id}/revoke`);
 });
 
 test("what was written stays when the same operator signs in again in another tab", async () => {
