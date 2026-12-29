@@ -60,6 +60,24 @@ Report that the service, its database and OpenBao are reachable.
 
 Requests from agents, signed with an SSH key or certificate of the client they run in.
 
+Every call under `/api/agent/`, including retries and polls, sends one `Kynes-Timestamp`, one `Kynes-Nonce` and one `Kynes-Signature` header.
+
+`Kynes-Signature`: The binary OpenSSH SSHSIG envelope over the call, in standard padded base64 on one line, with the namespace `kynes-agent-v1` and the hash algorithm `sha512`. It holds the public key or certificate that signed. The headers `Kynes-Timestamp` and `Kynes-Nonce` go with it.
+
+Sign these seven ASCII lines joined by a single LF (`\n`) with no trailing LF, where each digest is 64 lower-case hexadecimal SHA-256 digits:
+
+```text
+<HTTP method>
+<service origin>
+<request target>
+<SHA-256 of body>
+<Kynes-Timestamp>
+<Kynes-Nonce>
+<SHA-256 of SSHSIG public key field contents>
+```
+
+The service origin is the ASCII serialization of the service's configured `public-url` origin (scheme, host and non-default port, with no trailing slash). The request target is the raw encoded path (including any `public-url` path prefix) and literal `?query` when present. Accepted key types are `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521` and `ssh-rsa` (with `rsa-sha2-256` or `rsa-sha2-512` signatures), and their `-cert-v01@openssh.com` OpenSSH user certificate forms. A plain key must be approved (except on `/api/agent/enroll`), and a user certificate must be within its validity window, carry no critical options, hold exactly one principal matching `^[a-z0-9][a-z0-9_-]{0,62}$`, and be signed by a trusted CA whose allowlist permits that principal.
+
 ### `GET /api/agent/enroll`
 
 Return where the key that signs the call stands.
